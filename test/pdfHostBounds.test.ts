@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { performance } from 'node:perf_hooks';
-import { createPdfHost } from '../src/pdfHost';
+import { createPdfHost, TOOL_STAGES, unreleasedTools } from '../src/pdfHost';
 import { NativeTableClient } from '../src/backend/native';
 import { nativeWorkerUsage } from '../src/native/supervisor';
 
@@ -112,4 +112,26 @@ test('hung PDF reads stop after native deadline plus host grace; a pending mutat
     t.mock.timers.reset();
     assert.equal(m.calls().filter(c => c.method === 'apply_edit').length, 1);
   } finally { t.mock.timers.reset(); await m.close(); }
+});
+
+test('R-GATE: tools of unreleased PDF stages are absent from capabilities and refused before the worker, raw apply_edit included', async () => {
+  const f = await fixture();
+  try {
+    const gated = Object.values(TOOL_STAGES).flatMap(g => g.ops);
+    const caps: any = await f.host.request('get_capabilities', {});
+    assert.deepEqual(caps.edit_kinds, ['annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'page.rotate', 'page.delete', 'page.reorder', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker']);
+    assert.deepEqual(caps.methods, ['get_state', 'list_recoveries']);
+    for (const op of gated) {
+      const direct: any = await settle(f.host.request(op, { page: 0 }));
+      assert.equal(direct.error?.reason, 'tool_not_released', op);
+      assert.equal(direct.error.status, 422);
+      const raw: any = await settle(f.host.request('apply_edit', { command: { kind: op } }));
+      assert.equal(raw.error?.reason, 'tool_not_released', `apply_edit ${op}`);
+    }
+    assert.ok(!f.calls().some(c => gated.includes(c.method) || gated.includes(c.params?.command?.kind)), 'no gated request reached the worker');
+    await f.host.request('page.rotate', { pages: [0], degrees: 90 }); // 0.1.x edits still pass
+    const sent = f.calls(); assert.equal(sent[sent.length - 2].params.command.kind, 'page.rotate');
+    for (const id of ['#formula-insert', '#drawing-tools', '#bookmark-tools', '#link-tools', '#page-mark-tools', '#word-count-tool', '#privacy-tools', '#cleanup-recoveries'])
+      assert.ok(unreleasedTools().split(',').includes(id), `${id} is hidden from the toolbar`);
+  } finally { await f.close(); }
 });

@@ -2,6 +2,7 @@
 """Write THIRD_PARTY_LICENSES.txt for the shipped binaries and npm runtime packages.
 
 usage: third_party_licenses.py <native-workspace-dir> <extension-dir> <out.txt>
+       third_party_licenses.py --pdf <pdf-workspace-dir> <out.txt>
 
 Rust: normal (non-dev, non-build) dependency closure of dfv-table and dfv-mat from
 `cargo metadata --offline --locked`, each with its SPDX expression and the licence
@@ -15,15 +16,15 @@ WORKERS = ("dfv-table", "dfv-mat")
 TEXT_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")
 
 
-def rust_closure(native):
+def rust_closure(native, workers=WORKERS):
     meta = json.loads(subprocess.run(
         ["cargo", "metadata", "--offline", "--locked", "--format-version", "1",
          "--filter-platform", "aarch64-apple-darwin"],
         cwd=native, check=True, capture_output=True, text=True).stdout)
     pkgs = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    roots = [p["id"] for p in meta["packages"] if p["name"] in WORKERS and p["id"] in meta["workspace_members"]]
-    if len(roots) != len(WORKERS):
+    roots = [p["id"] for p in meta["packages"] if p["name"] in workers and p["id"] in meta["workspace_members"]]
+    if len(roots) != len(workers):
         sys.exit(f"worker packages not found in workspace: {roots}")
     seen, stack = set(), list(roots)
     while stack:
@@ -35,7 +36,8 @@ def rust_closure(native):
             # kind None = normal dependency; dev/build kinds put no code in the binary
             if any(k.get("kind") is None for k in dep["dep_kinds"]):
                 stack.append(dep["pkg"])
-    return [pkgs[i] for i in sorted(seen, key=lambda i: (pkgs[i]["name"], pkgs[i]["version"]))]
+    return [dict(pkgs[i], workspace_member=i in meta["workspace_members"])
+            for i in sorted(seen, key=lambda i: (pkgs[i]["name"], pkgs[i]["version"]))]
 
 
 def licence_files(directory):
@@ -50,19 +52,20 @@ def licence_files(directory):
     return out
 
 
-def main(native, ext, out):
+def main(native, ext, out, workers=WORKERS):
     problems, lines = [], []
-    rust = [p for p in rust_closure(native) if p["name"] not in WORKERS and p["source"] is not None]
-    own = [p for p in rust_closure(native) if p["source"] is None]
-    lines.append("THIRD-PARTY LICENCES\n")
-    lines.append("Binaries bin/dfv-table and bin/dfv-mat (Rust, project licence MIT OR Apache-2.0) link:\n")
+    closure = rust_closure(native, workers)
+    rust = [p for p in closure if not p["workspace_member"]]
+    own = [p for p in closure if p["workspace_member"]]
+    lines.append("PDF WORKER THIRD-PARTY LICENCES\n" if ext is None else "THIRD-PARTY LICENCES\n")
+    lines.append("Rust runtime dependency closure: " + ", ".join(workers) + "\n")
     for p in rust:
         lic = p.get("license") or ("see " + p["license_file"] if p.get("license_file") else None)
         if not lic:
             problems.append(f"rust {p['name']} {p['version']}: no licence expression")
         lines.append(f"  {p['name']} {p['version']}  {lic}")
     lines.append(f"\n({len(own)} first-party workspace crates omitted; {len(rust)} third-party Rust packages)\n")
-    lock = json.load(open(os.path.join(ext, "package-lock.json")))
+    lock = json.load(open(os.path.join(ext, "package-lock.json"))) if ext else {"packages": {}}
     npm = sorted((k, v) for k, v in lock["packages"].items() if k and not v.get("dev"))
     lines.append("npm runtime packages bundled or shipped in the extension:\n")
     for key, v in npm:
@@ -72,7 +75,18 @@ def main(native, ext, out):
     lines.append("\n" + "=" * 78 + "\nLICENCE TEXTS (as found in each package's source)\n" + "=" * 78)
     unpublished = []
     for p in rust:
-        files = licence_files(os.path.dirname(p["manifest_path"]))
+        directory = os.path.dirname(p["manifest_path"])
+        files = licence_files(directory)
+        if not files and (not p.get("source") or p["source"].startswith("git+")):
+            # Workspace crates (git or vendored path) inherit the upstream repository licence.
+            for _ in range(3):
+                directory = os.path.dirname(directory)
+                files = [os.path.join(directory, f) for f in sorted(os.listdir(directory))
+                         if f.upper().startswith(TEXT_PREFIXES) and os.path.isfile(os.path.join(directory, f))]
+                if files:
+                    break
+        if not files and p["name"] == "alloc-stdlib" and p["version"] == "0.2.4":
+            files = [os.path.join(os.path.dirname(__file__), "licenses", "alloc-stdlib-0.2.4.LICENSE")]
         if not files:
             unpublished.append(p)
         for f in files:
@@ -83,7 +97,8 @@ def main(native, ext, out):
     body = "\n".join(lines)
     for p in unpublished:
         lic = p.get("license") or ""
-        if lic not in marker or marker[lic] not in body:
+        # An "A OR B" expression is satisfied by the text of any one alternative.
+        if not any(i in marker and marker[i] in body for i in lic.split(" OR ")):
             problems.append(f"rust {p['name']} {p['version']}: no licence text and no standard {lic!r} text to refer to")
             continue
         lines.append(f"\n--- {p['name']} {p['version']}: licence file not published in the crate ---\n"
@@ -95,14 +110,20 @@ def main(native, ext, out):
             problems.append(f"npm {key}: no licence text found under {key}")
         for f in files:
             lines.append(f"\n--- {key.split('node_modules/')[-1]} {v.get('version')}: {os.path.basename(f)} ---\n" + open(f, errors="replace").read().strip())
-    open(out, "w").write("\n".join(lines) + "\n")
-    print(f"{out}: {len(rust)} rust + {len(npm)} npm packages, {os.path.getsize(out)} bytes")
+    if ext is None:
+        font_license = os.path.join(native, "assets", "fonts", "OFL-Inter.txt")
+        lines.append("\n--- Bundled Inter font: SIL Open Font License ---\n" + open(font_license).read().strip())
     if problems:
         print("\n".join(problems), file=sys.stderr)
         sys.exit(1)
+    open(out, "w").write("\n".join(lines) + "\n")
+    print(f"{out}: {len(rust)} rust + {len(npm)} npm packages, {os.path.getsize(out)} bytes")
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--pdf":
+        main(sys.argv[2], None, sys.argv[3], workers=("dfv-pdf",))
+        sys.exit(0)
     if len(sys.argv) != 4:
         sys.exit(__doc__)
     main(*sys.argv[1:])

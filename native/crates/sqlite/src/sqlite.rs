@@ -178,7 +178,40 @@ pub fn open_read_only(
     connection
         .query_row("select count(*) from sqlite_master", [], |_| Ok(()))
         .map_err(|e| SqliteError::from_rusqlite(e, Some(path)))?;
+    refuse_truncated(path)?;
     Ok(connection)
+}
+
+/// SQLite reads the missing pages of a cut-off file as zeros, so its rows would show as NULLs. A file shorter
+/// than its header's page count is refused, unless a WAL or rollback journal says a writer is mid-change.
+fn refuse_truncated(path: &Path) -> Result<(), SqliteError> {
+    use std::io::Read;
+    let io = |e: std::io::Error| SqliteError::Other(e.to_string());
+    let pending = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        std::fs::metadata(name).is_ok_and(|m| m.len() > 0)
+    };
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    let length = file.metadata().map_err(io)?.len();
+    if length == 0 {
+        return Ok(()); // a new, empty database
+    }
+    let mut header = [0u8; 100];
+    file.read_exact(&mut header)
+        .map_err(|_| SqliteError::Corrupt)?;
+    let word = |at: usize| u32::from_be_bytes([0, 1, 2, 3].map(|i| header[at + i]));
+    let page = match u16::from_be_bytes([header[16], header[17]]) {
+        1 => 65_536,
+        n => u64::from(n),
+    };
+    // The page count (28) counts only while the change counter (24) equals its version-valid-for (92).
+    let pages = if word(24) == word(92) { word(28) } else { 0 };
+    let short = page == 0 || !length.is_multiple_of(page) || length < u64::from(pages) * page;
+    if short && !pending("-wal") && !pending("-journal") {
+        return Err(SqliteError::Corrupt);
+    }
+    Ok(())
 }
 
 pub fn quote_ident(name: &str) -> String {

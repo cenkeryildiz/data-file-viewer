@@ -1,6 +1,16 @@
 /** Detail is bounded by real, non-null points, across the visible series. */
 export const DETAIL_POINT_LIMIT = 3000;
 
+/**
+ * G3: where each series' values sit in a chart result. A reduced one is x, then mean, min and max
+ * per series (the engine's bucket_sql); an exact one has each series by name and no band.
+ */
+export function seriesColumns(columns: readonly string[], yColumns: readonly string[], reduced: boolean) {
+  return yColumns.map((name, i) => reduced
+    ? { mean: 1 + 3 * i, min: 2 + 3 * i, max: 3 + 3 * i }
+    : { mean: columns.indexOf(name), min: -1, max: -1 });
+}
+
 export interface ZoomRange {
   start?: number;
   end?: number;

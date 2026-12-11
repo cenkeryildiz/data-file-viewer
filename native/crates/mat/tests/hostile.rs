@@ -321,7 +321,8 @@ fn header_only_file_is_an_empty_catalog_and_short_or_foreign_files_are_typed() {
     let mut v73 = mat_file(true, &[]);
     v73[124] = 0;
     v73[125] = 2;
-    assert_eq!(code(open(v73)), "unsupported_version_v73");
+    // A v7.3 header with no HDF5 superblock behind it is a corrupt file, not a guess.
+    assert_eq!(code(open(v73)), "corrupt");
     let mut odd = mat_file(true, &[]);
     odd[125] = 9;
     assert_eq!(code(open(odd)), "unsupported_version");
@@ -796,3 +797,123 @@ fn huge_empty_char_dimensions_never_allocate_one_string_per_claimed_row() {
         );
     }
 }
+
+// --- v7.3 (HDF5) -------------------------------------------------------------------------------
+#[test]
+fn damaged_v73_files_never_panic_or_allocate_what_a_header_claims() {
+    let plain = fx("native_v73.mat");
+    let names = walk(plain.clone()).expect("the undamaged file opens");
+    reset();
+    for at in (0..plain.len()).step_by(31) {
+        for mask in [0xff, 0x01] {
+            let mut bytes = plain.clone();
+            bytes[at] ^= mask;
+            walk(bytes);
+        }
+    }
+    for end in (0..plain.len()).step_by(509) {
+        if let Some(listed) = walk(plain[..end].to_vec()) {
+            assert!(listed.iter().all(|n| names.contains(n)), "cut at {end}: {listed:?}");
+        }
+    }
+    assert!(peak() <= 64 << 20, "one allocation of {} bytes", peak());
+}
+
+/// h5py writes what MATLAB's layout allows but a trusting reader would densify, follow or inflate.
+#[test]
+fn v73_huge_variables_stay_lazy_and_bad_references_and_chunks_are_typed() {
+    let python = std::env::var("DFV_REF_PYTHON").expect("use myproject Python to write the fixture");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hostile.mat");
+    let out = std::process::Command::new(python)
+        .args(["-I", "-B", "-c", V73])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let before = std::fs::read(&path).unwrap();
+    reset();
+    let f = MatFile::open(&path, &Limits::default()).unwrap();
+    let var = |name: &str| f.catalog().iter().find(|e| e.info.name == name).unwrap();
+    let at = |r: u64, c: u64| Region { start: vec![r, c], count: vec![1, 1] };
+
+    // 80 GB declared, one 800 KB chunk stored.
+    let huge = var("huge");
+    assert_eq!(huge.info.dims, [100_000, 100_000]);
+    let cell = |r, c| format!("{:?}", f.read_slice(&huge.node, &at(r, c)).unwrap().data);
+    assert!(cell(100_000, 99_999).contains("7.0"), "{}", cell(100_000, 99_999));
+    assert!(cell(1, 1).contains("0.0"), "{}", cell(1, 1));
+    let whole = Region { start: vec![1, 1], count: huge.info.dims.clone() };
+    assert_eq!(code(f.read_slice(&huge.node, &whole)), "too_large");
+    for outside in [at(0, 1), at(100_001, 1), at(u64::MAX, u64::MAX)] {
+        assert_eq!(code(f.read_slice(&huge.node, &outside)), "bad_request");
+    }
+    let overflow = Region { start: vec![2, 2], count: vec![u64::MAX, u64::MAX] };
+    assert!(f.read_slice(&huge.node, &overflow).is_err());
+
+    // A million-square sparse matrix is listed by its three entries.
+    let sparse = var("sp");
+    let full = Region { start: vec![1, 1], count: sparse.info.dims.clone() };
+    let listed = f.read_sparse(&sparse.node, &full, 0, 100).unwrap();
+    assert_eq!(listed.entries.len(), 3);
+    assert!(peak() <= 64 << 20, "one allocation of {} bytes", peak());
+
+    // A cell that contains itself ends at the depth limit; a null reference and a damaged chunk are typed.
+    let mut node = var("cycle").node.clone();
+    let end = loop {
+        match f.children(&node, 0, 1) {
+            Ok(page) => node = page.items[0].node.clone(),
+            Err(e) => break e.code(),
+        }
+    };
+    assert_eq!(end, "too_large");
+    assert_eq!(code(f.children(&var("dangling").node, 0, 10)), "corrupt");
+    let bad = var("bad");
+    assert_eq!(
+        code(f.read_slice(&bad.node, &Region::first_page(&bad.info.dims, 2_000))),
+        "corrupt"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    // A source changed under the open file refuses instead of mixing versions.
+    let mut changed = before.clone();
+    changed.push(0);
+    std::fs::write(&path, changed).unwrap();
+    assert_eq!(code(f.read_slice(&huge.node, &at(1, 1))), "stale_handle");
+}
+const V73: &str = r##"
+import sys, h5py, numpy as np
+path = sys.argv[1]
+with h5py.File(path, "w", userblock_size=512) as f:
+    cls = lambda d, name: d.attrs.__setitem__("MATLAB_class", np.bytes_(name))
+    huge = f.create_dataset("huge", (100000, 100000), "f8", chunks=(100, 1000), compression="gzip")
+    cls(huge, "double")
+    huge[99998, 99999] = 7.0
+    sp = f.create_group("sp")
+    cls(sp, "double")
+    sp.attrs["MATLAB_sparse"] = np.uint64(1000000)
+    jc = np.zeros(1000001, "u8")
+    jc[1:] = 1; jc[500000:] = 2; jc[1000000] = 3
+    sp.create_dataset("jc", data=jc, compression="gzip")
+    sp.create_dataset("ir", data=np.array([0, 999999, 5], "u8"))
+    sp.create_dataset("data", data=np.array([1.0, 2.0, 3.0]))
+    refs = f.create_group("#refs#")
+    a = refs.create_dataset("a", (1, 1), h5py.ref_dtype)
+    a[0, 0] = a.ref
+    cls(a, "cell")
+    c = f.create_dataset("cycle", (1, 1), h5py.ref_dtype)
+    c[0, 0] = a.ref
+    cls(c, "cell")
+    d = f.create_dataset("dangling", (1, 1), h5py.ref_dtype)
+    cls(d, "cell")
+    bad = f.create_dataset("bad", data=np.random.default_rng(1).random((40, 40)), chunks=(40, 40), compression="gzip")
+    cls(bad, "double")
+    f.flush()
+    chunk = bad.id.read_direct_chunk((0, 0))[1]
+raw = bytearray(open(path, "rb").read())
+at = raw.find(chunk)
+assert at > 0
+raw[at + 2:at + 200] = b"\xff" * 198
+head = b"MATLAB 7.3 MAT-file, synthetic".ljust(116) + b"\0" * 8 + b"\x00\x02IM"
+raw[:128] = head
+open(path, "wb").write(raw)
+"##;

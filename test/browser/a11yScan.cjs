@@ -42,7 +42,7 @@ function scanInPage() {
     return t(el.getAttribute('aria-label')) || t([...(el.labels ?? [])].map(l => l.textContent).join(' ')) || t(el.type === 'button' || el.type === 'submit' ? el.value : '')
       || t(el.matches('button,[role="option"],[role="button"],[role="tab"],a[href]') ? el.textContent : '') || t(el.getAttribute('title'));
   };
-  for (const el of document.querySelectorAll('button,input:not([type="hidden"]),select,textarea,a[href],[role="button"],[role="option"],[role="checkbox"],[role="radio"],[role="tab"],[role="listbox"],[tabindex]')) {
+  for (const el of document.querySelectorAll('button,input:not([type="hidden"]),select,textarea,a[href],[role="button"],[role="option"],[role="checkbox"],[role="radio"],[role="tab"],[role="listbox"],[tabindex]:not(td)')) { // a focusable grid cell (B2) is named by its content, which may be empty
     if (!visible(el) || el.disabled || el.closest('.cm-editor')) continue; // CodeMirror owns its editor's semantics
     if (!nameOf(el)) out.push(`no accessible name: ${label(el)}`);
   }

@@ -490,6 +490,14 @@ fn damaged_files_end_in_typed_errors_never_panics() {
         ),
         "pages missing from the end"
     );
+    // SQLite alone zero-fills a short last page and serves its rows as NULLs.
+    for cut in [1, page / 2, page] {
+        assert_eq!(
+            probe(&base[..base.len() - cut]),
+            Err(SqliteError::Corrupt),
+            "{cut} bytes missing from the end"
+        );
+    }
     // deterministic byte damage anywhere (most lands in data pages and reads as different data, which is fine);
     // what matters: no panic, no hang, and every failure is one of the typed outcomes
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;

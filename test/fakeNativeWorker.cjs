@@ -2,8 +2,8 @@
 const mode = process.argv[2];
 if (process.env.DFV_FAKE_START_LOG) require('node:fs').appendFileSync(process.env.DFV_FAKE_START_LOG, String(process.pid) + '\n');
 const frame = o => process.stdout.write(JSON.stringify(o) + '\n');
-const READS = ['listTables', 'listSidebarTables', 'listSiblingTables', 'getCombinableTableNames', 'buildCombinedQuery', 'getPollCadenceSeconds', 'getSeriesFrequency', 'buildDetectedTableQuery', 'runDetectedTableQuery', 'runQuery', 'runChartQuery', 'runSortedQuery', 'countMatchingRows', 'checkEditableSelect', 'getColumnTopValues', 'getColumnDescriptiveStats', 'compareToBackup', 'diffQueryAgainstBackup', 'getQueryCatalog', 'getQueryColumns', 'locateXlsxEdit', 'retrySheetPreparation'];
-const ENGINE = ['open', 'close', 'readResource', 'releaseResource', 'setSafeMode', 'createBackup', 'updateCell', ...READS, ...(process.env.DFV_FAKE_NO_OUTCOME ? [] : ['queryMutationOutcome'])];
+const READS = ['inspectXlsxFormula', 'listTables', 'listSidebarTables', 'listSiblingTables', 'getCombinableTableNames', 'buildCombinedQuery', 'getPollCadenceSeconds', 'getSeriesFrequency', 'buildDetectedTableQuery', 'runDetectedTableQuery', 'runQuery', 'runChartQuery', 'runSortedQuery', 'countMatchingRows', 'checkEditableSelect', 'getColumnTopValues', 'getColumnDescriptiveStats', 'compareToBackup', 'diffQueryAgainstBackup', 'getQueryCatalog', 'getQueryColumns', 'locateXlsxEdit', 'retrySheetPreparation'];
+const ENGINE = ['open', 'close', 'readResource', 'releaseResource', 'setSafeMode', 'createBackup', 'updateCell', 'insertComputedColumns', ...READS, ...(process.env.DFV_FAKE_NO_OUTCOME ? [] : ['queryMutationOutcome'])];
 const caps = { protocol: 'dfv-table', version: 1, kind: 'capabilities', engine: { name: 'fake', version: '0' }, methods: mode === 'engine' ? ['ping', ...(process.env.DFV_FAKE_METHODS ? process.env.DFV_FAKE_METHODS.split(',') : ENGINE)] : ['ping', 'work'], formats: [], value_tags: [], time_units: [],
   limits: { max_frame_bytes: '1048576', queued_requests: mode === 'slow' ? '2' : '8', deadline_ms: '30000' } };
 if (mode === 'badcaps') caps.protocol = 'other';
@@ -24,12 +24,22 @@ const pageOf = (extra = {}) => ({ resource: { id: 'r1', source_revision: '1' }, 
 // A scripted engine for the document layer: plausible shapes for every operation, and a journal that survives a restart.
 function engine(m) {
   const a = m.args, log = process.env.DFV_FAKE_STATE;
-  if (process.env.DFV_FAKE_WIRE) fs.appendFileSync(process.env.DFV_FAKE_WIRE, JSON.stringify({ method: m.method, args: m.args }) + '\n');
-  if (process.env.DFV_FAKE_REFUSE && m.method !== 'open' && m.method !== 'close') return bad(m.id, { code: 'refused_by_test', category: 'blocked', message: 'refused ' + m.method, retryable: false, mutation_outcome: ['updateCell', 'createBackup', 'setSafeMode'].includes(m.method) ? 'not-published' : null });
-  if (process.env.DFV_FAKE_CHECK_REVISION && ['updateCell', 'createBackup', 'setSafeMode'].includes(m.method) && a.expected_revision !== sourceRevision) return bad(m.id, { code: 'stale_source', category: 'conversion', message: 'stale revision', retryable: false, mutation_outcome: 'not-published' });
+  if (process.env.DFV_FAKE_WIRE) fs.appendFileSync(process.env.DFV_FAKE_WIRE, JSON.stringify({ method: m.method, args: Object.hasOwn(m.args, 'password') ? { ...m.args, password: '<REDACTED>' } : m.args }) + '\n');
+  if (process.env.DFV_FAKE_REFUSE && m.method !== 'open' && m.method !== 'close') return bad(m.id, { code: 'refused_by_test', category: 'blocked', message: 'refused ' + m.method, retryable: false, mutation_outcome: ['updateCell', 'insertComputedColumns', 'createBackup', 'setSafeMode'].includes(m.method) ? 'not-published' : null });
+  if (process.env.DFV_FAKE_CHECK_REVISION && ['updateCell', 'insertComputedColumns', 'createBackup', 'setSafeMode'].includes(m.method) && a.expected_revision !== sourceRevision) return bad(m.id, { code: 'stale_source', category: 'conversion', message: 'stale revision', retryable: false, mutation_outcome: 'not-published' });
   const note = line => log && fs.appendFileSync(log, line + '\n');
   switch (m.method) {
-    case 'open': return ok(m.id, { session: 's' + process.pid, file_kind: 'xlsx', read_only: false, read_only_by_format: false, has_sibling: true, has_pending_sheets: false, worksheets: ['Sheet1'],
+    case 'open':
+      if (process.env.DFV_FAKE_ENCRYPTED) {
+        if (a.password !== 'fixture') return bad(m.id, { code: Object.hasOwn(a, 'password') ? 'wrong_password' : 'password_required', category: 'blocked', message: 'Workbook password required.', retryable: true, mutation_outcome: null });
+        return ok(m.id, { session: 's' + process.pid, file_kind: 'xlsx', read_only: true, read_only_by_format: true,
+          has_sibling: false, has_pending_sheets: false, worksheets: [], detected_tables: [], sheet_preparation: [],
+          open_warnings: ['Encrypted package integrity is not verified.'], number_locale: null, source_revision: '1' });
+      }
+      if (process.env.DFV_FAKE_FILE_KIND) return ok(m.id, { session: 's' + process.pid, file_kind: process.env.DFV_FAKE_FILE_KIND,
+        read_only: true, read_only_by_format: true, has_sibling: false, has_pending_sheets: false, worksheets: [],
+        detected_tables: [], sheet_preparation: [], open_warnings: [], number_locale: null, source_revision: '1' });
+      return ok(m.id, { session: 's' + process.pid, file_kind: 'xlsx', read_only: false, read_only_by_format: false, has_sibling: true, has_pending_sheets: false, worksheets: ['Sheet1'],
       open_warnings: [], number_locale: null, source_revision: '1',
       detected_tables: [{ name: 'T1', sheet: 'Sheet1', top: 0, bottom: 3, left: 0, right: 2, header_row: 0, columns: ['id', 'name'], column_stats_kind: ['numeric', 'other'], data_rows: [{ start: 1, end: 3 }], excluded_rows: [], row_count: '2' }],
       sheet_preparation: [{ sheet: 'Sheet1', state: 'ready', generation: 0, tables: 1, skipped: 0, retryable: false }] });
@@ -53,7 +63,14 @@ function engine(m) {
     case 'getColumnDescriptiveStats': return ok(m.id, { total_rows: '3', non_null_rows: '2', null_count: '1', min: i64(1), max: i64(9007199254740993n), mean: { $t: 'float64', v: '1.5' }, p5: null, p95: null });
     case 'compareToBackup': return ok(m.id, { tables: { T1: 'changed' } });
     case 'diffQueryAgainstBackup': return ok(m.id, { diff: a.sql === 'same' ? null : { cell_changed: [[true]], row_is_new: [false], renamed_columns: {}, seen: a.live_rows } });
-    case 'locateXlsxEdit': return ok(m.id, { target: { sheet_path: 'xl/worksheets/sheet1.xml', column_names: ['id'], row_ordinal: process.env.DFV_FAKE_ROW_ORDINAL ?? '3', column_name: 'id' }, sha256: 'a'.repeat(64) });
+    case 'locateXlsxEdit': return ok(m.id, { target: { sheet_path: 'xl/worksheets/sheet1.xml', column_names: ['id'], row_ordinal: process.env.DFV_FAKE_ROW_ORDINAL ?? '3', column_name: 'id' }, sha256: 'a'.repeat(64),
+      ...(Object.hasOwn(a, 'new_value') && !process.env.DFV_FAKE_NO_VALIDATION_REVIEW ? { validation_checked: true } : {}),
+      ...(Object.hasOwn(a, 'new_value') && process.env.DFV_FAKE_XLSX_VALIDATION ? { validation: { cell: 'A3', token: 'b'.repeat(64),
+        rules: [{ id: process.env.DFV_FAKE_XLSX_VALIDATION === 'bad' ? 'invalid' : 'c'.repeat(64), description: 'type: whole; formula1: 1; formula2: 5' }] } } : {}) });
+    case 'inspectXlsxFormula': return ok(m.id, { sheet: a.sheet, cell: a.cell, formula: { text: 'A2*2' }, sha256: 'a'.repeat(64) });
+    case 'insertComputedColumns':
+      sourceRevision = String(BigInt(sourceRevision) + 1n);
+      return ok(m.id, { operation: 'insertComputedColumns', outcome: 'published', rows_changed: '2', notices: ['saved'], source_after: { revision: sourceRevision } });
     case 'retrySheetPreparation': {
       const status = { sheet: a.sheet, state: 'ready', generation: 1, tables: 1, skipped: 0, retryable: false };
       return ok(m.id, { status, detected_tables: [{ name: 'T2', sheet: a.sheet, columns: ['new'], row_count: '3' }, { name: 'Unchanged', sheet: 'Other', columns: ['id'], row_count: '2' }],
@@ -63,9 +80,11 @@ function engine(m) {
     case 'setSafeMode': return process.env.DFV_FAKE_SAFE_REFUSE ? bad(m.id, { code: 'policy_refused', category: 'blocked', message: 'Safe Mode remains on.', retryable: false, mutation_outcome: 'not-published' }) : ok(m.id, { enabled: a.enabled });
     case 'createBackup': return ok(m.id, { operation: 'createBackup', outcome: 'published', rows_changed: '0', backup_path: '/tmp/x.bak', notices: [] });
     case 'updateCell': {
+      if (process.env.DFV_FAKE_XLSX_VALIDATION && a.validation_confirmation !== 'b'.repeat(64)) return bad(m.id, { code: 'policy_refused', category: 'blocked', message: 'Validation confirmation required.', retryable: false, mutation_outcome: 'not-published' });
       note('send ' + a.mutation_id);
       sourceRevision = String(BigInt(sourceRevision) + 1n);
-      const receipt = { operation: 'updateCell', outcome: 'published', rows_changed: '1', notices: ['saved'], source_after: { revision: sourceRevision } };
+      const receipt = { operation: 'updateCell', outcome: 'published', rows_changed: '1', notices: ['saved'], source_after: { revision: sourceRevision },
+        ...(a.validation_confirmation && !process.env.DFV_FAKE_NO_CONFIRMATION_EVIDENCE ? { validation_override: { confirmed: true, review_digest: a.validation_confirmation, rule_ids: ['c'.repeat(64)] } } : {}) };
       if (process.env.DFV_FAKE_UPDATE === 'publish-then-die') { note('published ' + a.mutation_id); process.exit(1); }
       if (process.env.DFV_FAKE_UPDATE === 'die-first') process.exit(1);
       if (process.env.DFV_FAKE_BAD_RECEIPT) { note('published ' + a.mutation_id); return ok(m.id, { ...receipt, rows_changed: 'not a count' }); }

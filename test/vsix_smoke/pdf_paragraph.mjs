@@ -2,7 +2,7 @@
 // VSIX gate for multi-line paragraph editing: open a two-line own-font paragraph, retype it so it wraps onto more lines,
 // Export, and read the copy back with PyMuPDF.
 //
-// Usage (repo root):  node test/vsix_smoke/pdf_paragraph.mjs <path-to.vsix> [--pdf file.pdf] [--keep] [--shots <dir>]
+// Usage (repo root):  node test/vsix_smoke/pdf_paragraph.mjs <path-to.vsix> [--pdftex] [--pdf file.pdf] [--keep] [--shots <dir>]
 // Env: DFV_VSCODE_EXECUTABLE, DFV_CODE_CLI (default `code`), DFV_SMOKE_TIMEOUT_MS (default 90000),
 //      DFV_PYTHON (python with PyMuPDF; default the `myproject` conda env).
 //
@@ -32,7 +32,8 @@ const args = process.argv.slice(2);
 const opt = n => { const i = args.indexOf(n); return i < 0 ? undefined : args[i + 1]; };
 const vsix = path.resolve(args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--pdf' && args[i - 1] !== '--shots') ?? '');
 const timeout = +(process.env.DFV_SMOKE_TIMEOUT_MS || 90000);
-const FIXTURE = fileURLToPath(new URL('./fixtures/unicode.pdf', import.meta.url));
+const pdftex = args.includes('--pdftex');
+const FIXTURE = fileURLToPath(new URL(pdftex ? './fixtures/pdftex_paragraph.pdf' : './fixtures/unicode.pdf', import.meta.url));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const sha = async f => createHash('sha256').update(await fs.readFile(f)).digest('hex');
 const results = [];
@@ -47,8 +48,8 @@ print(json.dumps({"pages":len(d),"rect":list(p.rect),"text":"".join(q.get_text()
 const python = process.env.DFV_PYTHON || '/Users/macc/miniforge3/envs/myproject/bin/python3';
 const readPdf = f => JSON.parse(execFileSync(python, ['-I', '-c', READER, f], { stdio: ['ignore', 'pipe', 'pipe'] }).toString());
 
-const OLD2 = 'This source face stays exact.', FOOTER = 'Unrelated footer stays unchanged.';
-const NEW = 'Own font İstanbul sigma σ café paragraph now carries a noticeably longer sentence that has to wrap onto several more lines than before.';
+const OLD2 = 'This source face stays exact.', FOOTER = pdftex ? 'A second short line stays untouched.' : 'Unrelated footer stays unchanged.';
+let NEW = 'Own font İstanbul sigma σ café paragraph now carries a noticeably longer sentence that has to wrap onto several more lines than before.';
 
 async function main() {
   const manifest = vsixManifest(vsix);
@@ -60,7 +61,7 @@ async function main() {
   const src = path.join(ws, 'para.pdf'), out = path.join(ws, 'para_edited.pdf');
   samplePdf(src, opt('--pdf') ?? FIXTURE);
   const baseline = await sha(src), before = readPdf(src);
-  assert.ok(before.lines.some(l => l[2] === OLD2), `fixture lacks the line ${JSON.stringify(OLD2)}; pass --pdf with a compatible fixture`);
+  assert.ok(pdftex ? before.lines.length > 3 : before.lines.some(l => l[2] === OLD2), `fixture lacks the expected paragraph; pass --pdf with a compatible fixture`);
   await fs.writeFile(path.join(user, 'User', 'settings.json'), JSON.stringify({
     'workbench.startupEditor': 'none', 'security.workspace.trust.enabled': false, 'extensions.autoUpdate': false,
     'extensions.ignoreRecommendations': true, 'update.mode': 'none', 'telemetry.telemetryLevel': 'off',
@@ -115,16 +116,17 @@ async function main() {
       const kind = (await f.locator('#editor .iptext').count()) ? 'in-place' : 'panel';
       assert.equal(kind, 'in-place', 'the qualified own-font paragraph must expose on-page editing geometry');
       const text = await f.locator('#editor .iptext').innerText();
-      assert.ok(text.includes('Own font') && text.includes(OLD2), `paragraph text: ${JSON.stringify(text)}`);
-      const family = await waitFor('document font loads inside the packaged webview', async () => f.evaluate(async () => {
+      assert.ok(pdftex ? text.includes('Typesetting') && text.includes('final prize.') : text.includes('Own font') && text.includes(OLD2), `paragraph text: ${JSON.stringify(text)}`);
+      if (pdftex) NEW = text.replace(/\s+/g, ' ').trim() + ' The quick brown fox jumps over the lazy dog.'.repeat(3);
+      const family = await waitFor('document font loads inside the packaged webview', async () => f.evaluate(async sample => {
         const area = document.querySelector('#editor .iptext');
         const family = area && getComputedStyle(area).fontFamily.split(',')[0].trim().replaceAll('"', '');
         if (!family?.startsWith('pdffont-')) return;
         const faces = [...document.fonts].filter(face => face.family.replaceAll('"', '') === family);
         if (!faces.length) return;
-        await document.fonts.load(`14px "${family}"`, 'İstanbul σ café');
+        await document.fonts.load(`14px "${family}"`, sample);
         if (faces.every(face => face.status === 'loaded')) return family;
-      }), 15000);
+      }, pdftex ? 'Typesetting' : 'İstanbul σ café'), 15000);
       return `${kind} editor, loaded document font ${family}, ${text.split('\n').length}-line paragraph ${JSON.stringify(text)}`;
     });
 
@@ -172,16 +174,16 @@ async function main() {
       const flat = s => s.replace(/\s+/g, ' ').trim();
       const body = e.lines.filter(l => l[2] !== FOOTER);
       assert.equal(flat(body.map(l => l[2]).join(' ')), NEW, `paragraph text differs: ${JSON.stringify(body.map(l => l[2]))}`);
-      assert.ok(!e.text.includes(OLD2), 'old second line still present');
+      if (!pdftex) assert.ok(!e.text.includes(OLD2), 'old second line still present');
       assert.ok(body.length > before.lines.length - 1, `expected more lines than the ${before.lines.length - 1} source lines, got ${body.length}`);
-      assert.ok(body.every(l => /DejaVu/.test(l[3])), `font changed: ${JSON.stringify(body.map(l => l[3]))}`);
+      assert.ok(body.every(l => (pdftex ? /CMR10/ : /DejaVu/).test(l[3])), `font changed: ${JSON.stringify(body.map(l => l[3]))}`);
       const [fo, fe] = [before.lines.find(l => l[2] === FOOTER), e.lines.find(l => l[2] === FOOTER)];
       assert.ok(fo && fe, 'footer missing');
       assert.deepEqual(fe, fo, 'footer moved or changed');
       assert.deepEqual(e.rect, before.rect, 'page size changed'); assert.equal(e.pages, before.pages, 'page count changed');
       return `in-place editor; ${body.length} lines now: ${JSON.stringify(body.map(l => l[2]))}`;
     });
-    for (const separate of [false, true]) {
+    for (const separate of pdftex ? [] : [false, true]) {
       const markerName = separate ? 'marker_separate.pdf' : 'markers.pdf';
       const expectedText = separate ? 'Separately positioned body.' : 'Numbered source item.';
       const markerSource = path.join(ws, markerName), markerOut = path.join(ws, markerName.replace('.pdf', '_edited.pdf'));

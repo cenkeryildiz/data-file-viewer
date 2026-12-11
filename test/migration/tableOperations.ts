@@ -46,6 +46,7 @@ const HOST_OPERATIONS: Record<string, { member: string; kind: OperationKind }> =
   'host.cancel': { member: 'interruptCurrentQuery', kind: 'lifecycle' },
   'mutation.createBackup': { member: 'createBackup', kind: 'mutation' },
   'mutation.updateCell': { member: 'updateCell', kind: 'mutation' },
+  'mutation.insertComputedColumns': { member: 'insertComputedColumns', kind: 'mutation' },
 };
 
 /** Write paths a mutation reaches; each must be reachable from a mutation entry. */
@@ -117,6 +118,11 @@ const SEMANTICS: Record<string, Partial<Semantics> & { mutability?: Mutability }
     cancellation: 'Not cancellable and never retried; close waits for it. Duplicate identical rows are refused, not guessed.',
     identity: 'Refuses on stale {size, mtimeMs}; detected-table identity (JSON equality of DetectedSheetTable) must be unchanged; .xlsx additionally requires the opened SHA-256 and the expected current cell value.',
     mutability: 'mutates_source', evidence: ['ViewerFile.withReaderClosed', 'ViewerFile.updateXlsxCell', 'ViewerFile.write'],
+  },
+  'mutation.insertComputedColumns': {
+    cancellation: 'Not cancellable and never retried; close waits for it. Rows that do not map 1:1 to the file are refused.',
+    identity: 'Refuses on stale {size, mtimeMs}; the calculated SQL is re-validated by the read policy before the trusted write runs it.',
+    mutability: 'mutates_source', evidence: ['ViewerFile.withReaderClosed', 'ViewerFile.write'],
   },
   'write.xlsxPatch': {
     cancellation: 'Not cancellable. Holds a sibling lock; recovers earlier stages; publishes by rename.',
@@ -751,6 +757,13 @@ if (require.main === module) {
   const inventory = generate(root, reusePath);
   const target = join(root, OUTPUT_PATH);
   if (args.includes('--write')) {
+    // Without the D0.4 file the records it once gave are kept, not dropped.
+    if ('status' in inventory.reuse_cross_check && existsSync(target)) {
+      const committed = JSON.parse(readFileSync(target, 'utf8')) as Inventory;
+      const kept = new Map(committed.operations.map(op => [op.id, op.reuse]));
+      for (const op of inventory.operations) if (kept.get(op.id)) op.reuse = kept.get(op.id);
+      inventory.reuse_cross_check = committed.reuse_cross_check;
+    }
     writeFileSync(target, serialize(inventory));
     process.stdout.write(`Wrote ${OUTPUT_PATH}: ${inventory.operations.length} operations.\n`);
   } else if (args.includes('--check')) {

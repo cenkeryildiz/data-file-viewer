@@ -9,6 +9,7 @@ import { fmtCount, formatStat, formatValue } from './gridFormat';
 import { DisplayOrderCache } from './gridOrder';
 import { liveStatusText } from './liveStatus';
 import { computeVirtualWindow } from './virtualWindow';
+import { WINDOW_ROWS, WindowTracker } from './resultWindow';
 import { tableEdges } from './sheetHighlight';
 import type { SheetBounds } from './queryCatalog';
 import {
@@ -99,6 +100,7 @@ root.innerHTML = `
         <input id="range-input" placeholder="A1:D929" maxlength="40" aria-describedby="range-target" />
         <button id="range-apply" disabled>Preview range</button>
         <span id="range-target">Run a query or open a worksheet first.</span>
+        <button id="copy-latex" type="button" disabled>Copy as LaTeX</button>
       </form>
       <section id="range-preview" hidden aria-label="Read-only range preview"></section>
       <div id="results" class="results"></div>
@@ -130,6 +132,12 @@ const rangeInput = document.getElementById('range-input') as HTMLInputElement;
 const rangeApply = document.getElementById('range-apply') as HTMLButtonElement;
 const rangeTarget = document.getElementById('range-target')!;
 const rangePreview = document.getElementById('range-preview')!;
+const copyLatex = document.getElementById('copy-latex') as HTMLButtonElement;
+copyLatex.addEventListener('click', () => {
+  if (!rangeContext || running || copyLatex.disabled) return;
+  copyLatex.disabled = true;
+  vscode.postMessage({ command: 'copyResultLatex', token: rangeContext.token });
+});
 let rangeContext: ResultRangeContext | undefined;
 let rangeRequestId = 0;
 let manualRangeRequestId = 0;
@@ -137,6 +145,8 @@ type RangePage = ReturnType<typeof selectResultRange>;
 
 function clearRange(): void {
   rangeContext = undefined;
+  copyLatex.disabled = true;
+  resultsEl.querySelectorAll<HTMLButtonElement>('.th-derive-btn').forEach(button => { button.disabled = true; });
   rangeApply.disabled = true;
   rangePreview.hidden = true;
   rangePreview.replaceChildren();
@@ -217,13 +227,21 @@ let liveStatusTicker: number | undefined;
 // otherwise a live tick would repeatedly yank someone inspecting history
 // back down to the newest row.
 
+let elapsedTimer: number | undefined;
 function setRunning(value: boolean): void {
   if (value) clearRange();
+  const started = !running && value;
   running = value;
   // Stays enabled and turns into a Cancel button while running, rather than
   // being disabled — a runaway query otherwise has no escape hatch short of
   // closing the tab.
-  runBtn.textContent = value ? 'Cancel ■' : 'Run ▶';
+  if (!value || started) runBtn.textContent = value ? 'Cancel ■' : 'Run ▶';
+  // Elapsed time (G2): a long query under a large or no time limit shows it is still working.
+  if (started) {
+    const t0 = Date.now();
+    clearInterval(elapsedTimer);
+    elapsedTimer = window.setInterval(() => { runBtn.textContent = `Cancel ■ ${Math.floor((Date.now() - t0) / 1000)} s`; }, 1000);
+  } else if (!value) { clearInterval(elapsedTimer); elapsedTimer = undefined; }
   runBtn.classList.toggle('run-btn-cancel', value);
   // Disables sort/stats/cell-edit affordances too (via pointer-events),
   // rather than letting a click sent mid-query silently no-op on the host
@@ -1143,6 +1161,8 @@ function openCellInspector(rowIdx: number, colIdx: number): void {
       // double-click would otherwise send two updates and the second would
       // come back as "no matching row" against the row the first just changed.
       if (running || !data.state.lastResult || saveBtn.disabled) return;
+      // G1: a windowed result may have dropped this row's window since the editor opened.
+      if (!data.state.lastResult.rows[rowIdx]) { statusSpan.textContent = 'This row is no longer loaded. Scroll back to it and open the cell again.'; return; }
       saveBtn.disabled = true;
       const text = inspectorEditor.state.doc.toString();
       // Empty input means NULL, not the literal empty string — matches how
@@ -1184,6 +1204,142 @@ function openCellInspector(rowIdx: number, colIdx: number): void {
   };
 }
 
+// ---------------------------------------------------------------- B2 formula inspector
+type FormulaRegion = { kind: string; sheet: string; same_sheet: boolean; text: string; top: number; left: number; bottom: number; right: number };
+type FormulaMark = { top: number; left: number; bottom: number; right: number; color: string };
+const FORMULA_COLORS = ['#e06c75', '#61afef', '#98c379', '#c678dd', '#d19a66', '#56b6c2'];
+let formulaSeq = 0;
+let pendingFormula: { seq: number; rowIdx: number; colIdx: number; sheet: string | undefined } | null = null;
+let formulaMarks: FormulaMark[] = [];
+
+function applyFormulaMark(td: HTMLTableCellElement, i: number, j: number): void {
+  // Grid row i / column j is worksheet row i + 1 / column j + 1; marks are 1-based and inclusive.
+  const mark = formulaMarks.find(m => i + 1 >= m.top && i + 1 <= m.bottom && j + 1 >= m.left && j + 1 <= m.right);
+  td.style.backgroundColor = mark ? `${mark.color}33` : '';
+  td.style.outline = mark ? `1px solid ${mark.color}` : '';
+}
+
+function refreshFormulaMarks(): void {
+  resultsEl.querySelectorAll<HTMLTableCellElement>('td[data-r]').forEach(td => applyFormulaMark(td, Number(td.dataset.r), Number(td.dataset.c)));
+}
+
+function asRegion(v: unknown): FormulaRegion | undefined {
+  const r = v as FormulaRegion | null;
+  return r && typeof r.text === 'string' && typeof r.sheet === 'string' && [r.top, r.left, r.bottom, r.right].every(Number.isSafeInteger) ? r : undefined;
+}
+
+function openFormulaInspector(rowIdx: number, colIdx: number, cell: string, formula: Record<string, unknown>): void {
+  closeStatsPopover();
+  closeCellInspector();
+  const list = (v: unknown): Record<string, unknown>[] => Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : [];
+  const backdrop = document.createElement('div');
+  backdrop.className = 'cell-inspector-backdrop';
+  const panel = document.createElement('div');
+  panel.className = 'cell-inspector-panel formula-inspector';
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', `Formula in ${cell}`);
+  const header = document.createElement('div');
+  header.className = 'cell-inspector-header';
+  const title = document.createElement('span');
+  const kind = String(formula.kind ?? 'normal');
+  const master = typeof formula.master === 'string' ? formula.master : undefined;
+  title.textContent = `${cell} · ${kind === 'normal' ? 'formula' : `${kind.replace('_', ' ')} formula`}${master ? ` (from ${master})` : ''}`;
+  const closeBtn = document.createElement('button');
+  closeBtn.className = 'cell-inspector-close';
+  closeBtn.textContent = '×';
+  closeBtn.title = 'Close (Esc)';
+  closeBtn.addEventListener('click', closeCellInspector);
+  header.append(title, closeBtn);
+  panel.appendChild(header);
+
+  const body = document.createElement('div');
+  body.className = 'cell-inspector-body';
+  const editorHost = document.createElement('div');
+  body.appendChild(editorHost);
+  const inspectorEditor = new EditorView({
+    doc: String(formula.text ?? ''),
+    extensions: [basicSetup, oneDark, EditorView.lineWrapping, EditorView.editable.of(false)],
+    parent: editorHost,
+  });
+  const line = (label: string, value: string, className = 'formula-line') => {
+    const div = document.createElement('div');
+    div.className = className;
+    const b = document.createElement('strong');
+    b.textContent = label;
+    div.append(b, document.createTextNode(` ${value}`));
+    body.appendChild(div);
+    return div;
+  };
+  const cached = formula.cached as { type?: unknown; text?: unknown } | null;
+  line('Cached result:', cached && typeof cached.text === 'string' ? `${cached.text} (${String(cached.type)})` : 'none stored');
+  if (typeof formula.parse_error === 'string') line('Not traced:', formula.parse_error, 'formula-line formula-reason');
+
+  const marks: FormulaMark[] = [];
+  const addRegion = (label: string, region: FormulaRegion) => {
+    const div = document.createElement('div');
+    div.className = 'formula-line';
+    if (region.same_sheet) {
+      const color = FORMULA_COLORS[marks.length % FORMULA_COLORS.length];
+      marks.push({ top: region.top, left: region.left, bottom: region.bottom, right: region.right, color });
+      const swatch = document.createElement('span');
+      swatch.className = 'formula-swatch';
+      swatch.style.backgroundColor = color;
+      div.appendChild(swatch);
+      div.appendChild(document.createTextNode(`${label}${region.text}`));
+    } else {
+      div.appendChild(document.createTextNode(`${label}${region.sheet}!${region.text} `));
+      const jump = document.createElement('button');
+      jump.className = 'cell-inspector-secondary';
+      jump.textContent = `Open ${region.sheet}`;
+      jump.addEventListener('click', () => { closeCellInspector(); previewTable(region.sheet); });
+      div.appendChild(jump);
+    }
+    body.appendChild(div);
+  };
+  const precedents = list(formula.precedents);
+  if (precedents.length) line('Precedents:', '', 'formula-section');
+  for (const p of precedents) { const r = asRegion(p); if (r) addRegion('', r); }
+  for (const n of list(formula.names)) {
+    const r = asRegion(n.resolved);
+    if (r) addRegion(`${String(n.name)} → `, r);
+    else line(`${String(n.name)}:`, String(n.reason ?? 'not resolved'), 'formula-line formula-reason');
+  }
+  for (const s of list(formula.structured)) {
+    const r = asRegion(s.resolved);
+    if (r) addRegion(`${String(s.text)} → `, r);
+    else line(`${String(s.text)}:`, String(s.reason ?? 'not resolved'), 'formula-line formula-reason');
+  }
+  for (const u of list(formula.untraced)) line(`${String(u.text)}:`, String(u.reason ?? ''), 'formula-line formula-reason');
+  if (Number(formula.omitted) > 0) line('Not listed:', `${Number(formula.omitted)} more parts`, 'formula-line formula-reason');
+  panel.appendChild(body);
+
+  const footer = document.createElement('div');
+  footer.className = 'cell-inspector-footer';
+  const note = document.createElement('span');
+  note.className = 'cell-inspector-note';
+  note.textContent = 'Read only: the formula as stored. Nothing is recalculated and the workbook is not changed.';
+  footer.appendChild(note);
+  panel.appendChild(footer);
+  backdrop.appendChild(panel);
+  backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) closeCellInspector(); });
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); closeCellInspector(); } };
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(backdrop);
+  formulaMarks = marks;
+  refreshFormulaMarks();
+  const opener = resultsEl.querySelector<HTMLTableCellElement>(`td[data-r="${rowIdx}"][data-c="${colIdx}"]`);
+  closeBtn.focus();
+  inspectorCleanup = () => {
+    document.removeEventListener('keydown', onKey, true);
+    inspectorEditor.destroy();
+    backdrop.remove();
+    formulaMarks = [];
+    refreshFormulaMarks();
+    // Focus returns to the cell the inspector opened from, if it is still on screen.
+    (opener?.isConnected ? opener : resultsEl.querySelector<HTMLTableCellElement>(`td[data-r="${rowIdx}"][data-c="${colIdx}"]`))?.focus();
+  };
+}
+
 // Windowed/virtualized rendering: above VIRTUALIZE_THRESHOLD rows, only the
 // rows in (or just outside) the visible viewport get real <tr> DOM nodes —
 // two spacer rows stand in for the skipped rows above/below, sized so the
@@ -1194,7 +1350,10 @@ const VIRTUALIZE_THRESHOLD = 200;
 let measuredRowHeight = 25; // corrected from a real rendered row below; this is just the initial estimate
 // Signature of the header currently on screen — see the reuse check in renderResults.
 let renderedHeaderKey: string | undefined;
-let virtualState: { order: number[]; rowHeight: number } | undefined;
+/** `order` undefined = row order (a windowed result never gets a row-count-sized permutation). */
+let virtualState: { order: number[] | undefined; count: number; rowHeight: number } | undefined;
+/** First row of the last rendered window; tells a windowed result which windows are far away. */
+let lastWindowStart = 0;
 let virtualRenderScheduled = false;
 
 function inlineCellValue(
@@ -1351,9 +1510,18 @@ function refreshTableHighlight(): void {
 }
 
 function buildRowElement(i: number, displayIdx: number): HTMLTableRowElement {
-  const { rows, cellChanged, rowIsNew, columnStatsKind } = data.state.lastResult!;
+  const { rows, cellChanged, rowIsNew, columnStatsKind, columns } = data.state.lastResult!;
   const row = rows[i];
   const tr = document.createElement('tr');
+  if (row === undefined) {
+    // G1: a window not loaded yet. No data-r/data-c, so nothing can open or edit it.
+    tr.className = 'row-loading';
+    const td = document.createElement('td');
+    td.colSpan = columns.length + (isWorksheetPreview() ? 1 : 0);
+    td.textContent = '…';
+    tr.appendChild(td);
+    return tr;
+  }
   tr.className = displayIdx % 2 === 0 ? 'even' : 'odd';
   const isNewRow = rowIsNew?.[i] === true;
   if (isNewRow) tr.classList.add('row-new');
@@ -1381,6 +1549,8 @@ function buildRowElement(i: number, displayIdx: number): HTMLTableRowElement {
     td.dataset.c = String(j);
     if (j % 2 === 1) td.classList.add('col-odd');
     if (highlighted) applyTableHighlight(td, i, j, highlighted);
+    if (formulaMarks.length) applyFormulaMark(td, i, j);
+    if (isWorksheetPreview()) td.tabIndex = -1;
     for (const table of data.state.lastResult?.sheetTables ?? []) {
       const headerRow = table.headerRow ?? table.top;
       if (i === headerRow && j >= table.left && j < table.right) {
@@ -1406,23 +1576,40 @@ function appendSpacerRow(tbody: HTMLTableSectionElement, heightPx: number, colCo
   tbody.appendChild(tr);
 }
 
+/** G1: the loaded-window bookkeeping of the windowed result on screen, if any. */
+let windowTracker: WindowTracker | undefined;
+function currentWindowTracker(): WindowTracker | undefined {
+  const result = data.state.lastResult;
+  if (!result?.windowed) return (windowTracker = undefined);
+  if (windowTracker?.token !== result.windowed.token || windowTracker.rows !== result.rows) {
+    windowTracker = new WindowTracker(result.windowed.token, result.rows);
+  }
+  return windowTracker;
+}
+
 function renderVirtualWindow(): void {
   if (!virtualState || !data.state.lastResult) return;
   const tbody = resultsEl.querySelector('tbody');
   if (!tbody) return;
-  const { order, rowHeight } = virtualState;
+  const { order, count, rowHeight } = virtualState;
   const { start, end, topSpacerPx, bottomSpacerPx } = computeVirtualWindow({
     scrollTop: resultsEl.scrollTop,
     viewportHeight: resultsEl.clientHeight,
     rowHeight,
-    rowCount: order.length,
+    rowCount: count,
   });
+  lastWindowStart = start;
+  // Display order is the row order for a windowed result (gridOrder never re-sorts one).
+  const tracker = currentWindowTracker();
+  if (tracker) {
+    for (const w of tracker.request(start, end)) vscode.postMessage({ command: 'resultWindow', token: tracker.token, offset: w * WINDOW_ROWS });
+  }
   tbody.innerHTML = '';
   const colCount = data.state.lastResult.columns.length + (isWorksheetPreview() ? 1 : 0);
   appendSpacerRow(tbody, topSpacerPx, colCount);
   const frag = document.createDocumentFragment();
   for (let displayIdx = start; displayIdx < end; displayIdx++) {
-    frag.appendChild(buildRowElement(order[displayIdx], displayIdx));
+    frag.appendChild(buildRowElement(order ? order[displayIdx] : displayIdx, displayIdx));
   }
   tbody.appendChild(frag);
   appendSpacerRow(tbody, bottomSpacerPx, colCount);
@@ -1436,8 +1623,35 @@ resultsEl.addEventListener('dblclick', (e) => {
   if (!td || !resultsEl.contains(td)) return;
   const { r, c } = (td as HTMLTableCellElement).dataset;
   if (r === undefined || c === undefined) return;
-  openCellInspector(Number(r), Number(c));
+  openCell(Number(r), Number(c));
 });
+// Enter or F2 on a focused worksheet cell opens it the same way (B2).
+resultsEl.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== 'F2') return;
+  const td = (e.target as HTMLElement | null)?.closest?.('td');
+  const { r, c } = (td as HTMLTableCellElement | null)?.dataset ?? {};
+  if (!td || r === undefined || c === undefined) return;
+  e.preventDefault();
+  openCell(Number(r), Number(c));
+});
+
+/**
+ * B2: on a raw worksheet a cell first asks the host whether it holds a formula. A formula cell opens the
+ * read-only inspector; a value cell (or anything off a raw worksheet) keeps the ordinary inspector/editor.
+ */
+function openCell(rowIdx: number, colIdx: number): void {
+  const result = data.state.lastResult;
+  if (!result || running) return;
+  const overlay = isWorksheetPreview() ? inlineCellValue(rowIdx, colIdx, result.rows[rowIdx]?.[colIdx]) : undefined;
+  const column = result.columns[colIdx];
+  if (!overlay || overlay.reordered || overlay.filteredOut || !/^[A-Z]{1,3}$/.test(column ?? '')) {
+    openCellInspector(rowIdx, colIdx);
+    return;
+  }
+  // A preview is never re-sorted, so grid row i is worksheet row i + 1 (see renderRow).
+  pendingFormula = { seq: ++formulaSeq, rowIdx, colIdx, sheet: result.sheetPreview };
+  vscode.postMessage({ command: 'inspectFormula', row: rowIdx + 1, column, seq: pendingFormula.seq });
+}
 
 // Attached once, not per-render — renderResults() below fully rebuilds
 // #results' contents on every call, which would orphan a listener declared
@@ -1588,19 +1802,32 @@ function renderResultsNow(preserveScroll: boolean): void {
     }
     inner.appendChild(label);
 
+    const controls = document.createElement('span');
+    controls.className = 'th-controls';
+    const derive = document.createElement('button');
+    derive.textContent = 'ƒ+';
+    derive.className = 'th-stats-btn th-derive-btn';
+    derive.disabled = !rangeContext || running;
+    derive.title = `Add a calculated column after ${col}`;
+    derive.setAttribute('aria-label', derive.title);
+    derive.addEventListener('click', event => {
+      event.stopPropagation();
+      if (running || !rangeContext) return;
+      vscode.postMessage({ command: 'deriveColumn', token: rangeContext.token, after: colIdx });
+    });
+    controls.appendChild(derive);
+
     // A worksheet's A/B/C headers describe the page grid, not one data
     // table. Sorting one of them would move whole worksheet rows and detach
     // every detected region from its coordinates; the real table controls
     // live on each promoted header below instead.
     if (data.state.lastResult?.sheetTables !== undefined) {
       th.classList.add('sheet-letter');
+      inner.appendChild(controls);
       th.appendChild(inner);
       headRow.appendChild(th);
       return;
     }
-
-    const controls = document.createElement('span');
-    controls.className = 'th-controls';
 
     const isActiveSort = data.state.sortState?.columnIndex === colIdx;
     const sortBtn = document.createElement('button');
@@ -1618,7 +1845,8 @@ function renderResultsNow(preserveScroll: boolean): void {
       const direction = isActiveSort && data.state.sortState!.direction === 'asc' ? 'desc' : 'asc';
       data.state.sortState = { columnIndex: colIdx, direction };
       if (data.state.lastResult) data.state.lastResult.serverSorted = false;
-      if (data.state.lastResult?.hasLimit) {
+      // A windowed (host-held) result is sorted by the host too: only its loaded windows are here.
+      if (data.state.lastResult?.hasLimit || data.state.lastResult?.windowed) {
         // A LIMIT-ed result can't be correctly re-sorted from just the rows
         // already in memory (see hasLimit's origin in duckdbConnection.ts) --
         // ask the host to re-run the query sorted against the full data.
@@ -1680,15 +1908,17 @@ function renderRowsInto(table: HTMLTableElement, preservedScrollTop: number, was
   resultsEl.querySelector('.results-footer')?.remove();
 
   const tbody = document.createElement('tbody');
-  const order = displayOrder();
-  const useVirtual = order.length > VIRTUALIZE_THRESHOLD;
+  // A windowed result is always in row order and always virtual (it has more than FULL_RESULT_ROWS rows).
+  const order = data.state.lastResult!.windowed ? undefined : displayOrder();
+  const count = order ? order.length : rows.length;
+  const useVirtual = count > VIRTUALIZE_THRESHOLD;
 
   if (!useVirtual) {
     const frag = document.createDocumentFragment();
-    order.forEach((i, displayIdx) => frag.appendChild(buildRowElement(i, displayIdx)));
+    (order ?? []).forEach((i, displayIdx) => frag.appendChild(buildRowElement(i, displayIdx)));
     tbody.appendChild(frag);
   } else {
-    virtualState = { order, rowHeight: measuredRowHeight };
+    virtualState = { order, count, rowHeight: measuredRowHeight };
   }
   table.appendChild(tbody);
 
@@ -1791,6 +2021,15 @@ function applyEffect(effect: Effect): void {
       break;
     case 'invalidateOrder':
       displayOrderCache.invalidate();
+      break;
+    case 'windowRows': {
+      const tracker = currentWindowTracker();
+      if (tracker?.token === effect.token && tracker.fill(effect.offset, effect.rows, lastWindowStart)) renderVirtualWindow();
+      break;
+    }
+    case 'windowError':
+      // Not retried: the usual cause is a released result, which only a new run fixes.
+      if (currentWindowTracker()?.token === effect.token) statusEl.textContent = effect.message;
       break;
     case 'tableChangeStatus':
       applyTableChangeStatus(effect.status);
@@ -1915,6 +2154,13 @@ window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
     refreshQueryTargets(); refreshSqlCompletion(); refreshTableHighlight();
     return;
   }
+  if (message.command === 'derivedColumnSql') {
+    if (running || rangeContext?.token !== message.token) return;
+    if (!picker.keepDraft(editor.state.doc.toString())) { statusEl.textContent = 'Restore a saved draft before adding another column.'; return; }
+    setEditorText(message.sql); queryRestoreEl.hidden = false;
+    statusEl.textContent = 'Calculated column SQL ready. Press Run to calculate; the source file is unchanged.';
+    return;
+  }
   if (message.command === 'querySqlDraft') {
     const outcome = picker.acceptSqlDraft(message, editor.state.doc.toString(), data.state.selection.seq);
     if (outcome === 'ignored') return;
@@ -1943,11 +2189,28 @@ window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
 refreshAxisChoice();
 window.addEventListener('message', (event: MessageEvent) => {
   const message = event.data;
+  if (message.command === 'error') copyLatex.disabled = true;
   if (message.command === 'queryResult' && message.executionSeq === data.state.paintedExecution) {
     clearRange();
     rangeContext = message.rangeContext;
     rangeApply.disabled = !rangeContext;
+    copyLatex.disabled = !rangeContext || running;
+    resultsEl.querySelectorAll<HTMLButtonElement>('.th-derive-btn').forEach(button => { button.disabled = !rangeContext || running; });
     if (rangeContext) rangeTarget.textContent = `${rangeContext.label} · ${rangeContext.rows} captured rows, ${rangeContext.columns} columns`;
+  } else if (message.command === 'formulaInspection') {
+    const pending = pendingFormula;
+    if (!pending || message.seq !== pending.seq) return;
+    pendingFormula = null;
+    const result = data.state.lastResult;
+    // The grid may have moved on while the host answered; a reply for another sheet is dropped.
+    if (!result || result.sheetPreview !== pending.sheet || running) return;
+    const inspection = message.inspection;
+    if (message.error) { statusEl.textContent = String(message.error); return; }
+    if (inspection?.formula && typeof inspection.formula === 'object' && inspection.sheet === pending.sheet) {
+      openFormulaInspector(pending.rowIdx, pending.colIdx, String(inspection.cell), inspection.formula);
+    } else openCellInspector(pending.rowIdx, pending.colIdx);
+  } else if (message.command === 'copyResultLatexResult' && rangeContext?.token === message.token) {
+    copyLatex.disabled = running || message.success !== true;
   } else if (message.command === 'queryRangeResult' && rangeContext && rangeContext.token === message.token && message.requestId === rangeRequestId) {
     rangeApply.disabled = false;
     if (message.error) { rangePreview.hidden = false; rangePreview.textContent = message.error; }

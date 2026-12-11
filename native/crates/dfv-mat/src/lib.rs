@@ -295,7 +295,7 @@ impl Lane for Worker {
             version: env!("CARGO_PKG_VERSION"),
             methods: METHODS.to_vec(),
             formats: vec![
-                json!({"format":"mat","schema":"dfv-mat.v1","read_only":true,"versions":["v5","v6","v7"],"v7_3":false,"limits":{"sessions":MAX_SESSIONS.to_string(),"handles":MAX_HANDLES.to_string(),"page":PAGE.to_string(),"cells":CELLS.to_string(),"variable_bytes":"268435456"}}),
+                json!({"format":"mat","schema":"dfv-mat.v1","read_only":true,"versions":["v5","v6","v7","v7.3"],"v7_3":true,"limits":{"sessions":MAX_SESSIONS.to_string(),"handles":MAX_HANDLES.to_string(),"page":PAGE.to_string(),"cells":CELLS.to_string(),"variable_bytes":"268435456"}}),
             ],
             value_tags: vec![
                 "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",

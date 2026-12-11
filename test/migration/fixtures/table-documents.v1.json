@@ -1245,6 +1245,50 @@
           "revision": "0"
         }
       }
+    },
+    {
+      "schema": "latex-table.v1.schema.json",
+      "name": "latex copy request",
+      "valid": true,
+      "document": {
+        "command": "copyResultLatex",
+        "token": 3,
+        "requestId": 9
+      }
+    },
+    {
+      "schema": "latex-table.v1.schema.json",
+      "name": "latex copy completion",
+      "valid": true,
+      "document": {
+        "command": "copyResultLatexResult",
+        "token": 3,
+        "requestId": 9,
+        "success": false
+      }
+    },
+    {
+      "schema": "latex-table.v1.schema.json",
+      "name": "latex copy cannot carry rows from the webview",
+      "valid": false,
+      "document": {
+        "command": "copyResultLatex",
+        "token": 3,
+        "rows": [
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "schema": "latex-table.v1.schema.json",
+      "name": "latex copy token starts at 1",
+      "valid": false,
+      "document": {
+        "command": "copyResultLatex",
+        "token": 0
+      }
     }
   ]
 }

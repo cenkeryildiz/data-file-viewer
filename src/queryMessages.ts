@@ -1,5 +1,6 @@
 import { QueryPolicyError, QUERY_LIMITS, validateSqlSize } from './queryPolicy';
 import type { DetectedTableFilter } from './duckdbConnection';
+import { WINDOWED_MAX_ROWS, WINDOW_ROWS } from './resultWindow';
 
 const operators = new Set(['contains', 'equals', 'notEquals', 'gt', 'gte', 'lt', 'lte', 'between', 'isBlank', 'isNotBlank']);
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -29,6 +30,16 @@ export function validateQueryMessage(message: unknown): asserts message is Recor
   if (message.generation !== undefined && !integer(message.generation, 0, Number.MAX_SAFE_INTEGER)) reject();
   switch (message.command) {
     case 'invalidateRange': return;
+    case 'deriveColumn':
+      if (!integer(message.token, 1, Number.MAX_SAFE_INTEGER) || !integer(message.after, 0, 16383)) reject();
+      return;
+    case 'resultWindow':
+      // G1: a window start inside a held result; the host still checks the token is the held one.
+      if (!integer(message.token, 1, Number.MAX_SAFE_INTEGER) || !integer(message.offset, 0, WINDOWED_MAX_ROWS - 1) || Number(message.offset) % WINDOW_ROWS !== 0) reject();
+      return;
+    case 'copyResultLatex':
+      if (!integer(message.token, 1, Number.MAX_SAFE_INTEGER)) reject();
+      return;
     case 'queryRange':
       if (!text(message.range, 40) || !integer(message.token, 1, Number.MAX_SAFE_INTEGER) ||
         (message.offset !== undefined && !integer(message.offset, 0, 1048575))) reject();
@@ -58,6 +69,10 @@ export function validateQueryMessage(message: unknown): asserts message is Recor
       return;
     case 'runCombinedQuery': if (!text(message.table)) reject(); return;
     case 'retrySheetPreparation': if (!text(message.sheet)) reject(); return;
+    case 'inspectFormula':
+      if (!integer(message.row, 1, 1_048_576) || typeof message.column !== 'string' || !/^[A-Z]{1,3}$/.test(message.column) ||
+        !integer(message.seq, 0, Number.MAX_SAFE_INTEGER)) reject();
+      return;
     case 'toggleSafeMode':
       if ([message.safeMode, message.backupBeforeWrite, message.checkForChanges].some(value => typeof value !== 'boolean')) reject();
       return;
@@ -88,6 +103,7 @@ export function validateQueryMessage(message: unknown): asserts message is Recor
       validateTableFilters(message.filters, message.sort, message.limit);
       return;
     case 'updateCell':
+      if (Object.keys(message).some(key => !['command', 'column', 'newValue', 'rowValues', 'requestId', 'generation'].includes(key))) reject();
       if (!text(message.column) || !record(message.rowValues) || Object.keys(message.rowValues).length > 10_000) reject();
       for (const value of [...Object.values(message.rowValues), message.newValue]) {
         if (value !== null && typeof value !== 'string' && typeof value !== 'boolean' && !(typeof value === 'number' && Number.isFinite(value))) reject();

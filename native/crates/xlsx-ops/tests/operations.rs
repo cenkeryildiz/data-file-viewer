@@ -43,6 +43,105 @@ fn declared_book(target: &str, second_ref: &str) -> Vec<u8> {
     )
 }
 
+fn named_book() -> Vec<u8> {
+    let workbook = common::book(r#"<sheet name="S" sheetId="1" r:id="rId1"/>"#).replace(
+        "</workbook>",
+        r#"<definedNames>
+          <definedName name="Exact">S!$A$2:$B$3</definedName>
+          <definedName name="Local" localSheetId="0">$B$2:$B$3</definedName>
+          <definedName name="Dynamic">OFFSET(S!$A$1,0,0,2,2)</definedName>
+          <definedName name="TooLarge">S!$A$1:$XFD$1048576</definedName>
+          <definedName name="S">S!$A$2</definedName>
+        </definedNames></workbook>"#,
+    );
+    let rels = common::rels(r#"<Relationship Id="rId1" Type="t" Target="worksheets/sheet1.xml"/>"#);
+    let sheet = format!(
+        r#"{}<sheetData>
+        <row r="1"><c r="A1" t="inlineStr"><is><t>first</t></is></c><c r="B1" t="inlineStr"><is><t>second</t></is></c></row>
+        <row r="2"><c r="A2"><v>10</v></c><c r="B2"><v>20</v></c></row>
+        <row r="3"><c r="A3"><v>11</v></c><c r="B3"><v>21</v></c></row>
+        </sheetData></worksheet>"#,
+        common::SHEET_OPEN
+    );
+    common::deflate(&[
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ])
+}
+
+#[test]
+fn static_names_are_lazy_sql_targets_without_header_inference_and_have_exact_edit_coordinates() {
+    let db = Connection::open_in_memory().unwrap();
+    let mut ops = XlsxOps::attach(&db, named_book(), Options::default(), &|| false).unwrap();
+    assert!(ops.derived_names().is_empty());
+    ops.prepare_raw_references(
+        &db,
+        &std::collections::HashSet::from(["Exact".into()]),
+        &|| false,
+    )
+    .unwrap();
+    let tables = ops.detected_tables("S");
+    let exact = tables.iter().find(|t| t.name == "Exact").unwrap();
+    assert_eq!(exact.columns, ["A", "B"]);
+    assert_eq!(exact.table.row_count, 2);
+    assert_eq!(exact.table.header_row, None);
+    assert_eq!(exact.provenance, "explicit");
+    assert!(tables.iter().any(|t| t.name == "S · Local"));
+    let values: Vec<f64> = db
+        .prepare("select A from Exact order by A")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(values, [10.0, 11.0]);
+    let located = ops
+        .locate_xlsx_edit(
+            &db,
+            "Exact",
+            "B",
+            json!({"A":10,"B":20}).as_object().unwrap(),
+        )
+        .unwrap()
+        .target
+        .unwrap();
+    assert_eq!(
+        (located.row_ordinal, located.column_name.as_str()),
+        (2, "B")
+    );
+    let warnings = ops.take_warnings();
+    for name in ["Dynamic", "TooLarge", "S"] {
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains(&format!("\"{name}\" is unavailable"))),
+            "{name}"
+        );
+    }
+    let raw: String = db
+        .query_row("select A from S where rowid=0", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(raw, "first");
+}
+
+#[test]
+fn cancelling_named_target_preparation_does_not_publish_a_partial_target() {
+    let db = Connection::open_in_memory().unwrap();
+    let mut ops = XlsxOps::attach(&db, named_book(), Options::default(), &|| false).unwrap();
+    assert!(
+        ops.prepare_raw_references(
+            &db,
+            &std::collections::HashSet::from(["Exact".into()]),
+            &|| true
+        )
+        .is_err()
+    );
+    assert!(ops.derived_names().is_empty());
+    ops.prepare_selected(&db, "S", &|| false).unwrap();
+    assert!(ops.detected_tables("S").iter().any(|t| t.name == "Exact"));
+}
+
 #[test]
 fn explicit_single_column_adjacent_tables_preserve_declared_names_bounds_and_raw_cells() {
     let db = Connection::open_in_memory().unwrap();

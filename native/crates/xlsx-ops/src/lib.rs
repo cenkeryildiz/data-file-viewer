@@ -8,6 +8,7 @@
 //! touches a path; the source is read-only by construction because only the bytes exist here.
 mod derive;
 pub mod filter;
+pub mod inspect;
 mod metrics;
 
 use dfv_table_duckdb::duckdb::quote_ident;
@@ -18,7 +19,7 @@ use dfv_table_xlsx::sheet_tables::{
     TableCorrections, detect_tables, grid_row_of_slot, is_blank, is_blank_text, span_row_count,
     valid_spans,
 };
-use dfv_table_xlsx::xlsx_read::{Package, SheetRef, column_letters};
+use dfv_table_xlsx::xlsx_read::{DefinedRange, Package, SheetRef, column_letters};
 use duckdb::Connection;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -67,7 +68,7 @@ impl From<Refusal> for OpsError {
             "archive_limit" | "cell_limit" | "compressed_size" | "decompression" | "entity" => {
                 ErrKind::Resource
             }
-            "unsupported_encoding" => ErrKind::Unsupported,
+            "unsupported_encoding" | "validation_unsupported" => ErrKind::Unsupported,
             _ => ErrKind::Invalid,
         };
         Self::new(kind, r.message)
@@ -224,6 +225,7 @@ pub struct XlsxOps {
     sheets: Vec<Sheet>,
     /// Detected tables by lowercase SQL name.
     detected: HashMap<String, DetectedTable>,
+    named_ranges: HashMap<String, DefinedRange>,
     warnings: Vec<String>,
     metrics: metrics::Metrics,
     cache: HashMap<String, CacheEntry>,
@@ -231,6 +233,13 @@ pub struct XlsxOps {
     cache_max_bytes: u64,
     /// Parse of the sheet `load_raw` just read, handed to the detection that follows so a first open parses once.
     staged: Option<Staged>,
+    /// Formula cells of the sheet last inspected (B2), so stepping between its cells parses once.
+    inspected: Option<(
+        String,
+        std::collections::BTreeMap<(u32, u32), dfv_table_xlsx::xlsx_read::XlCell>,
+    )>,
+    /// Declared tables of every sheet, read on the first inspection that needs them.
+    inspected_tables: Option<Vec<(String, dfv_table_xlsx::xlsx_read::DeclaredTable)>>,
     #[cfg(feature = "test-detection-failure")]
     fail_detection_once: Option<String>,
     #[cfg(feature = "test-detection-failure")]
@@ -304,18 +313,22 @@ impl XlsxOps {
         let sha256 = package.sha256.clone();
         let start = Instant::now();
         let refs = package.list_sheets()?;
+        let defined = package.defined_ranges(&refs)?;
         let mut ops = Self {
             package,
             sha256,
             options,
             sheets: vec![],
             detected: HashMap::new(),
+            named_ranges: HashMap::new(),
             warnings: vec![],
             metrics,
             cache: HashMap::new(),
             clock: 0,
             cache_max_bytes: metrics::CACHE_MAX_BYTES,
             staged: None,
+            inspected: None,
+            inspected_tables: None,
             #[cfg(feature = "test-detection-failure")]
             fail_detection_once: std::env::var("DFV_TEST_XLSX_FAIL_ONCE_SHEET").ok(),
             #[cfg(feature = "test-detection-failure")]
@@ -349,6 +362,24 @@ impl XlsxOps {
                 pending: true,
                 tables: vec![],
             });
+        }
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for range in &defined {
+            *counts.entry(lower(&range.name)).or_default() += 1;
+        }
+        for range in defined {
+            let reason = range.unavailable.or_else(|| {
+                (counts[&lower(&range.name)] > 1 || names.contains(&lower(&range.name)))
+                    .then_some("The name conflicts with another defined name or worksheet")
+            });
+            if let Some(reason) = reason {
+                ops.warnings.push(format!(
+                    "Defined name \"{}\" is unavailable: {reason}.",
+                    range.name
+                ));
+            } else {
+                ops.named_ranges.insert(lower(&range.name), range);
+            }
         }
         ops.metrics.record("sheet_catalog", start);
         Ok(ops)
@@ -413,13 +444,30 @@ impl XlsxOps {
         );
     }
 
-    /// Arbitrary SQL restores named raw/known derived objects without discovering any tables.
+    /// Arbitrary SQL restores known objects; an explicit defined name prepares its owning worksheet.
     pub fn prepare_raw_references(
         &mut self,
         db: &Connection,
         names: &HashSet<String>,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(), OpsError> {
+        let named_sheets: HashSet<String> = names
+            .iter()
+            .filter_map(|name| {
+                self.named_ranges
+                    .get(&lower(name))
+                    .and_then(|range| range.sheet.clone())
+            })
+            .collect();
+        for at in 0..self.sheets.len() {
+            if cancel() {
+                return Err(OpsError::new(ErrKind::Interrupted, "Cancelled."));
+            }
+            if self.sheets[at].pending && named_sheets.contains(&self.sheets[at].name) {
+                self.prepare_sheet_checked(db, at, cancel);
+            }
+        }
+        let mut requested: HashMap<usize, (bool, Vec<DetectedTable>)> = HashMap::new();
         for name in names {
             if cancel() {
                 return Err(OpsError::new(ErrKind::Interrupted, "Cancelled."));
@@ -429,10 +477,8 @@ impl XlsxOps {
                 .iter()
                 .position(|s| s.name.eq_ignore_ascii_case(name))
             {
-                if !self.sheets[at].raw {
-                    self.load_raw(db, at, false)?;
-                }
-            } else if let Some(table) = self.detected.get(&lower(name)).cloned()
+                requested.entry(at).or_default().0 = true;
+            } else if let Some(table) = self.detected.get(&lower(name))
                 && !self.cache.contains_key(&lower(&table.name))
             {
                 let at = self
@@ -440,23 +486,61 @@ impl XlsxOps {
                     .iter()
                     .position(|s| s.name == table.sheet)
                     .expect("detected table owns sheet");
+                let derived = &mut requested.entry(at).or_default().1;
+                if !derived.iter().any(|existing| existing.name == table.name) {
+                    derived.push(table.clone());
+                }
+            }
+        }
+        for (at, (raw, derived)) in requested {
+            if cancel() {
+                return Err(OpsError::new(ErrKind::Interrupted, "Cancelled."));
+            }
+            if raw && !self.sheets[at].raw {
+                self.load_raw(db, at, !derived.is_empty())?;
+            }
+            if !derived.is_empty() {
                 let started = Instant::now();
-                let sheet = self.package.read_sheet(&self.sheets[at].reference)?;
+                // One request may restore several SQL tables backed by the same worksheet.
+                let staged = if self
+                    .staged
+                    .as_ref()
+                    .is_some_and(|(staged_at, _, _)| *staged_at == at)
+                {
+                    self.staged.take()
+                } else {
+                    None
+                };
+                let sheet = match staged {
+                    Some((_, sheet, _)) => sheet,
+                    _ => {
+                        let parsed = self.package.read_sheet(&self.sheets[at].reference)?;
+                        self.metrics.record("cache_restore_sheet_parse", started);
+                        parsed
+                    }
+                };
                 let styles = self.package.styles()?;
                 let date1904 = self.package.date1904()?;
-                let typer = derive::Typer {
-                    sheet: &sheet,
-                    styles: &styles,
-                    date1904,
-                    null_text: &self.options.null_text,
-                };
-                typer.create_table(db, &table.name, &table.table, &table.columns)?;
-                let cells = (table.table.row_count * table.columns.len()) as u64;
-                let bytes = table_payload_bytes(&sheet, &table.table);
-                self.cached(&table.name, cells, bytes);
-                self.metrics.cache_restores += 1;
+                for table in derived {
+                    if cancel() {
+                        return Err(OpsError::new(ErrKind::Interrupted, "Cancelled."));
+                    }
+                    let typer = derive::Typer {
+                        sheet: &sheet,
+                        styles: &styles,
+                        date1904,
+                        null_text: &self.options.null_text,
+                    };
+                    typer.create_table(db, &table.name, &table.table, &table.columns)?;
+                    let cells = (table.table.row_count * table.columns.len()) as u64;
+                    let bytes = table_payload_bytes(&sheet, &table.table);
+                    self.cached(&table.name, cells, bytes);
+                    self.metrics.cache_restores += 1;
+                }
                 self.metrics.record("cache_restore", started);
             }
+        }
+        for name in names {
             self.clock += 1;
             if let Some(c) = self.cache.get_mut(&lower(name)) {
                 c.used = self.clock;
@@ -634,9 +718,15 @@ impl XlsxOps {
 
     /// What `prepareDerivedTablesFor` does for a query naming `table`: prepare the sheet it is, or sits on.
     pub fn prepare_for(&mut self, db: &Connection, table: &str) -> Result<(), OpsError> {
+        let named_sheet = self
+            .named_ranges
+            .get(&lower(table))
+            .and_then(|range| range.sheet.clone());
         for at in 0..self.sheets.len() {
             let name = &self.sheets[at].name;
-            let hit = table == name || table.starts_with(&format!("{name} \u{b7} Table "));
+            let hit = table == name
+                || table.starts_with(&format!("{name} \u{b7} Table "))
+                || named_sheet.as_deref() == Some(name.as_str());
             if hit && self.sheets[at].pending {
                 self.prepare_sheet(db, at);
             }
@@ -848,6 +938,51 @@ impl XlsxOps {
                 Some(t.name),
                 "explicit",
                 "Declared Excel table relationship and bounds",
+            ));
+        }
+        let mut named_cells: u64 = candidates
+            .iter()
+            .map(|(table, _, _, _)| {
+                (table.region.bottom - table.region.top) as u64
+                    * (table.region.right - table.region.left) as u64
+            })
+            .sum();
+        let mut named_ranges: Vec<_> = self
+            .named_ranges
+            .values()
+            .filter(|n| n.sheet.as_deref() == Some(reference.name.as_str()))
+            .collect();
+        named_ranges.sort_by(|a, b| a.name.cmp(&b.name));
+        for named in named_ranges {
+            let range = named.range.expect("available named rectangle");
+            let region = Region {
+                top: range.top as usize,
+                bottom: range.bottom as usize + 1,
+                left: range.left as usize,
+                right: range.right as usize + 1,
+            };
+            if candidates.iter().any(|(_, name, _, _)| {
+                name.as_deref()
+                    .is_some_and(|n| lower(n) == lower(&named.name))
+            }) {
+                self.warnings.push(format!(
+                    "Defined name \"{}\" is unavailable: it conflicts with a declared table.",
+                    named.name
+                ));
+                continue;
+            }
+            let cells = (region.bottom - region.top) as u64 * (region.right - region.left) as u64;
+            if cells > DETECTION_MAX_CELLS.saturating_sub(named_cells) {
+                self.warnings.push(format!("Defined name \"{}\" is unavailable: its rectangle exceeds the selected-sheet cell budget.", named.name));
+                continue;
+            }
+            named_cells += cells;
+            let columns = (range.left..=range.right).map(column_letters).collect();
+            candidates.push((
+                rectangle_table(region, None, columns),
+                Some(named.name.clone()),
+                "explicit",
+                "Static defined name; all rows preserved without a header",
             ));
         }
         let candidate_cells: u64 = candidates
@@ -1105,6 +1240,68 @@ impl XlsxOps {
         let name = self.detected[&lower(table)].name.clone();
         let types = Self::describe(db, &name)?.into_iter().collect();
         filter::build_sql(&name, &types, request)
+    }
+
+    pub fn validation_rules(
+        &mut self,
+        target: &EditTarget,
+    ) -> Result<Vec<dfv_table_xlsx::validation::Rule>, OpsError> {
+        Ok(self.package.validation_rules(
+            &target.sheet_path,
+            &format!("{}{}", target.column_name, target.row_ordinal),
+        )?)
+    }
+
+    /// `inspectXlsxFormula` (B2): the stored formula of one raw-sheet cell and its precedents. Read-only.
+    pub fn inspect_formula(&mut self, sheet: &str, cell: &str) -> Result<Value, OpsError> {
+        let Some(at) = self.sheets.iter().position(|s| s.name == sheet) else {
+            return Err(OpsError::new(
+                ErrKind::Invalid,
+                format!("\"{sheet}\" is not a worksheet of this workbook."),
+            ));
+        };
+        let reference = self.sheets[at].reference.clone();
+        if self
+            .inspected
+            .as_ref()
+            .is_none_or(|(path, _)| *path != reference.path)
+        {
+            let parsed = self.package.read_sheet(&reference)?;
+            let formulas = parsed
+                .cells
+                .into_iter()
+                .filter(|(_, c)| c.formula.is_some())
+                .collect();
+            self.inspected = Some((reference.path.clone(), formulas));
+        }
+        // Only a bracket can name a table; without one the other worksheets are not read. Sheets not yet
+        // loaded as SQL tables (`raw` unset) are still worksheets a formula may reference.
+        let structured = self.inspected.as_ref().is_some_and(|(_, formulas)| {
+            formulas
+                .values()
+                .any(|c| c.formula.as_ref().is_some_and(|f| f.text.contains('[')))
+        });
+        if structured && self.inspected_tables.is_none() {
+            let mut tables = vec![];
+            for s in &self.sheets {
+                for t in self.package.declared_tables(&s.reference)? {
+                    tables.push((s.name.clone(), t));
+                }
+            }
+            self.inspected_tables = Some(tables);
+        }
+        let names: Vec<String> = self.sheets.iter().map(|s| s.name.clone()).collect();
+        let ctx = inspect::Context {
+            sheet,
+            sheets: &names,
+            formulas: &self.inspected.as_ref().unwrap().1,
+            names: &self.named_ranges,
+            tables: self.inspected_tables.as_deref().unwrap_or_default(),
+        };
+        let mut out =
+            inspect::inspect(&ctx, cell).map_err(|m| OpsError::new(ErrKind::Invalid, m))?;
+        out["sha256"] = json!(self.sha256);
+        Ok(out)
     }
 
     /// `locateXlsxEdit`: the cell an edit of one displayed row lands on, without writing. `target: None` is
@@ -1439,7 +1636,20 @@ mod cache_tests {
         assert_eq!(ops.metrics()["cache_estimated_bytes"], "0");
         assert_eq!(ops.detected_tables("Sheet")[0], &table);
         let refs = HashSet::from(["Sheet".to_owned(), table.name.clone()]);
+        let before_grid = ops.metrics()["phases"]["read_grid"]["count"]
+            .as_u64()
+            .unwrap();
         ops.prepare_raw_references(&db, &refs, &|| false).unwrap();
+        assert_eq!(
+            ops.metrics()["phases"]["read_grid"]["count"],
+            before_grid + 1
+        );
+        assert!(ops.metrics()["phases"]["cache_restore_sheet_parse"].is_null());
+        ops.prepare_raw_references(&db, &refs, &|| false).unwrap();
+        assert_eq!(
+            ops.metrics()["phases"]["read_grid"]["count"],
+            before_grid + 1
+        );
         let restored: Vec<Value> = db
             .prepare(&format!(
                 "select to_json(t) from {} t",
@@ -1470,6 +1680,59 @@ mod cache_tests {
         ops.trim_cache(&db).unwrap();
         assert_eq!(ops.metrics()["cache_estimated_bytes"], "0");
     }
+    #[test]
+    fn restoring_several_tables_from_one_sheet_parses_once_and_preserves_values() {
+        let (db, mut ops) = book();
+        ops.prepare_selected(&db, "Sheet", &|| false).unwrap();
+        let first = ops.detected_tables("Sheet")[0].clone();
+        let mut second = first.clone();
+        second.name = "Second".to_owned();
+        ops.detected.insert(lower(&second.name), second.clone());
+        ops.cache_max_bytes = 1;
+        ops.trim_cache(&db).unwrap();
+        let refs = HashSet::from([
+            first.name.clone(),
+            second.name.clone(),
+            second.name.to_ascii_uppercase(),
+        ]);
+        ops.prepare_raw_references(&db, &refs, &|| false).unwrap();
+        assert_eq!(
+            ops.metrics()["phases"]["cache_restore_sheet_parse"]["count"],
+            1
+        );
+        let difference: i64 = db
+            .query_row(
+                &format!(
+                    "select count(*) from ((select * from {} except all select * from {}) \
+                     union all (select * from {} except all select * from {}))",
+                    quote_ident(&first.name),
+                    quote_ident(&second.name),
+                    quote_ident(&second.name),
+                    quote_ident(&first.name),
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(difference, 0);
+        assert!(!ops.sheets[0].raw, "unrequested raw table stays evicted");
+        ops.prepare_raw_references(&db, &refs, &|| false).unwrap();
+        assert_eq!(
+            ops.metrics()["phases"]["cache_restore_sheet_parse"]["count"],
+            1
+        );
+        ops.trim_cache(&db).unwrap();
+        assert!(ops.cache.is_empty());
+        assert_eq!(
+            ops.prepare_raw_references(&db, &refs, &|| true)
+                .unwrap_err()
+                .kind,
+            ErrKind::Interrupted
+        );
+        assert!(ops.cache.is_empty());
+        assert!(ops.staged.is_none());
+    }
+
     #[test]
     fn detected_table_requests_reread_an_evicted_sheet_every_time() {
         let (db, mut ops) = book();

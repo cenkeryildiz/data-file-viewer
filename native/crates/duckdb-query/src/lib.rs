@@ -13,6 +13,7 @@ pub mod value;
 
 pub use ::duckdb::Connection;
 pub use ::duckdb::types::{TimeUnit, Value};
+pub use dfv_table_policy::{EngineLimits, NO_DEADLINE_MS, engine_limits, set_engine_limits};
 pub use duckdb::{Engine, Error, Kind, OpenOptions as ReadOptions, Sibling};
 pub use materialized::{Loader, TableLoad};
-pub use query::{QueryResult, StatsKind, WireQueryResult};
+pub use query::{Held, QueryResult, StatsKind, WireQueryResult};

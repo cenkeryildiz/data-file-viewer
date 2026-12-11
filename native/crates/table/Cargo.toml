@@ -7,6 +7,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+gridcraft-xlsx = { path = "../../vendor/gridcraft/crates/xlsx" }
+gridcraft-core = { path = "../../vendor/gridcraft/crates/core" }
 dfv-table-xlsx = { path = "../xlsx" }
 dfv-table-xlsx-ops = { path = "../xlsx-ops" }
 dfv-table-protocol.workspace = true
@@ -35,6 +37,9 @@ test-doc = []
 test-detection-failure = ["dfv-table-xlsx-ops/test-detection-failure"]
 
 [dev-dependencies]
+gridcraft-xlsx = { path = "../../vendor/gridcraft/crates/xlsx", features = ["test-support"] }
+gridcraft-model = { path = "../../vendor/gridcraft/crates/model" }
+zip = { version = "=3.0.0", default-features = false, features = ["deflate"] }
 rusqlite = { version = "=0.40.2", features = ["bundled"] }
 # SAFE-X4 hostile-archive builder (same pins as dfv-table-xlsx-patch).
 crc32fast = "=1.5.3"

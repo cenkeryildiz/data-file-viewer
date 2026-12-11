@@ -298,7 +298,13 @@ fn genuine_matlab_files_match_matlab_oracles() {
             json_of(&format!("{name}.oracle.json")).as_object().unwrap(),
         );
     }
-    assert!(vars > 1_050, "{vars}");
+    // B1: MATLAB saved the same workspace as v7.3 (HDF5); MATLAB's reading of the v7 copy is its oracle.
+    vars += compare_file(
+        "native_v73.mat",
+        json_of("native_v7.oracle.json").as_object().unwrap(),
+    );
+    assert!(vars > 1_065, "{vars}");
+    assert_eq!(open("native_v73.mat").header().version, 0x0200);
 }
 
 #[test]
@@ -627,11 +633,15 @@ fn version_refusals_are_typed_and_files_are_never_modified() {
         assert_eq!(err.code(), code.as_str().unwrap(), "{name}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
-    let err = MatFile::open(&fixtures().join("native_v73.mat"), &Limits::default())
-        .err()
-        .unwrap();
-    assert_eq!(err.code(), "unsupported_version_v73");
-    assert!(err.to_string().contains("HDF5"));
+    // An HDF5 dataset without MATLAB attributes (h5py-written) opens as metadata only, never guessed.
+    let h5 = open("h5py_v73.mat");
+    let [e] = h5.catalog() else { panic!("one variable") };
+    assert_eq!((e.info.name.as_str(), e.info.dims.as_slice()), ("a", &[3u64, 2][..]));
+    assert!(matches!(e.info.support, Support::MetadataOnly { code: "unsupported_class", .. }));
+    assert_eq!(
+        h5.read_slice(&e.node, &Region::first_page(&e.info.dims, 10)).unwrap_err().code(),
+        "unsupported_class"
+    );
     assert_eq!(refuse_mutation("updateCell").code(), "read_only");
     assert!(MatFile::open(Path::new("/nonexistent/none.mat"), &Limits::default()).is_err());
 }

@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: dfv-table --stdio";
+const USAGE: &str = "usage: dfv-table --stdio [--memory-mb N] [--threads N] [--deadline-ms N]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,10 +19,17 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["--stdio"] => {}
+        ["--stdio", limits @ ..] => {
+            if let Err(why) =
+                engine_limits_from(limits).and_then(dfv_table_engine::set_engine_limits)
+            {
+                eprintln!("{USAGE}\ndfv-table: error: {why}");
+                return ExitCode::from(2);
+            }
+        }
         ["--help"] | ["-h"] => {
             println!(
-                "{USAGE}\n\nTable engine worker (NDJSON over stdio, protocol v1).\n  --stdio  speak the protocol on stdin/stdout (the only transport)"
+                "{USAGE}\n\nTable engine worker (NDJSON over stdio, protocol v1).\n  --stdio  speak the protocol on stdin/stdout (the only transport)\n  --memory-mb, --threads, --deadline-ms  engine limits for this worker (defaults: 512, half the cores, 90000)"
             );
             return ExitCode::SUCCESS;
         }
@@ -55,7 +62,10 @@ fn main() -> ExitCode {
     };
     let mut out = BufWriter::new(proto_out);
     let input = BufReader::with_capacity(1 << 16, proto_in);
-    let limits = dfv_table_protocol::Limits::default();
+    let limits = dfv_table_protocol::Limits {
+        deadline_ms: dfv_table_engine::engine_limits().deadline_ms,
+        ..Default::default()
+    };
     // The test-only document engine needs both the feature and the variable; a default build cannot reach it.
     #[cfg(feature = "test-doc")]
     if std::env::var_os("DFV_TABLE_TEST_DOC").is_some() {
@@ -80,6 +90,59 @@ fn main() -> ExitCode {
     .unwrap_or(1);
     let _ = out.flush();
     ExitCode::from(u8::try_from(status).unwrap_or(1))
+}
+
+/// `--memory-mb N --threads N --deadline-ms N`, each at most once, any order; unnamed = default.
+fn engine_limits_from(flags: &[&str]) -> Result<dfv_table_engine::EngineLimits, String> {
+    let mut limits = dfv_table_engine::EngineLimits::defaults();
+    let mut seen = Vec::new();
+    for pair in flags.chunks(2) {
+        let [name, value] = pair else {
+            return Err(format!("{} needs a value", pair[0]));
+        };
+        if seen.contains(name) {
+            return Err(format!("{name} given twice"));
+        }
+        seen.push(*name);
+        let bad = || format!("{name} must be a whole number");
+        match *name {
+            "--memory-mb" => limits.memory_mb = value.parse().map_err(|_| bad())?,
+            "--threads" => limits.threads = value.parse().map_err(|_| bad())?,
+            "--deadline-ms" => limits.deadline_ms = value.parse().map_err(|_| bad())?,
+            _ => return Err(format!("unknown argument {name}")),
+        }
+    }
+    limits.validate()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::engine_limits_from;
+
+    #[test]
+    fn limit_flags_parse_in_any_order_and_bad_ones_are_refused() {
+        let d = dfv_table_engine::EngineLimits::defaults();
+        assert_eq!(engine_limits_from(&[]), Ok(d));
+        let l = engine_limits_from(&[
+            "--deadline-ms",
+            "5000",
+            "--memory-mb",
+            "256",
+            "--threads",
+            "1",
+        ])
+        .unwrap();
+        assert_eq!((l.memory_mb, l.threads, l.deadline_ms), (256, 1, 5000));
+        for bad in [
+            &["--threads"][..],
+            &["--threads", "x"],
+            &["--threads", "1", "--threads", "1"],
+            &["--memory-mb", "10"],
+            &["--spill", "1"],
+        ] {
+            assert!(engine_limits_from(bad).is_err(), "{bad:?}");
+        }
+    }
 }
 
 #[cfg(unix)]

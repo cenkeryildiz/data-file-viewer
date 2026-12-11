@@ -1,11 +1,15 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
-import { createPdfHost, PdfHost } from './pdfHost';
+import { createPdfHost, PdfHost, unreleasedTools } from './pdfHost';
 
 // Operations that change the document: each success marks the VS Code document dirty.
 const CHANGES = new Set(['commit_edit', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker',
-  'annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'page.rotate', 'page.delete', 'page.reorder',
-  'undo', 'redo']);
+  'annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review', 'page.rotate', 'page.delete', 'page.reorder',
+  'page.header_footer', 'page.remove_header_footer', 'page.watermark', 'page.remove_watermark',
+  'privacy.metadata', 'privacy.remove_hidden', 'privacy.redact',
+  'link.add', 'link.set', 'link.delete',
+  'bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote',
+  'formula.insert', 'formula.replace', 'formula.replace_pdftex', 'undo', 'redo']);
 
 // Replaces the localhost fetch of editorTransport.js: the viewer's own EditorTransport contract,
 // carried over vscode postMessage as {type:'req',id,op,params,requestId} -> {type:'res',id,value|error}.
@@ -17,6 +21,8 @@ addEventListener('message',({data:m})=>{
 // VS Code offers recoverable sessions itself (notify() asks the host's own list_recoveries); the viewer's duplicate banner goes stale after a restore, so its call sees none.
 const channel={request(op,params,options={}){if(op==='list_recoveries')return Promise.resolve({recoveries:[]});return new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});vs.postMessage({type:'req',id,op,params,requestId:options.requestId});});},
  subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
+// The VS Code layer (media/pdf-vscode/formula.js) talks to the host through the same channel for operations the bundle's contract does not name.
+globalThis.dfvRequest=(op,params)=>channel.request(op,params);
 // Paragraph editing uses the viewer's PANEL editor (#epara -> text.reflow) because of the engine, not this host: openInPlace() returns
 // false unless probe_text's paragraph.box is set, and the native engine (crates/engine/src/reflow.rs) sends no box/align. Once it does, in-place opens by itself.
 // Controls the engine cannot honour are blocked and say why. Edit kinds come from get_capabilities, formulas from get_math_capabilities;
@@ -25,6 +31,9 @@ const KINDS={'page.rotate':'#rot-l,#rot-r','page.delete':'#del','text.replace':'
 const block=(sel,why)=>document.querySelectorAll(sel).forEach(e=>{e.dataset.unsupported=why;e.title=why;});
 addEventListener('click',e=>{const u=e.target.closest&&e.target.closest('[data-unsupported]');if(u){e.preventDefault();e.stopImmediatePropagation();globalThis.toast&&globalThis.toast(u.dataset.unsupported,'err');}},true);
 addEventListener('DOMContentLoaded',async()=>{
+ const cleanup=document.createElement('button');cleanup.type='button';cleanup.id='cleanup-recoveries';cleanup.className='tbtn wide';cleanup.textContent='Clean recovery data';
+ cleanup.onclick=async()=>{cleanup.disabled=true;try{const r=await channel.request('cleanup_recoveries',{});globalThis.toast?.(r.cancelled?'Recovery cleanup cancelled.':r.count?r.count+' recovery session(s) removed; '+r.bytes+' bytes freed.':'No safely removable recovery sessions.','ok');}catch(e){globalThis.toast?.(e.message,'err');}finally{cleanup.disabled=false;}};
+ document.getElementById('toolbar').append(cleanup);globalThis.PDFUI.addTool(cleanup.id,'organize');
  try{const c=await channel.request('get_capabilities',{});for(const[k,sel]of Object.entries(KINDS))if(!(c.edit_kinds||[]).includes(k))block(sel,'Not supported by this PDF engine: '+k+'.');}catch{}
  try{const m=await channel.request('get_math_capabilities',{});if(!m.available)block('#formula-toggle',m.reason||'Formula editing is not supported yet.');}catch{block('#formula-toggle','Formula editing is not supported yet.');}});
 // Webviews are sandboxed without allow-modals, so the built-in confirm dialog silently answers no. This asks the host for a real modal; any failure means "no".
@@ -103,7 +112,7 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
 
   // A backupId means VS Code itself reopened this tab from its hot-exit backup and already shows it dirty.
   async openCustomDocument(uri: vscode.Uri, openContext?: vscode.CustomDocumentOpenContext): Promise<PdfDocument> {
-    return new PdfDocument(uri, await createPdfHost(this.context, uri), !!openContext?.backupId);
+    return new PdfDocument(uri, await createPdfHost(this.context, uri, () => vscode.workspace.getConfiguration('dataFileViewer', uri).get<boolean>('formulaEditing', false)), !!openContext?.backupId);
   }
 
   async resolveCustomEditor(doc: PdfDocument, panel: vscode.WebviewPanel): Promise<void> {
@@ -169,6 +178,25 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
     if (m.op === 'ui.confirm') { void webview.postMessage({ type: 'res', id: m.id, value: await confirmModal(m.params) }); return; }
     let reply: unknown;
     try {
+      if (m.op === 'list_obsolete_recoveries' || m.op === 'discard_obsolete_recoveries')
+        throw Object.assign(new Error('Use Clean recovery data to review and confirm removal.'), { refused: true, status: 422, code: 'REFUSED' });
+      if (m.op === 'cleanup_recoveries') {
+        const { recoveries } = await doc.host.request('list_obsolete_recoveries', {}) as any;
+        let value: any = { count: 0, bytes: 0 };
+        if (recoveries.length) {
+          const bytes = recoveries.reduce((sum: number, r: any) => sum + r.bytes, 0);
+          const detail = recoveries.map((r: any) => `${String(r.source_name ?? 'PDF').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')} — ${new Date(r.created * 1000).toLocaleString()} — ${r.bytes} bytes`).join('\n');
+          const label = 'Discard recoveries';
+          const picked = await vscode.window.showWarningMessage(
+            `Permanently discard ${recoveries.length} recoverable PDF session(s), freeing ${bytes} bytes?`,
+            { modal: true, detail: `${detail}\n\nThese unsaved edits and their undo history cannot be recovered after removal. Active sessions and source drafts are kept.` }, label);
+          value = picked === label
+            ? await doc.host.request('discard_obsolete_recoveries', { recoveries })
+            : { ...value, cancelled: true };
+        }
+        void webview.postMessage({ type: 'res', id: m.id, value });
+        return;
+      }
       let params = m.params ?? {};
       if (m.op === 'export_verified') params = { ...params, path: await this.pickExport(doc.uri, params.path) };
       const value = await doc.host.request(m.op, params);
@@ -228,6 +256,9 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
     const layerFiles = (ext: string) => { try { return fs.readdirSync(this.layer.fsPath).filter((f) => f.endsWith(ext)).sort(); } catch { return []; } };
     const layerUri = (f: string) => webview.asWebviewUri(vscode.Uri.joinPath(this.layer, f)).toString();
     const links = layerFiles('.css').map((f) => `<link rel="stylesheet" href="${layerUri(f)}">`).join('\n');
+    // R-GATE: tools of unreleased stages are absent from the toolbar (the host refuses them too).
+    const gated = unreleasedTools();
+    const hide = gated ? `\n<style>${gated}{display:none!important}</style>` : '';
     const scripts = layerFiles('.js').map((f) => `<script nonce="${nonce}" src="${layerUri(f)}"></script>`).join('\n');
     const staticDir = vscode.Uri.joinPath(this.root, 'web', 'static').fsPath;
     const inline = new Map<string, string>();
@@ -243,7 +274,7 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
       .replace('<script src="/static/editorTransport.js">',
         `<script nonce="${nonce}">${SHIM}</script>\n<script src="${uri('ui', 'nativeTransport.js')}"></script>\n<script src="/static/editorTransport.js">`)
       .replace(/(href|src)="\/static\/([^"]+)"/g, (_s, a, f) => `${a}="${uri('web', 'static', f)}"`)
-      .replace('</head>', () => `${links}\n</head>`)
+      .replace('</head>', () => `${links}${hide}\n</head>`)
       .replace('</body>', () => `${scripts}\n</body>`)
       .replace(/<!--dfv-inline:([^>]+)-->/g, (_t, f) => `<script nonce="${nonce}">${inline.get(f)}</script>`);
   }

@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "scope": "0.1.2 consolidated pdfTeX worker and Preview-style UI; native math disabled",
+  "scope": "0.2.0 local R1 candidate: paragraph refill, ENG search/outlines and opt-in native/source-text formulas; combined regression pending",
   "provenance": {
     "artifact": "data-file-viewer-0.0.20-integrated-20261031-r4.vsix",
     "artifact_sha256": "281a8f573d07524db0ad8a15a911c3480a718e9cc448124adfba6e1ecb644a76",
@@ -28,13 +28,30 @@
       "native_pdf_source": "e2a0f8e50177977b09683027dcd13ab96b053120",
       "reference": "https://support.apple.com/en-ca/guide/preview/prvw757d4d5b/mac",
       "qualification": "Restored qualified baseline, compact Preview UI and narrower left sidebar; native and browser checks pass; final package host checks pending"
+    },
+    "pdftex_operator_edit": {
+      "native_pdf_source": "fcba4be06f8df8c2ddc1843ded6cf1b8a8daf414",
+      "qualification": "Native PDF suite 161 passed; focused word-edit suite 12 passed; package/host gates pending. No math enablement."
+    },
+    "pdftex_paragraph_refill": {
+      "native_pdf_source": "84ee605a4d848d6ccf321c2593de6903cc3e613c",
+      "qualification": "LTX-G and LTX-5 accepted on macOS arm64: 167 native PDF tests and Clippy pass; strict independent synthetic/private word campaigns and paragraph history/geometry/refusal checks pass; installed pdfTeX growth/edit/export and own-font/list regression gates pass. Uniform untransformed TJ rows only; greedy wrapping without TeX hyphenation. Table/MAT workers remain the v0.1.2 baseline; math disabled."
+    },
+    "native_formula": {
+      "native_pdf_source": "5a4d377a21d1080bd3ae0a2f6d2827b91286ad0e",
+      "qualification": "Engine gate F1 and formula UI host tests passed 13 November 2026; packaged for user trial 15 November 2026; regression pass pending"
+    },
+    "r1_integration": {
+      "native_pdf_source": "b5bb7e65074c6b432e9ffd837f82e98e35e500c0",
+      "viewer_source": "03ba7bc4a06a1c53eadf3afa387fa4bbbbafdac2",
+      "qualification": "Release compile only, 25 November 2026. D1 combined package regression pending; not installed or published. Existing pdfTeX replacement limited to isolated text-only source formulas; page paths refused."
     }
   },
   "files": [
     {
       "path": "bin/dfv-pdf",
-      "bytes": 10173520,
-      "sha256": "0014b95a5bc7f8686ab365399358a9d672dd1da7d019108c06402359d4e97ee6"
+      "bytes": 12305888,
+      "sha256": "94fd0b3e8b9255af581b3d27535990f23259b18bb3cc7b4ec175b19bfc0048ad"
     },
     {
       "path": "licenses/OFL-Inter.txt",

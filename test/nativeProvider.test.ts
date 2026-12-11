@@ -2,7 +2,7 @@ import vscodeStub, { recorded, resetVscodeStub } from './stress/stubs/vscode';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DuckDBEditorProvider } from '../src/duckdbEditorProvider';
@@ -10,12 +10,17 @@ import { DuckDbFile } from '../src/duckdbConnection';
 import { ViewerFile } from '../src/viewerFile';
 import { nativeBackend, nativeCsvBackend, NativeCsvDocument, nativeDisplayValue } from '../src/backend/nativeDocument';
 import { NativeError } from '../src/backend/native';
+import { xlsxFile } from './stress/generators/_write';
 import type { BackendFactory } from '../src/backend/types';
 
 const worker = process.env.DFV_TABLE_WORKER ?? join(process.cwd(), 'native/target-duck/debug/dfv-table');
 
 test('real native provider captures exact range pages and refuses stale, unordered and changed-source ranges', { skip: !existsSync(worker), timeout: 30000 }, async () => {
   resetVscodeStub();
+  let clipboard = '';
+  const previousEnv = (vscodeStub as any).env;
+  const previousInput = (vscodeStub.window as any).showInputBox;
+  (vscodeStub as any).env = { clipboard: { async writeText(text: string) { clipboard = text; } } };
   const dir = await mkdtemp(join(tmpdir(), 'dfv-native-range-'));
   const source = join(dir, 'rows.csv');
   const original = Array.from({ length: 251 }, (_, r) => Array.from({ length: 28 }, (_, c) => r ? String(r * 100 + c) : `c${c}`).join(',')).join('\n') + '\n';
@@ -35,6 +40,28 @@ test('real native provider captures exact range pages and refuses stale, unorder
     await provider.resolveCustomEditor(document, { webview, onDidDispose: () => ({ dispose() {} }) } as any);
     await send({ command: 'runQuery', sql: 'SELECT * FROM rows ORDER BY c0' });
     const token = last('queryResult').rangeContext.token;
+    const answers = ['twice', 'c0 * 2'];
+    (vscodeStub.window as any).showInputBox = async () => answers.shift();
+    await send({ command: 'deriveColumn', token, after: 0 });
+    const derived = last('derivedColumnSql');
+    assert.equal(derived.token, token);
+    const computed = await document.file.runQuery(derived.sql, 300);
+    assert.deepEqual(computed.columns.slice(0, 3), ['c0', 'twice', 'c1']);
+    assert.deepEqual(computed.rows[0].slice(0, 3), ['100', '200', '101']);
+    assert.equal(await readFile(source, 'utf8'), original);
+    const drafts = messages.filter(message => message.command === 'derivedColumnSql').length;
+    await send({ command: 'deriveColumn', token: token + 1, after: 0 });
+    assert.equal(messages.filter(message => message.command === 'derivedColumnSql').length, drafts);
+    // Cancelling either prompt leaves the current query and source untouched.
+    (vscodeStub.window as any).showInputBox = async () => undefined;
+    await send({ command: 'deriveColumn', token, after: 0 });
+    assert.equal(messages.filter(message => message.command === 'derivedColumnSql').length, drafts);
+    await send({ command: 'copyResultLatex', token });
+    assert.match(clipboard, /\\begin\{tabular\}/);
+    assert.match(clipboard, /25,027/);
+    const copied = clipboard;
+    await send({ command: 'copyResultLatex', token: token + 1 });
+    assert.equal(clipboard, copied, 'stale copy must leave the clipboard untouched');
     await send({ command: 'queryRange', token, range: 'Z2:AB205' });
     let page = last('queryRangeResult');
     assert.equal(page.error, undefined); assert.equal(page.rows.length, 100);
@@ -62,15 +89,153 @@ test('real native provider captures exact range pages and refuses stale, unorder
     assert.ok(beforeWrite > fresh);
     assert.equal(await readFile(source, 'utf8'), original);
     await writeFile(source, original + '\n');
+    const changedAnswers = ['changed', 'c0 + 1'];
+    (vscodeStub.window as any).showInputBox = async () => changedAnswers.shift();
+    await send({ command: 'deriveColumn', token: beforeWrite, after: 0 });
+    assert.equal(messages.filter(message => message.command === 'derivedColumnSql').length, drafts);
+    await send({ command: 'copyResultLatex', token: beforeWrite });
+    assert.equal(clipboard, copied, 'changed source must leave the clipboard untouched');
     await send({ command: 'queryRange', token: beforeWrite, range: 'A1:B2' }); assert.match(last('queryRangeResult').error, /changed/);
     assert.equal(await readFile(source, 'utf8'), original + '\n');
   } finally {
+    (vscodeStub as any).env = previousEnv;
+    (vscodeStub.window as any).showInputBox = previousInput;
     const file = document.file;
     document.dispose();
     if (file instanceof NativeCsvDocument) await file.close();
     else await (file as any).close?.();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+/** A provider on the real worker with one open document; `send` plays the webview. */
+async function mount(name: string, write: (path: string) => void | Promise<unknown>) {
+  resetVscodeStub();
+  const dir = await mkdtemp(join(tmpdir(), 'dfv-native-host-')), source = join(dir, name);
+  await write(source);
+  const backend = nativeBackend({ executable: worker, env: { ...process.env, DFV_TABLE_STATE_DIR: join(dir, 'state') } });
+  const provider = new DuckDBEditorProvider({ extensionUri: vscodeStub.Uri.file(process.cwd()) } as any, backend);
+  const document = await provider.openCustomDocument(vscodeStub.Uri.file(source) as any);
+  const messages: Record<string, any>[] = [];
+  let receive!: (message: unknown) => Promise<void>;
+  const webview = { cspSource: 'vscode-resource:', html: '', options: {}, asWebviewUri: (u: unknown) => u,
+    onDidReceiveMessage(fn: typeof receive) { receive = fn; return { dispose() {} }; },
+    async postMessage(message: Record<string, any>) { messages.push(message); return true; } };
+  await provider.resolveCustomEditor(document, { webview, onDidDispose: () => ({ dispose() {} }) } as any);
+  let requestId = 0;
+  const window = vscodeStub.window as any, saved = { input: window.showInputBox, info: window.showInformationMessage };
+  return {
+    dir, source, document, messages, window,
+    send: (message: Record<string, unknown>) => receive({ ...message, requestId: ++requestId }),
+    last: (command: string) => messages.filter(message => message.command === command).at(-1)!,
+    said: (text: RegExp) => recorded.messages.some(m => text.test(m.text)),
+    async close() {
+      window.showInputBox = saved.input; window.showInformationMessage = saved.info;
+      document.dispose();
+      await document.session.close();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+type Mounted = Awaited<ReturnType<typeof mount>>;
+/** The whole ƒ+ flow on the current result: prompts, generated SQL, Run. */
+async function addColumn(h: Mounted, base: string, name: string, expression: string) {
+  await h.send({ command: 'runQuery', sql: base });
+  const answers = [name, expression];
+  h.window.showInputBox = async () => answers.shift();
+  await h.send({ command: 'deriveColumn', token: h.last('queryResult').rangeContext.token, after: 0 });
+  await h.send({ command: 'runQuery', sql: h.last('derivedColumnSql').sql });
+}
+const nativeHost = { skip: !existsSync(worker), timeout: 60000 };
+
+test('B6 host: editing off keeps calculated columns out of the file, and says they are deleted', nativeHost, async () => {
+  const csv = 'id,price\n1,2\n2,3\n';
+  const h = await mount('rows.csv', path => writeFile(path, csv));
+  try {
+    await addColumn(h, 'SELECT * FROM rows', 'twice', 'price * 2');
+    assert.deepEqual(h.last('queryResult').columns, ['id', 'twice', 'price']);
+    assert.ok(h.said(/"twice" exists only in this result\. Editing is off \(Safe Mode\)\. They will not be saved and are deleted/));
+    assert.ok(h.said(/Calculated columns "twice" are only in this result\. Editing is off/));
+    await h.send({ command: 'runQuery', sql: 'SELECT id FROM rows' });
+    assert.ok(h.said(/calculated columns "twice" were not saved and have been deleted/));
+    assert.equal(await readFile(h.source, 'utf8'), csv);
+  } finally { await h.close(); }
+});
+
+test('B6 host: editing on saves a whole-table column only after the prompt is accepted, with a backup; a filtered result refuses', nativeHost, async () => {
+  const csv = 'id,price\n1,2\n2,3\n';
+  const h = await mount('rows.csv', path => writeFile(path, csv));
+  try {
+    await h.send({ command: 'toggleSafeMode', safeMode: false, backupBeforeWrite: true, checkForChanges: false });
+    assert.equal(h.document.safeMode, false);
+    await addColumn(h, 'SELECT * FROM rows WHERE id = 1', 'k', '1');
+    assert.ok(h.said(/Only a column added to a whole table .* maps 1:1/));
+    assert.equal(await readFile(h.source, 'utf8'), csv, 'a filtered result is never offered for saving');
+    // Offered but not accepted: nothing is written.
+    await addColumn(h, 'SELECT * FROM rows', 'twice', 'price * 2');
+    assert.ok(h.said(/Save calculated columns "twice" into rows\.csv\?/));
+    assert.equal(await readFile(h.source, 'utf8'), csv);
+    let saved!: () => void;
+    const done = new Promise<void>(resolve => { saved = resolve; });
+    h.window.showInformationMessage = async (text: string, ...items: string[]) => {
+      recorded.messages.push({ level: 'info', text, items });
+      if (/were saved into the file/.test(text)) saved();
+      return items.includes('Save into file') ? 'Save into file' : undefined;
+    };
+    h.window.showErrorMessage = async (text: string) => { recorded.messages.push({ level: 'error', text, items: [] }); saved(); };
+    await addColumn(h, 'SELECT * FROM rows', 'twice', 'price * 2');
+    await done;
+    assert.deepEqual(recorded.messages.filter(m => m.level === 'error'), []);
+    assert.deepEqual((await readFile(h.source, 'utf8')).trim().split('\n').map(line => line.split(',').length), [3, 3, 3]);
+    assert.deepEqual((await h.document.file.runQuery('SELECT id, price, twice FROM rows ORDER BY id')).rows.map(r => r.map(String)), [['1', '2', '4'], ['2', '3', '6']]);
+    const backups = (await readdir(h.dir)).filter(name => name !== 'rows.csv' && name !== 'state');
+    assert.ok(backups.length > 0, 'a backup of the original exists');
+    assert.ok((await Promise.all(backups.map(name => readFile(join(h.dir, name), 'utf8')))).includes(csv));
+  } finally { await h.close(); }
+});
+
+test('B6 host: a workbook refuses saved calculated columns and stays byte-identical', nativeHost, async () => {
+  const h = await mount('book.xlsx', path => xlsxFile(path, [{ name: 'Data', rows: [['id', 'v'], [1, 2], [3, 4]] }]));
+  try {
+    const before = await readFile(h.source);
+    await h.send({ command: 'toggleSafeMode', safeMode: false, backupBeforeWrite: false, checkForChanges: false });
+    await addColumn(h, 'SELECT * FROM "Data"', 'k', '1');
+    assert.ok(h.said(/can be saved into CSV, Parquet, Arrow and Feather files only/));
+    assert.ok(!h.said(/Save calculated columns/));
+    assert.deepEqual(await readFile(h.source), before);
+  } finally { await h.close(); }
+});
+
+test('B5 host: an oversized result refuses to copy as LaTeX, names the size and leaves the clipboard alone', nativeHost, async () => {
+  const h = await mount('rows.csv', path => writeFile(path, 'id\n' + Array.from({ length: 501 }, (_, i) => i).join('\n') + '\n'));
+  const env = (vscodeStub as any).env;
+  let clipboard = 'untouched';
+  (vscodeStub as any).env = { clipboard: { async writeText(text: string) { clipboard = text; } } };
+  try {
+    await h.send({ command: 'runQuery', sql: 'SELECT * FROM rows' });
+    await h.send({ command: 'copyResultLatex', token: h.last('queryResult').rangeContext.token });
+    assert.ok(h.said(/501 rows/));
+    assert.equal(clipboard, 'untouched');
+    assert.equal(h.last('copyResultLatexResult').success, false);
+  } finally { (vscodeStub as any).env = env; await h.close(); }
+});
+
+test('G1 host: a held result serves its own windows and refuses a replaced or unknown token', nativeHost, async () => {
+  const h = await mount('rows.csv', path => writeFile(path, 'id\n' + Array.from({ length: 150_000 }, (_, i) => i).join('\n') + '\n'));
+  try {
+    await h.send({ command: 'runQuery', sql: 'SELECT id FROM rows ORDER BY id' });
+    const { windowed } = h.last('queryResult');
+    assert.equal(windowed.rows, 150_000);
+    await h.send({ command: 'resultWindow', token: windowed.token, offset: 149_000 });
+    assert.equal(h.last('resultWindowRows').rows.at(-1)[0], '149999');
+    const served = h.messages.filter(m => m.command === 'resultWindowRows').length;
+    await h.send({ command: 'resultWindow', token: windowed.token + 1, offset: 0 });
+    assert.match(h.last('resultWindowError').message, /no longer held/);
+    await h.send({ command: 'runQuery', sql: 'SELECT id FROM rows ORDER BY id DESC' });
+    await h.send({ command: 'resultWindow', token: windowed.token, offset: 1000 });
+    assert.equal(h.last('resultWindowError').offset, 1000);
+    assert.equal(h.messages.filter(m => m.command === 'resultWindowRows').length, served, 'a stale window is never served');
+  } finally { await h.close(); }
 });
 
 test('native values reach the grid without rounding or losing temporal precision', () => {

@@ -16,6 +16,8 @@ codes! {
     ALREADY_OPEN = "already_open", "unknown", false;
     POLICY_REFUSED = "policy_refused", "blocked", false;
     READ_ONLY = "read_only", "blocked", false;
+    PASSWORD_REQUIRED = "password_required", "blocked", true;
+    WRONG_PASSWORD = "wrong_password", "blocked", true;
     STALE_SOURCE = "stale_source", "unknown", false;
     QUEUE_FULL = "queue_full", "resource", true;
     RUNTIME_BUSY = "runtime_busy", "resource", true;
@@ -43,7 +45,10 @@ pub struct ErrorBody {
 
 /// Methods that can change a source or its backup; their failures must say what is on disk.
 pub fn is_mutation(method: &str) -> bool {
-    matches!(method, "updateCell" | "createBackup" | "setSafeMode")
+    matches!(
+        method,
+        "updateCell" | "insertComputedColumns" | "createBackup" | "setSafeMode"
+    )
 }
 
 impl ErrorBody {

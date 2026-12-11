@@ -40,6 +40,8 @@ pub struct MatFile {
     locs: Vec<Loc>,
     entries: Vec<Entry>,
     cache: Mutex<Option<(usize, Arc<Vec<u8>>)>>,
+    /// v7.3 (HDF5) files; Level-5 fields above are then unused.
+    h5: Option<crate::h5::Mat73>,
 }
 
 impl MatFile {
@@ -52,7 +54,10 @@ impl MatFile {
     fn from_source(src: Source, lim: &Limits) -> Result<Self> {
         let src = Arc::new(src);
         let all = Body::of_source(src.clone(), 0, src.len())?;
-        let (header, le) = read_header(&all)?;
+        let (header, le) = match read_header(&all) {
+            Err(Error::Unsupported { code: "unsupported_version_v73", .. }) => return Self::open_v73(src, lim, &all),
+            other => other?,
+        };
         let generation = fnv(src.fingerprint(), &all.read(0, 128)?);
         let (mut locs, mut entries, mut pos) = (vec![], vec![], 128u64);
         while pos < src.len() {
@@ -106,6 +111,31 @@ impl MatFile {
             locs,
             entries,
             cache: Mutex::new(None),
+            h5: None,
+        })
+    }
+
+    /// B1: a v7.3 file keeps its 128-byte MATLAB header in the HDF5 user block.
+    fn open_v73(src: Arc<Source>, lim: &Limits, all: &Body) -> Result<Self> {
+        let head = all.read(0, 128)?.into_owned();
+        let (m, entries, generation) = crate::h5::open(&src, lim, &head)?;
+        let header = FileHeader {
+            description: String::from_utf8_lossy(&head[..116]).trim_end_matches([' ', '\0']).to_string(),
+            version: 0x0200,
+            little_endian: true,
+            size: src.len(),
+            has_subsystem: false,
+        };
+        Ok(Self {
+            src,
+            le: true,
+            lim: lim.clone(),
+            header,
+            generation,
+            locs: vec![],
+            entries,
+            cache: Mutex::new(None),
+            h5: Some(m),
         })
     }
 
@@ -242,6 +272,9 @@ impl MatFile {
     }
     /// Full metadata for one node (struct fields, sparse nonzero count, child count).
     pub fn describe(&self, node: &Node) -> Result<Info> {
+        if let Some(h) = &self.h5 {
+            return self.guarded(|| h.describe(node));
+        }
         self.guarded(|| {
             let (b, lay) = self.resolve(node)?;
             self.full_info(&b, &lay)
@@ -250,6 +283,9 @@ impl MatFile {
 
     /// Dense, text or sparse-window region read; see `Region::first_page` for a default preview.
     pub fn read_slice(&self, node: &Node, region: &Region) -> Result<Slice> {
+        if let Some(h) = &self.h5 {
+            return self.guarded(|| h.read_slice(node, region));
+        }
         self.guarded(|| {
             let (b, lay) = self.resolve(node)?;
             let data = slice_body(&b, &lay, region, self.le, &self.lim)?;
@@ -268,6 +304,9 @@ impl MatFile {
         skip: u64,
         limit: u64,
     ) -> Result<SparseSlice> {
+        if let Some(h) = &self.h5 {
+            return self.guarded(|| h.read_sparse(node, region, skip, limit));
+        }
         self.guarded(|| {
             let (b, lay) = self.resolve(node)?;
             if !lay.sparse {
@@ -286,6 +325,9 @@ impl MatFile {
 
     /// One page of cell elements or struct fields (struct arrays list element by element).
     pub fn children(&self, node: &Node, offset: u64, limit: u64) -> Result<ChildPage> {
+        if let Some(h) = &self.h5 {
+            return self.guarded(|| h.children(node, offset, limit));
+        }
         self.guarded(|| {
             let (b, lay) = self.resolve(node)?;
             let (names, first, per) = match lay.class {

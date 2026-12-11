@@ -340,7 +340,9 @@ fn every_cell_kind_is_read_with_its_formula_style_and_coordinates() {
         child.formula,
         Some(Formula {
             text: String::new(),
-            shared_index: Some(3)
+            shared_index: Some(3),
+            kind: Some("shared".into()),
+            range: None,
         })
     );
     assert_eq!(

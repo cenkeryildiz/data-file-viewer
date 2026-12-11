@@ -436,18 +436,10 @@ fn scheduled_cancel_and_deadline_reclaim_late_mat_sessions() {
 #[test]
 fn unsupported_versions_and_classes_are_typed_and_read_only() {
     let mut w = Worker::default();
+    // B1: a genuine v7.3 file now opens read-only and is left byte-identical.
     let path = fixture().with_file_name("native_v73.mat");
     let before = std::fs::read(&path).unwrap();
-    assert_eq!(
-        w.call(
-            "open",
-            json!({"path":path}).as_object().unwrap(),
-            &Control::unbounded()
-        )
-        .unwrap_err()
-        .code,
-        "unsupported"
-    );
+    call(&mut w, "open", json!({"path":path}));
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let s = call(
         &mut w,

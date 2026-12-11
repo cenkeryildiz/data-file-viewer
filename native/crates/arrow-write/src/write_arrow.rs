@@ -10,7 +10,7 @@ use arrow_cast::{CastOptions, cast_with_options};
 use arrow_data::ArrayData;
 use arrow_ipc::CompressionType;
 use arrow_ipc::writer::{FileWriter, IpcWriteOptions, StreamWriter};
-use arrow_schema::{DataType, Field};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use arrow_select::zip::zip;
 use dfv_table_arrow_ipc::{Codec, Container, Limits, Source, cell_text, open};
 use std::io::Write;
@@ -181,6 +181,148 @@ pub fn edit_cell_to<W: Write>(
         }
     }
     Ok(())
+}
+
+/// B6: where each output column comes from: `(false, i)` = source column `i`, `(true, j)` = `extra`
+/// column `j`. Every source and every extra column must be named exactly once.
+pub fn layout(
+    source: &Schema,
+    extra: &Schema,
+    names: &[&str],
+) -> Result<Vec<(bool, usize)>, Error> {
+    let picks = names
+        .iter()
+        .map(|n| match (source.index_of(n), extra.index_of(n)) {
+            (Ok(i), Err(_)) => Ok((false, i)),
+            (Err(_), Ok(j)) => Ok((true, j)),
+            _ => Err(Error::Unsupported(format!(
+                "Column \"{n}\" must be either a column of the file or a new one."
+            ))),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = picks.clone();
+    seen.sort_unstable();
+    seen.dedup();
+    if seen.len() != picks.len() || picks.len() != source.fields().len() + extra.fields().len() {
+        return Err(Error::Unsupported(
+            "Every column of the file must appear once beside the new columns.".into(),
+        ));
+    }
+    Ok(picks)
+}
+
+/// The output schema of [`layout`]; source field metadata is kept, schema metadata is the caller's.
+pub fn layout_fields(source: &Schema, extra: &Schema, picks: &[(bool, usize)]) -> Vec<Field> {
+    picks
+        .iter()
+        .map(|&(new, i)| if new { extra.field(i) } else { source.field(i) }.clone())
+        .collect()
+}
+
+/// One source batch starting at row `at`, with the `extra` rows beside it laid out by `picks`.
+pub fn joined(
+    schema: &SchemaRef,
+    batch: &RecordBatch,
+    extra: &RecordBatch,
+    picks: &[(bool, usize)],
+    at: usize,
+) -> Result<RecordBatch, Error> {
+    if at + batch.num_rows() > extra.num_rows() {
+        return Err(Error::Unsupported(
+            "The new columns have fewer rows than the file.".into(),
+        ));
+    }
+    let columns = picks
+        .iter()
+        .map(|&(new, i)| {
+            if new {
+                extra.column(i).slice(at, batch.num_rows())
+            } else {
+                batch.column(i).clone()
+            }
+        })
+        .collect();
+    RecordBatch::try_new(schema.clone(), columns).map_err(write_err)
+}
+
+/// B6: the source with the `extra` columns (one row per source row, in order) laid out as `names`.
+/// Container kind, codec, schema and custom metadata and batch boundaries are kept and source columns are
+/// copied unchanged. Every refusal, including a row-count mismatch, happens before the first byte reaches `out`.
+pub fn insert_columns_to<W: Write>(
+    path: &Path,
+    limits: &Limits,
+    names: &[&str],
+    extra: &RecordBatch,
+    out: W,
+) -> Result<(), Error> {
+    let src = open(path, limits)?;
+    let source = src.original_schema.clone();
+    let picks = layout(&source, &extra.schema(), names)?;
+    let schema = Arc::new(Schema::new_with_metadata(
+        layout_fields(&source, &extra.schema(), &picks),
+        source.metadata().clone(),
+    ));
+    let options = write_options(&src)?;
+    if !src.codecs.is_empty() && schema.fields().iter().any(|f| has_decimal(f.data_type())) {
+        return Err(Error::Unsupported("This compressed file would get decimal columns; rewriting it with the available writer produces a file Polars cannot read, so nothing was written.".into()));
+    }
+    if src.has_message_metadata {
+        return Err(Error::Unsupported("This file has message metadata the available writer cannot preserve, so nothing was written.".into()));
+    }
+    let custom = src.custom_metadata()?;
+    let mut rows = 0usize;
+    for batch in src.batches()? {
+        rows += batch?.num_rows();
+    }
+    if rows != extra.num_rows() {
+        return Err(Error::Unsupported(format!(
+            "The new columns have {} rows for {rows} rows in the file, so nothing was written.",
+            extra.num_rows()
+        )));
+    }
+    macro_rules! copy {
+        ($w:expr) => {{
+            let mut w = $w;
+            let mut at = 0;
+            for batch in src.batches()? {
+                let batch = batch?;
+                w.write(&joined(&schema, &batch, extra, &picks, at)?)
+                    .map_err(write_err)?;
+                at += batch.num_rows();
+            }
+            w
+        }};
+    }
+    match src.container {
+        Container::Stream => {
+            let mut w = copy!(
+                StreamWriter::try_new_with_options(out, &schema, options).map_err(write_err)?
+            );
+            w.finish().map_err(write_err)?;
+        }
+        Container::File => {
+            let mut w =
+                FileWriter::try_new_with_options(out, &schema, options).map_err(write_err)?;
+            for (k, v) in custom {
+                w.write_metadata(k, v);
+            }
+            let mut w = copy!(w);
+            w.finish().map_err(write_err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Convenience over [`insert_columns_to`] for callers that stage the bytes themselves.
+pub fn insert_columns(
+    path: &Path,
+    limits: &Limits,
+    names: &[&str],
+    extra: &RecordBatch,
+) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    insert_columns_to(path, limits, names, extra, &mut out)?;
+    Ok(out)
 }
 
 fn write_options(src: &Source) -> Result<IpcWriteOptions, Error> {

@@ -20,6 +20,12 @@ macro_rules! re {
     };
 }
 re!(ROW_RE, r"<row\b[^>]*?(?:/>|>[\s\S]*?</row>)");
+// shortcut: any protection record is refused, refine disabled/comment cases only with an XML policy reader.
+re!(
+    SHEET_PROTECTION,
+    r"<\s*(?:[^\s<>/]+:)?sheetProtection[\s/>]"
+);
+pub const PROTECTED_SHEET: &str = "This worksheet has a protection record. Editing it is not supported; the workbook was not changed.";
 re!(ROW_R, r#"<row\b[^>]*?\br="([0-9]+)""#);
 re!(NON_EMPTY, r"<c\b");
 re!(CELL_ALL, r"<c\b([^>]*?)(?:/>|>([\s\S]*?)</c>)");
@@ -87,6 +93,8 @@ pub struct PatchRequest {
     pub expected_sha256: Option<String>,
     pub expected_current: CellValue,
     pub new_value: CellValue,
+    /// Exact applicable rule digests, supplied only after this edit's trusted confirmation.
+    pub validation_override: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -673,6 +681,9 @@ pub fn plan_patch<'a>(original: &'a [u8], request: &PatchRequest) -> Res<PatchPl
             "The worksheet {sheet_path} is not valid UTF-8. The workbook was not changed."
         ));
     };
+    if SHEET_PROTECTION.is_match(&sheet_xml) {
+        return err(PROTECTED_SHEET);
+    }
     if CELL_REF
         .captures_iter(&sheet_xml)
         .any(|c| column_index_of(&c[1]) < 0)
@@ -744,6 +755,16 @@ pub fn plan_patch<'a>(original: &'a [u8], request: &PatchRequest) -> Res<PatchPl
         target = &rows[target_index as usize];
     }
     let cell_ref = format!("{letters}{}", target.number);
+    let rules = dfv_table_xlsx::validation::for_cell(sheet_xml.as_bytes(), &cell_ref)
+        .map_err(|_| PatchError("This worksheet's validation rules cannot be reviewed safely. The workbook was not changed.".into()))?;
+    if !rules.is_empty()
+        && request.validation_override.as_ref()
+            != Some(&rules.iter().map(|r| r.id.clone()).collect())
+    {
+        return err(
+            "This cell has validation rules. Confirm this edit before saving; the workbook was not changed.",
+        );
+    }
 
     // The second reading: the cell must currently hold what the grid was showing, or nothing is written.
     let cell = stored_cell_of(&target.xml, &letters, &shared);

@@ -223,8 +223,9 @@ class Memento {
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => !document.querySelector('#range-apply').disabled && !document.querySelector('.run-btn-cancel'), undefined, { timeout: 15000 });
       await tabTo(CONTROLS.axis);
-      await page.keyboard.type('Row');
-      assert.equal(await page.locator(CONTROLS.axis).inputValue(), 'row');
+      const column = await page.locator(`${CONTROLS.axis} option`).last().textContent(); // a result column: Automatic is the only other choice
+      await page.keyboard.type(column);
+      assert.equal(await page.locator(CONTROLS.axis).inputValue(), `col:${column}`);
       await tabTo(CONTROLS.range);
       await page.keyboard.type('A1:B3');
       await page.waitForFunction(() => !document.querySelector('#range-apply').disabled, undefined, { timeout: 10000 });

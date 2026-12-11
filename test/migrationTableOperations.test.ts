@@ -41,7 +41,7 @@ test('D1.8: host range views have source-bound read-only contract without a fabr
 
 test('D1.8: operations that bypass the read worker are present', () => {
   for (const id of ['worker.open', 'worker.cancel', 'host.open', 'host.close', 'host.refreshInPlace', 'host.cancel',
-    'mutation.createBackup', 'mutation.updateCell', 'write.flatFileWriteback', 'write.xlsxPatch', 'write.xlsxZipRewrite',
+    'mutation.createBackup', 'mutation.updateCell', 'mutation.insertComputedColumns', 'write.flatFileWriteback', 'write.xlsxPatch', 'write.xlsxZipRewrite',
     'write.sqliteCell', 'write.duckdbTransaction', 'write.backupCopy']) {
     assert.ok(ids(committed).includes(id), `${id} missing`);
   }
@@ -73,15 +73,17 @@ test('D1.8: every operation records arguments, result, errors, cancellation, ide
 
 test('D1.8: cross-check against the D0.4 gridcraft reuse inventory', t => {
   const reads = committed.operations.filter(op => op.kind === 'read');
-  assert.ok(reads.every(op => op.reuse), 'every read method carries its D0.4 reuse record');
+  // Reads added after the frozen D0.4 survey (B2 formula inspector) never had a record there; every other read must carry its own.
+  const later = ['inspectXlsxFormula'];
+  assert.deepEqual(reads.filter(op => !op.reuse).map(op => op.name), later, 'every read method carries its D0.4 reuse record');
   const check = committed.reuse_cross_check as Exclude<Inventory['reuse_cross_check'], { status: 'not_available' }>;
   assert.equal(check.read_methods_equal, true);
   if (!existsSync(DEFAULT_REUSE_PATH)) { t.skip(`D0.4 inventory absent at ${DEFAULT_REUSE_PATH}; embedded copy checked only`); return; }
-  const live = readReuse(DEFAULT_REUSE_PATH, READ_METHODS, check.query_protocol_sha256)!;
+  const live = readReuse(DEFAULT_REUSE_PATH, READ_METHODS.filter(name => !later.includes(name)), check.query_protocol_sha256)!;
   // The D0.4 file is live evidence another agent keeps extending, so its hash is
   // provenance only; the per-method reuse records and method set must agree.
   assert.equal(live.read_methods_equal, true, 'D0.4 read_methods differ from READ_METHODS');
-  for (const op of reads) assert.deepEqual(op.reuse, live.methods[op.name], op.id);
+  for (const op of reads.filter(r => r.reuse)) assert.deepEqual(op.reuse, live.methods[op.name], op.id);
 });
 
 /** A private copy of src/ (node_modules linked) for mutation experiments. */

@@ -79,6 +79,9 @@ const contracts: Record<Method, Contract> = {
   locateXlsxEdit: { fixture:'xlsx', args:() => ({table:detected,column:'v',row_values:{id:{$t:'float64',v:'3'},v:{$t:'float64',v:'4'}}}), result:r => {
     assert.equal(r.target.row_ordinal,3); assert.equal(r.target.column_name,'B'); assert.match(r.sha256,/^[0-9a-f]{64}$/);
   } },
+  inspectXlsxFormula: { fixture:'xlsx', args:() => ({sheet:'Data',cell:'B2'}), result:r => {
+    assert.equal(r.sheet,'Data'); assert.equal(r.cell,'B2'); assert.equal(r.formula,null); assert.match(r.sha256,/^[0-9a-f]{64}$/);
+  } },
   retrySheetPreparation: { fixture:'xlsx', args:() => ({sheet:'Data'}), result:r => {
     assert.equal(r.status.state,'ready'); assert.equal(r.status.generation,0); // Ready sheets are returned unchanged; SAFE-X1 separately proves fresh failed-sheet retry.
     assert.equal(r.detected_tables.length,1); assert.equal(r.has_pending_sheets,false);

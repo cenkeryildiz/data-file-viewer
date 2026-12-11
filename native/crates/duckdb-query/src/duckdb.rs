@@ -4,8 +4,8 @@
 use crate::csv::LocaleReport;
 use dfv_table_policy::{
     FUNCTION_CATALOG_SQL, FunctionRow, LOCKED_SETTING_READBACK, MUST_FAIL_AFTER_LOCK, PolicyError,
-    QUERY_LIMITS, QueryEngine, QueryRelation, Refusal, SERIALIZE_SQL, engine_restrictions,
-    reader_threads,
+    QueryEngine, QueryRelation, Refusal, SERIALIZE_SQL, engine_limits, engine_restrictions,
+    reader_memory, reader_threads,
 };
 use duckdb::{AccessMode, Config, Connection, InterruptHandle};
 use serde_json::Value;
@@ -25,6 +25,9 @@ pub enum Kind {
     Arrow,
     Feather,
     Xlsx,
+    Xlsb,
+    Ods,
+    Xls,
     Dta,
     Kdb,
 }
@@ -39,6 +42,9 @@ impl Kind {
             Self::Arrow => "arrow",
             Self::Feather => "feather",
             Self::Xlsx => "xlsx",
+            Self::Xlsb => "xlsb",
+            Self::Ods => "ods",
+            Self::Xls => "xls",
             Self::Dta => "dta",
             Self::Kdb => "kdb",
         }
@@ -55,8 +61,14 @@ pub enum Error {
     Unsupported(String),
     /// A source beyond what this engine may hold or read (the protocol's `RESOURCE_LIMIT`).
     TooLarge(String),
+    /// The engine's configured memory limit (G2), in MB, was not enough for this read.
+    MemoryLimit(u32),
+    /// A DuckDB file whose storage format is newer than the bundled engine reads.
+    NewerStorage,
     /// The file changed or a DuckDB journal appeared since it was opened.
     SourceChanged,
+    PasswordRequired,
+    WrongPassword,
     Engine(String),
 }
 impl std::fmt::Display for Error {
@@ -68,6 +80,15 @@ impl std::fmt::Display for Error {
             Self::Invalid(m) | Self::Unsupported(m) | Self::TooLarge(m) | Self::Engine(m) => {
                 f.write_str(m)
             }
+            Self::MemoryLimit(mb) => write!(
+                f,
+                "This read does not fit the query memory limit ({mb} MB). Select fewer rows or columns, or raise the limit."
+            ),
+            Self::NewerStorage => f.write_str(
+                "This DuckDB file uses a newer storage format (for example the DuckDB 2.0 default) than this viewer reads. Write it with STORAGE_VERSION 'v1.5.0' to open it here.",
+            ),
+            Self::PasswordRequired => f.write_str("A workbook password is required."),
+            Self::WrongPassword => f.write_str("The workbook password is incorrect."),
             Self::SourceChanged => {
                 f.write_str("The file changed after opening. Reopen it before querying.")
             }
@@ -85,6 +106,10 @@ impl From<duckdb::Error> for Error {
         let text = e.to_string();
         if text.contains("INTERRUPT") {
             Self::Interrupted
+        } else if text.starts_with("Out of Memory Error") {
+            Self::MemoryLimit(engine_limits().memory_mb)
+        } else if text.contains("database file with version number") {
+            Self::NewerStorage
         } else {
             Self::Engine(text)
         }
@@ -245,14 +270,17 @@ impl Engine {
         let threads = reader_threads();
         let config = Config::default()
             .threads(threads as i64)?
-            .max_memory("512MB")?;
+            .max_memory(&reader_memory())?;
         let conn = match kind {
             Kind::Duckdb => {
                 Connection::open_with_flags(&path, config.access_mode(AccessMode::ReadOnly)?)
             }
             _ => Connection::open_in_memory_with_flags(config),
         }
-        .map_err(|e| Error::Engine(format!("Could not open \"{}\": {e}", path.display())))?;
+        .map_err(|e| match Error::from(e) {
+            Error::NewerStorage => Error::NewerStorage,
+            e => Error::Engine(format!("Could not open \"{}\": {e}", path.display())),
+        })?;
         let mut engine = Self::bare(conn, kind, path.clone(), stamp);
         engine.check_source()?;
         let mut loader = crate::materialized::Loader::new(&engine.conn, cancel);
@@ -289,7 +317,7 @@ impl Engine {
             edit_blockers: vec![],
             number_locale: None,
             read_only: true,
-            deadline: Duration::from_millis(QUERY_LIMITS.deadline_ms),
+            deadline: Duration::from_millis(engine_limits().deadline_ms),
             stamp,
             extra_stamps: vec![],
             sibling: None,
@@ -311,8 +339,27 @@ impl Engine {
     /// re-opening statement fails. A lock-down that cannot be shown to hold refuses the open.
     pub(crate) fn lock_down(&self, granted: &[&str]) -> Result<(), Error> {
         // Journaled sources are refused before opening; grant only the files the engine itself reads.
-        for statement in engine_restrictions(granted, reader_threads()) {
+        let limits = engine_limits();
+        for statement in engine_restrictions(granted, limits.threads, limits.memory_mb) {
             self.conn.execute_batch(&statement)?;
+        }
+        // The configured values (G2) read back locked, as the fixed ones do.
+        let threads: String = self.conn.query_row(
+            "select value from system.main.duckdb_settings() where name = 'threads'",
+            [],
+            |r| r.get(0),
+        )?;
+        // shortcut: assumes memory_limit displays as format_bytes of its byte count; D-DATA confirms.
+        let memory_ok: bool = self.conn.query_row(
+            "select value = system.main.format_bytes(?::bigint) from system.main.duckdb_settings() where name = 'memory_limit'",
+            [i64::from(limits.memory_mb) * 1_000_000],
+            |r| r.get(0),
+        )?;
+        if threads != limits.threads.to_string() || !memory_ok {
+            return Err(Error::Engine(format!(
+                "Engine lock-down failed: threads or memory_limit do not read back as {} threads, {} MB.",
+                limits.threads, limits.memory_mb
+            )));
         }
         for (name, expected) in LOCKED_SETTING_READBACK {
             let value: String = self.conn.query_row(

@@ -10,9 +10,11 @@ const fixture = () => ({
         Capabilities { methods: vec!["one"], }
     }
     fn call(&mut self, method: &str) {
-        match method {
-            "one" => {},
-        }
+        let result = (|| {
+            match method {
+                "one" => {},
+            }
+        })();
     }
     fn discard(&mut self) {}
 `,
@@ -30,7 +32,7 @@ test('inventory drift, duplicate methods and missing advertised arms fail', () =
   assert.throws(() => inspectCoverage(stub), /real outer dispatch/);
 });
 test('an argument match cannot masquerade as an operation route', () => {
-  const nested = fixture(); nested.nativeSource = nested.nativeSource.replace('"one" => {},', '"one" => {\n                    "two" => {},\n            },');
+  const nested = fixture(); nested.nativeSource = nested.nativeSource.replace('"one" => {},', '"one" => {\n                    "two" => {},\n                },');
   assert.deepEqual(inspectCoverage(nested).missingReads, ['two']);
 });
 test('the checked-in source inventory and native advertised arms agree', () => {
@@ -41,6 +43,6 @@ test('the checked-in source inventory and native advertised arms agree', () => {
 
 test('a combined outer match arm covers both advertised methods', () => {
   const both = fixture();
-  both.nativeSource = both.nativeSource.replace('methods: vec!["one"]', 'methods: vec!["one", "two"]').replace('"one" => {},', '"one" |\n            "two" => {},');
+  both.nativeSource = both.nativeSource.replace('methods: vec!["one"]', 'methods: vec!["one", "two"]').replace('"one" => {},', '"one" |\n                "two" => {},');
   assert.deepEqual(inspectCoverage(both).missingReads, []);
 });

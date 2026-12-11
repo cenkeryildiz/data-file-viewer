@@ -54,7 +54,7 @@ pub struct ParquetInfo {
 impl Kind {
     pub fn schema_provenance(self) -> SchemaProvenance {
         match self {
-            Self::Csv | Self::Xlsx => SchemaProvenance::Inferred,
+            Self::Csv | Self::Xlsx | Self::Xlsb | Self::Ods | Self::Xls => SchemaProvenance::Inferred,
             Self::Duckdb
             | Self::Parquet
             | Self::Sqlite

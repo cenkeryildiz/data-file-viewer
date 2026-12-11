@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
 serde_json.workspace = true
+# B1 MAT v7.3: read-only pure-Rust HDF5 reader (MIT OR Apache-2.0), chosen 27 November over hdf5-pure/rust-hdf5 for size.
+hdf5-reader = { version = "=0.13.0", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

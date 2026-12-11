@@ -13,6 +13,27 @@ export const QUERY_LIMITS = Object.freeze({
   deadlineMs: 90_000,
 });
 
+/** "No time limit": the longest deadline the native worker accepts (policy.rs NO_DEADLINE_MS, about 24.8 days). */
+export const NO_DEADLINE_MS = 2_147_000_000;
+
+/** Settings (any JSON a hand-edited settings.json holds) to one worker's engine limits (G2).
+ * The memory total is split four ways so up to four open files stay within it. */
+export function queryLimitsFrom(settings: { memoryMb?: unknown; threads?: unknown; timeoutSeconds?: unknown }, cores: number):
+  { memoryMb: number; threads: number; deadlineMs: number } {
+  const whole = (value: unknown, fallback: number) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+  const cpus = Math.max(1, Math.floor(cores));
+  const threads = whole(settings.threads, 0);
+  // Only exactly 0 means "no limit": a fraction of a second must not round down to it.
+  const timeout = settings.timeoutSeconds;
+  const seconds = Math.min(2_147_000, whole(typeof timeout === 'number' && timeout > 0 ? Math.max(1, timeout) : timeout, QUERY_LIMITS.deadlineMs / 1000));
+  return {
+    memoryMb: Math.min(1_048_576, Math.floor(Math.max(256, whole(settings.memoryMb, 2048)) / 4)),
+    threads: threads === 0 ? Math.max(1, Math.floor(cpus / 2)) : Math.min(threads, cpus),
+    deadlineMs: seconds === 0 ? NO_DEADLINE_MS : seconds * 1000,
+  };
+}
+
 export class QueryPolicyError extends Error {
   constructor(message: string) { super(message); this.name = 'QueryPolicyError'; }
 }

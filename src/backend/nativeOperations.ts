@@ -1,11 +1,11 @@
-// The native adapter's operation inventory (D3.17/D3.18): every read the viewer can ask for plus the two writes.
+// The native adapter's operation inventory (D3.17/D3.18): every read the viewer can ask for plus the three writes.
 // An operation the worker does not advertise fails with NativeUnsupportedError, never a silent default,
 // and nativeCoverage() lets a gate list exactly which ones those are.
 import { READ_METHODS } from '../queryProtocol';
 import { NativeError } from './nativeWorker';
 
-export const NATIVE_WRITE_METHODS = ['createBackup', 'updateCell'] as const;
-/** 22 reads + 2 writes: the TS-level surface the adapter answers for. */
+export const NATIVE_WRITE_METHODS = ['createBackup', 'updateCell', 'insertComputedColumns'] as const;
+/** 23 reads + 3 writes: the TS-level surface the adapter answers for. */
 export const NATIVE_OPERATIONS: readonly string[] = [...READ_METHODS, ...NATIVE_WRITE_METHODS];
 
 /** The worker (or this build of it) does not route `operation`. Distinct from a failure of an operation it does route. */

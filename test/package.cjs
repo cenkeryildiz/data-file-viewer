@@ -69,6 +69,11 @@ for (const required of ['extension/package.json', 'extension/dist/extension.js',
   'extension/bin/workers.json']) {
   check(names.includes(required), `missing ${required}`);
 }
+// C3: ECharts lives in dist/chartView.js; from node_modules only its licence and notice texts ship.
+for (const name of names.filter(n => /^extension\/node_modules\/(echarts|zrender)\//.test(n))) {
+  check(/\/(LICENSE[^/]*|NOTICE)$/.test(name), `unreachable ECharts file shipped: ${name}`);
+}
+check(names.includes('extension/node_modules/echarts/LICENSE') && names.includes('extension/node_modules/echarts/NOTICE'), 'ECharts licence or notice missing');
 // The installed extension must not need the Node reference backend (V-plan: no Node processing backend).
 check(!names.some(n => /^extension\/node_modules\/@duckdb\//.test(n)), 'Node DuckDB reference backend shipped');
 const shipped = JSON.parse(strFromU8(entries['extension/package.json']));
@@ -90,7 +95,7 @@ if (shipped.contributes?.customEditors?.some(editor => editor.viewType === 'data
   }
   for (const file of ['pdf/bin/dfv-pdf', 'pdf/web/static/index.html', 'pdf/web/static/viewer.js',
     'pdf/ui/nativeTransport.js', 'pdf/licenses/OFL-Inter.txt', 'pdf/licenses/font-manifest.json',
-    'pdf-vscode/theme.css', 'pdf-vscode/interface.css', 'pdf-vscode/surfaces.css', 'pdf-vscode/interface.js']) {
+    'pdf-vscode/theme.css', 'pdf-vscode/interface.css', 'pdf-vscode/surfaces.css', 'pdf-vscode/interface.js', 'pdf-vscode/formula.css', 'pdf-vscode/formula.js', 'pdf-vscode/drawing.css', 'pdf-vscode/drawing.js', 'pdf-vscode/bookmarks.js']) {
     const name = `extension/media/${file}`;
     check(names.includes(name), `missing ${name}`);
     if (entries[name]) check(fs.readFileSync(path.join(root, 'media', file)).equals(entries[name]), `packaged PDF asset differs from the tested file: ${file}`);

@@ -4,7 +4,7 @@
 //! `D3.17`: the routes that depend only on the session catalog (tables, siblings, combined, cadence).
 use crate::duckdb::{Engine, Error, Kind, Sibling, quote_ident, quote_literal, stamp_of};
 use crate::operations::{build_combined_query, poll_cadence, series_frequency};
-use dfv_table_policy::reader_threads;
+use dfv_table_policy::{reader_memory, reader_threads};
 use duckdb::types::Value;
 use duckdb::{Config, Connection, appender_params_from_iter};
 use std::path::{Path, PathBuf};
@@ -204,7 +204,7 @@ impl Engine {
         let stamp = stamp_of(&path)?;
         let config = Config::default()
             .threads(reader_threads() as i64)?
-            .max_memory("512MB")?;
+            .max_memory(&reader_memory())?;
         let conn = Connection::open_in_memory_with_flags(config)
             .map_err(|e| Error::Engine(format!("Could not open \"{}\": {e}", path.display())))?;
         let mut engine = Self::bare(conn, kind, path, stamp);

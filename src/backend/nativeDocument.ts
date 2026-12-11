@@ -13,8 +13,10 @@
 //   compareToBackup {} -> {tables: {name: 'unchanged'|'changed'|'new'}}
 //   diffQueryAgainstBackup {sql, live_columns, live_rows (wire values)} -> {diff: null | {cell_changed, row_is_new, renamed_columns}}
 //   locateXlsxEdit {table, column, row_values} -> {target: null | {sheet_path, column_names, row_ordinal, column_name}, sha256?}
+//     A new_value also requests validation_checked and an optional source/cell/value-bound validation review.
 //   retrySheetPreparation {sheet} -> {status, detected_tables, sheet_preparation, has_pending_sheets} (snake_case)
 //   createBackup {mutation_id} / updateCell {table, column, new_value, row_values, mutation_id} -> mutation receipt
+//   insertComputedColumns {table, sql, mutation_id} -> mutation receipt (B6: CSV/Parquet/Arrow/Feather; rows_changed = table rows)
 //   queryMutationOutcome {mutation_id} -> {outcome: 'published'|'not-published'|'unknown', receipt?}
 import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
@@ -25,6 +27,7 @@ import type { SeriesFrequency } from '../chartSpec';
 import { QUERY_LIMITS } from '../queryPolicy';
 import { NativeError, NativeTableClient, decodeRows, decodeValue, isUnconfirmed, type NativeValue, type StartOptions } from './native';
 import { NativeUnsupportedError } from './nativeOperations';
+import { FULL_RESULT_ROWS, WINDOWED_MAX_ROWS, WINDOW_ROWS, type ResultWindow } from '../resultWindow';
 import type {
   BackendFactory, DescriptiveStats, DetectedSheetTable, DetectedTableFilter, DetectedTableQueryResult, DetectedTableSort, DocumentFile,
   DuckDbFileOpenOptions, EditabilityInfo, FileKind, ManualSheetTable, NumberLocaleReport, PreparationMetrics, QueryDiff, QueryResult, SheetPreparationStatus, StatsKind, TopValuesStats,
@@ -35,7 +38,7 @@ const unsupportedValue = () => new NativeUnsupportedError('value display', 'this
 const malformed = () => new NativeError('malformed_value', 'The table worker returned an invalid result.', { category: 'conversion' });
 const uint = /^(?:0|[1-9][0-9]*)$/;
 const units: Record<string, bigint> = { s: 1n, ms: 1000n, us: 1000000n, ns: 1000000000n };
-const FILE_KINDS = new Set<string>(['duckdb', 'parquet', 'sqlite', 'csv', 'dta', 'arrow', 'feather', 'xlsx', 'kdb']);
+const FILE_KINDS = new Set<string>(['duckdb', 'parquet', 'sqlite', 'csv', 'dta', 'arrow', 'feather', 'xlsx', 'xlsb', 'ods', 'xls', 'kdb']);
 
 function timestamp(value: bigint, unit: string, timeOnly = false): string {
   if (!Object.hasOwn(units, unit)) throw malformed();
@@ -111,8 +114,9 @@ function toWire(v: unknown): unknown {
 const wireRow = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, toWire(v)]));
 const display = (v: unknown) => nativeDisplayValue(decodeValue(v));
 
-interface Paged extends QueryResult { sql?: string; total?: number | null; raw: Obj }
-type Receipt = { rows_changed: string; backup_path?: string; notices?: string[] };
+interface Paged extends QueryResult { sql?: string; total?: number | null; raw: Obj; window?: ResultWindow }
+type Receipt = { rows_changed: string; backup_path?: string; notices?: string[];
+  validation_override?: { confirmed: true; review_digest: string; rule_ids: string[] } };
 
 /** A native document: reads (and, where the worker routes them, writes) go to dfv-table; nothing is answered locally except facts the open reply carries. */
 export class NativeDocument implements DocumentFile {
@@ -120,13 +124,14 @@ export class NativeDocument implements DocumentFile {
   readonly numberLocale: NumberLocaleReport | undefined;
   readonly openWarnings: readonly string[];
   onSaveNotice?: (notice: string) => void;
+  confirmXlsxValidation?: DocumentFile['confirmXlsxValidation'];
   private readonly active = new Set<AbortController>();
   private closing?: Promise<void>;
   private sourceRevision: string;
   // Display strings lose SQL types. Keep the bounded wire snapshot only while its result is reachable.
   private readonly diffSnapshots = new WeakMap<unknown[][], { columns: string[]; rows: unknown[][] }>();
   private constructor(private readonly client: NativeTableClient, private session: string, private readonly meta: Obj,
-    private readonly reopen: () => Promise<Obj>, private readonly openArgs: Obj) {
+    private readonly reopen: () => Promise<Obj>, private readonly openArgs: Obj, private readonly deadlineMs: number) {
     this.fileKind = meta.file_kind;
     this.sourceRevision = revision(meta.source_revision);
     this.openWarnings = meta.open_warnings;
@@ -138,7 +143,10 @@ export class NativeDocument implements DocumentFile {
     // The CSV profile is the narrow, already-qualified one: refuse before a worker is even started.
     if (csvOnly && ((kind !== undefined && kind !== 'csv') || extname(path).toLowerCase() !== '.csv'
       || options.siblingPath || options.numberLocale && options.numberLocale !== 'auto')) throw new NativeUnsupportedError('open', 'this native profile reads CSV files only');
-    const client = await NativeTableClient.start(start);
+    const limits = options.queryLimits;
+    const client = await NativeTableClient.start(limits ? { ...start, args: ['--stdio',
+      '--memory-mb', String(limits.memoryMb), '--threads', String(limits.threads), '--deadline-ms', String(limits.deadlineMs)] } : start);
+    const deadlineMs = limits?.deadlineMs ?? QUERY_LIMITS.deadlineMs;
     const args: Obj = { path };
     if (csvOnly || options.forceReadOnly) args.force_read_only = true;
     if (kind) args.force_kind = kind;
@@ -150,7 +158,26 @@ export class NativeDocument implements DocumentFile {
     if (options.sheetTableCorrections) args.sheet_table_corrections = Object.fromEntries(Object.entries(options.sheetTableCorrections).map(([sheet, {manualTables, ...rest}]) =>
       [sheet, {...rest, ...(manualTables === undefined ? {} : {manual_tables: manualTables.map(({headerRow,...region}) => ({...region,header_row:headerRow}))})}]));
     const openSession = async () => {
-      const o = obj(await client.call('open', args, { deadlineMs: QUERY_LIMITS.deadlineMs }));
+      const request = { ...args };
+      let opened: unknown;
+      for (;;) {
+        let wrongPassword = false;
+        try {
+          opened = await client.call('open', request, { deadlineMs });
+          break;
+        } catch (error) {
+          if (!(error instanceof NativeError) || !['password_required', 'wrong_password'].includes(error.code)
+            || !options.requestWorkbookPassword) throw error;
+          wrongPassword = error.code === 'wrong_password';
+        } finally {
+          delete request.password;
+        }
+        const password = await options.requestWorkbookPassword?.(wrongPassword);
+        if (password === undefined) throw new NativeError('cancelled', 'Workbook opening cancelled.', { category: 'cancelled' });
+        if (Buffer.byteLength(password, 'utf8') > 1024) throw new NativeError('malformed_value', 'The workbook password exceeds 1024 UTF-8 bytes.', { category: 'conversion' });
+        request.password = password;
+      }
+      const o = obj(opened);
       if (typeof o.session !== 'string' || !FILE_KINDS.has(o.file_kind) || typeof o.read_only !== 'boolean') throw malformed();
       strings(o.open_warnings);
       if (csvOnly && o.file_kind !== 'csv') throw new NativeUnsupportedError('open', 'this native profile reads CSV files only');
@@ -158,7 +185,7 @@ export class NativeDocument implements DocumentFile {
     };
     try {
       const meta = await openSession();
-      return new NativeDocument(client, meta.session, meta, openSession, args);
+      return new NativeDocument(client, meta.session, meta, openSession, args, deadlineMs);
     } catch (error) { await client.close(); throw error; }
   }
 
@@ -171,7 +198,7 @@ export class NativeDocument implements DocumentFile {
   /** One routed call; an operation the worker does not advertise is refused here, before anything is sent. */
   private rpc(op: string, args: Obj, signal?: AbortSignal): Promise<unknown> {
     if (!this.routed(op)) throw new NativeUnsupportedError(op);
-    return this.client.call(op, { session: this.session, ...args }, { signal, deadlineMs: QUERY_LIMITS.deadlineMs });
+    return this.client.call(op, { session: this.session, ...args }, { signal, deadlineMs: this.deadlineMs });
   }
   private read(op: string, args: Obj = {}): Promise<Obj> { return this.controlled(async signal => {
     const result=obj(await this.rpc(op,args,signal));
@@ -314,18 +341,31 @@ export class NativeDocument implements DocumentFile {
   }
 
   /** Query-shaped call: every page is read and released, decoded exactly, and checked against the first for drift. */
-  private paged(op: string, args: Obj, cap: number, unwrap: (raw: Obj) => unknown = raw => raw): Promise<Paged> {
-    const maximum = op === 'runChartQuery' ? 200000 : 100000;
+  /** `hold` (G1): a result larger than FULL_RESULT_ROWS keeps its handle and returns only its first window. */
+  private paged(op: string, args: Obj, cap: number, unwrap: (raw: Obj) => unknown = raw => raw, hold = false): Promise<Paged> {
+    const maximum = op === 'runChartQuery' ? 200000 : hold ? WINDOWED_MAX_ROWS : 100000;
     if (!Number.isSafeInteger(cap) || cap < 0 || cap > maximum) throw new NativeError('resource_limit',
       op === 'runChartQuery' ? 'A native chart supports at most 200,000 points.' : 'A native read supports at most 100,000 rows.',
       { category: 'resource' });
     return this.controlled(async signal => {
       let handle: string | undefined;
       try {
-        const raw = obj(await this.rpc(op, { ...args, page_size: 1000 }, signal));
+        const raw = obj(await this.rpc(op, { ...args, page_size: WINDOW_ROWS }, signal));
         let p = page(unwrap(raw));
         handle = p.resource.id;
         const columns = p.columns, rows: unknown[][] = [], truncated = p.page.truncated, sourceRevision = revision(p.resource.source_revision);
+        // A truncated result stores exactly `cap` rows and reports no total.
+        const stored = p.page.total_rows == null ? (truncated ? cap : null) : count(p.page.total_rows);
+        if (hold && stored !== null && stored > FULL_RESULT_ROWS) {
+          const decoded = decodeRows(p.rows);
+          if (decoded.some(row => row.length !== columns.length) || decoded.length > stored) throw malformed();
+          if (signal.aborted || this.closing) throw new NativeError('cancelled', 'Cancelled.');
+          if (raw.workbook_metadata !== undefined) this.applyWorkbookMetadata(obj(raw.workbook_metadata));
+          const window: ResultWindow = { handle: p.resource.id, revision: sourceRevision, rows: stored, columns: columns.length };
+          handle = undefined; // owned by the caller now, released through releaseResultWindow
+          return { columns: columns.map(c => c.name), columnStatsKind: columns.map(c => c.stats_kind), rows: decoded.map(row => row.map(nativeDisplayValue)),
+            truncated, sql: p.sql, total: p.page.total_rows == null ? null : count(p.page.total_rows), raw, window };
+        }
         const wireRows: unknown[][] | undefined = ['runQuery', 'runSortedQuery', 'runDetectedTableQuery'].includes(op) ? [] : undefined;
         let offset = 0;
         while (true) {
@@ -338,7 +378,7 @@ export class NativeDocument implements DocumentFile {
           const next = Number(p.page.next_offset);
           if (!Number.isSafeInteger(next) || next <= offset || next !== rows.length) throw malformed();
           offset = next;
-          p = page(await this.client.call('readResource', { resource: handle, offset: p.page.next_offset, page_size: 1000 }, { signal, deadlineMs: QUERY_LIMITS.deadlineMs }));
+          p = page(await this.client.call('readResource', { resource: handle, offset: p.page.next_offset, page_size: 1000 }, { signal, deadlineMs: this.deadlineMs }));
         }
         const first = page(unwrap(raw));
         if (signal.aborted || this.closing) throw new NativeError('cancelled', 'Cancelled.');
@@ -350,6 +390,32 @@ export class NativeDocument implements DocumentFile {
     });
   }
   private static result({ raw: _, sql: __, total: ___, ...result }: Paged): QueryResult { return result; }
+  /** G1: like runQuery, but a result above FULL_RESULT_ROWS stays in the worker; its `window` must be released. */
+  async runQueryWindowed(sql: string, maxRows = 0, selectedWorksheet?: string): Promise<QueryResult & { window?: ResultWindow }> {
+    if (selectedWorksheet !== undefined && !this.isWorksheet(selectedWorksheet)) throw malformed();
+    return NativeDocument.result(await this.paged('runQuery', { sql, max_rows: maxRows || WINDOWED_MAX_ROWS, hold_above: String(FULL_RESULT_ROWS),
+      ...(selectedWorksheet === undefined ? {} : { prepare_sheet: selectedWorksheet }) }, maxRows || WINDOWED_MAX_ROWS, undefined, true));
+  }
+  async runSortedQueryWindowed(baseSql: string, column: string, direction: 'asc' | 'desc', maxRows = 0): Promise<QueryResult & { sortedSql: string; window?: ResultWindow }> {
+    const r = await this.paged('runSortedQuery', { sql: baseSql, column, direction, max_rows: maxRows || WINDOWED_MAX_ROWS, hold_above: String(FULL_RESULT_ROWS) }, maxRows || WINDOWED_MAX_ROWS, undefined, true);
+    if (typeof r.sql !== 'string') throw malformed();
+    return { ...NativeDocument.result(r), sortedSql: r.sql };
+  }
+  /** One window of a held result; the handle, its source revision and its shape must still match. */
+  async readResultWindow(window: ResultWindow, offset: number, length = WINDOW_ROWS): Promise<unknown[][]> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= window.rows || !Number.isSafeInteger(length) || length < 1 || length > WINDOW_ROWS) throw malformed();
+    return this.controlled(async signal => {
+      const p = page(await this.client.call('readResource', { resource: window.handle, offset: String(offset), page_size: length }, { signal, deadlineMs: this.deadlineMs }));
+      if (p.resource.id !== window.handle || p.resource.source_revision !== window.revision || p.columns.length !== window.columns) throw malformed();
+      const decoded = decodeRows(p.rows);
+      if (decoded.some(row => row.length !== window.columns) || decoded.length !== Math.min(length, window.rows - offset)) throw malformed();
+      if (signal.aborted || this.closing) throw new NativeError('cancelled', 'Cancelled.');
+      return decoded.map(row => row.map(nativeDisplayValue));
+    });
+  }
+  async releaseResultWindow(window: ResultWindow): Promise<void> {
+    await this.client.call('releaseResource', { resource: window.handle }).catch(() => {});
+  }
   async runQuery(sql: string, maxRows = 0, selectedWorksheet?: string): Promise<QueryResult> {
     if (selectedWorksheet !== undefined && !this.isWorksheet(selectedWorksheet)) throw malformed();
     return NativeDocument.result(await this.paged('runQuery', { sql, max_rows: maxRows || 100000,
@@ -360,15 +426,17 @@ export class NativeDocument implements DocumentFile {
     if (typeof r.sql !== 'string') throw malformed();
     return { ...NativeDocument.result(r), sortedSql: r.sql };
   }
-  async runChartQuery(baseSql: string, xColumn: string, yColumns: string[], xIsText = false, maxPoints = 0, xIsCategory = false, xIsRow = false, xAsDate = false, xAsValue = false): Promise<QueryResult & { xAxisMode: 'time' | 'category' | 'value'; note?: string }> {
+  async runChartQuery(baseSql: string, xColumn: string, yColumns: string[], xIsText = false, maxPoints = 0, xIsCategory = false, xIsRow = false, xAsDate = false, xAsValue = false, xRange?: [number, number]): Promise<QueryResult & { xAxisMode: 'time' | 'category' | 'value'; note?: string; reducedFrom?: number }> {
     const pointLimit = maxPoints === 0 ? 200000 : maxPoints;
     const r = await this.paged('runChartQuery', {
       sql: baseSql, x_column: xColumn, y_columns: yColumns, x_is_text: xIsText, x_is_category: xIsCategory, max_points: pointLimit,
       ...(xIsRow ? { x_is_row: true } : {}), ...(xAsDate ? { x_as_date: true } : {}), ...(xAsValue ? { x_as_value: true } : {}),
+      ...(xRange ? { x_range: xRange } : {}),
     }, pointLimit, raw => raw.result);
     if (r.raw.x_axis_mode !== 'time' && r.raw.x_axis_mode !== 'category' && r.raw.x_axis_mode !== 'value') throw malformed();
     if (r.raw.note !== undefined && typeof r.raw.note !== 'string') throw malformed();
-    return { ...NativeDocument.result(r), xAxisMode: r.raw.x_axis_mode, ...(r.raw.note === undefined ? {} : { note: r.raw.note }) };
+    return { ...NativeDocument.result(r), xAxisMode: r.raw.x_axis_mode, ...(r.raw.note === undefined ? {} : { note: r.raw.note }),
+      ...(r.raw.reduced_from === undefined ? {} : { reducedFrom: count(r.raw.reduced_from) }) };
   }
   async buildDetectedTableQuery(table: string, filters: readonly DetectedTableFilter[] = [], sort?: DetectedTableSort, limit = 0): Promise<string> {
     const r = await this.read('buildDetectedTableQuery', detectedArgs(table, filters, sort, limit));
@@ -418,6 +486,12 @@ export class NativeDocument implements DocumentFile {
     if (!Array.isArray(d.cell_changed) || !Array.isArray(d.row_is_new) || !isObj(d.renamed_columns)) throw malformed();
     return { cellChanged: d.cell_changed, rowIsNew: d.row_is_new, renamedColumns: d.renamed_columns };
   }
+  async inspectXlsxFormula(sheet: string, cell: string) {
+    const r = await this.read('inspectXlsxFormula', { sheet, cell });
+    if (typeof r.sheet !== 'string' || typeof r.cell !== 'string' || (r.formula !== null && !isObj(r.formula))) throw malformed();
+    return { sheet: r.sheet, cell: r.cell, formula: r.formula === null ? null : r.formula as Obj,
+      ...(typeof r.sha256 === 'string' ? { sha256: r.sha256 } : {}) };
+  }
   async locateXlsxEdit(table: string, column: string, rowValues: Record<string, unknown>) {
     const r = await this.read('locateXlsxEdit', { table, column, row_values: wireRow(rowValues) });
     const t = r.target;
@@ -436,13 +510,60 @@ export class NativeDocument implements DocumentFile {
   async updateCell(table: string, column: string, newValue: unknown, rowValues: Record<string, unknown>, onStatus?: (message: string) => void): Promise<number> {
     if (this.isReadOnly()) throw new NativeUnsupportedError('updateCell', 'this document is read-only');
     if (!this.routed('updateCell')) throw new NativeUnsupportedError('updateCell');
-    const args = { table, column, new_value: toWire(newValue), row_values: wireRow(rowValues) };
-    const safeMode = await this.read('setSafeMode', { enabled: false, expected_revision: this.sourceRevision });
-    if (safeMode.enabled !== false) throw new NativeError('policy_refused', 'The worker did not unlock editing.', { category: 'blocked', mutationOutcome: 'not-published' });
+    const args: Obj = { table, column, new_value: toWire(newValue), row_values: wireRow(rowValues) };
+    if (this.fileKind === 'xlsx') {
+      const location = await this.read('locateXlsxEdit', args).catch(error => {
+        if (error instanceof NativeError && !(error instanceof NativeUnsupportedError)) {
+          throw new NativeError(error.code, error.message, { ...error.o, mutationOutcome: 'not-published' });
+        }
+        throw error;
+      });
+      if (location.validation_checked !== true) throw new NativeUnsupportedError('updateCell', 'the worker does not review worksheet validation rules');
+      if (location.target === null) return 0;
+      if (!isObj(location.target)) throw malformed();
+      if (location.validation !== undefined) {
+        const review = obj(location.validation);
+        if (typeof review.cell !== 'string' || !/^[A-Z]{1,3}[1-9][0-9]{0,6}$/.test(review.cell)
+          || typeof review.token !== 'string' || !/^[a-f0-9]{64}$/.test(review.token)
+          || !Array.isArray(review.rules) || review.rules.length < 1 || review.rules.length > 128) throw malformed();
+        let total = 0;
+        const rules = review.rules.map((value: unknown) => {
+          const rule = obj(value);
+          if (typeof rule.id !== 'string' || !/^[a-f0-9]{64}$/.test(rule.id)
+            || typeof rule.description !== 'string' || rule.description.length > 16384) throw malformed();
+          total += rule.description.length;
+          return { id: rule.id as string, description: rule.description as string };
+        });
+        if (total > 65536) throw malformed();
+        if (await this.confirmXlsxValidation?.({ cell: review.cell, rules }) !== true) {
+          throw new NativeError('policy_refused', 'The validation rules were not confirmed. The workbook was not changed.', { category: 'blocked', mutationOutcome: 'not-published' });
+        }
+        args.validation_confirmation = review.token;
+      }
+    }
+    await this.unlockEditing();
     onStatus?.('Saving...');
     const receipt = await this.mutate('updateCell', args);
+    if (args.validation_confirmation && receipt.validation_override?.review_digest !== args.validation_confirmation) {
+      throw new NativeError('malformed_value', 'The worker did not return confirmation evidence for this saved edit. The write outcome must be checked.', { category: 'conversion', mutationOutcome: 'unknown' });
+    }
     for (const notice of receipt.notices ?? []) this.onSaveNotice?.(notice);
     return count(receipt.rows_changed);
+  }
+  /** B6: save calculated columns into the file; the worker re-reads `sql` through its read policy and refuses unsupported formats. */
+  async insertComputedColumns(table: string, sql: string, onStatus?: (message: string) => void): Promise<void> {
+    if (this.isReadOnly()) throw new NativeUnsupportedError('insertComputedColumns', 'this document is read-only');
+    if (!this.routed('insertComputedColumns')) throw new NativeUnsupportedError('insertComputedColumns');
+    await this.unlockEditing();
+    onStatus?.('Saving...');
+    const receipt = await this.mutate('insertComputedColumns', { table, sql });
+    for (const notice of receipt.notices ?? []) this.onSaveNotice?.(notice);
+  }
+  /** Safe Mode off in the worker, which first takes its verified backup. */
+  private async unlockEditing(): Promise<void> {
+    if (this.closing) throw new NativeError('not_open', 'This document is closed.', { mutationOutcome: 'not-published' });
+    const safeMode = await this.read('setSafeMode', { enabled: false, expected_revision: this.sourceRevision });
+    if (safeMode.enabled !== false) throw new NativeError('policy_refused', 'The worker did not unlock editing.', { category: 'blocked', mutationOutcome: 'not-published' });
   }
   private async mutate(op: string, args: Obj): Promise<Receipt> {
     if (this.closing) throw new NativeError('not_open', 'This document is closed.', { mutationOutcome: 'not-published' });
@@ -462,6 +583,12 @@ export class NativeDocument implements DocumentFile {
       if (!(r.outcome === 'published' || r.outcome === 'no_match')) throw malformed();
       count(r.rows_changed);
       if (r.notices !== undefined) strings(r.notices);
+      if (r.validation_override !== undefined) {
+        const confirmation = obj(r.validation_override);
+        if (confirmation.confirmed !== true || typeof confirmation.review_digest !== 'string' || !/^[a-f0-9]{64}$/.test(confirmation.review_digest)
+          || strings(confirmation.rule_ids).length < 1 || confirmation.rule_ids.length > 128
+          || confirmation.rule_ids.some((id: string) => !/^[a-f0-9]{64}$/.test(id))) throw malformed();
+      }
       if (r.source_after != null) {
         const after = revision(obj(r.source_after).revision);
         if (currentSession) this.sourceRevision = after;
@@ -481,7 +608,7 @@ export class NativeDocument implements DocumentFile {
         this.session = opened.session;
         this.sourceRevision = revision(opened.source_revision);
       }
-      const r = obj(await this.client.call('queryMutationOutcome', { mutation_id: id }, { deadlineMs: QUERY_LIMITS.deadlineMs }));
+      const r = obj(await this.client.call('queryMutationOutcome', { mutation_id: id }, { deadlineMs: this.deadlineMs }));
       if (r.outcome === 'published') return this.receipt(r.receipt, currentSession);
       if (r.outcome === 'not-published') throw new NativeError('mutation_not_published', 'The worker confirmed the write did not happen.', { category: 'unknown', mutationOutcome: 'not-published' });
     } catch (error) { if (!(error instanceof NativeError) || error.mutationOutcome === 'not-published') throw error; }

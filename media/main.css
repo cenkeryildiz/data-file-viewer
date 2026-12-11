@@ -868,3 +868,11 @@ html, body {
 @media (forced-colors: active) {
   .table-list .table-item.selected { outline: 2px solid Highlight; outline-offset: -2px; }
 }
+
+/* B2 formula inspector: precedents are coloured on the grid and keyed here. */
+.formula-inspector .formula-line { margin: 4px 0; font-size: 12px; overflow-wrap: anywhere; }
+.formula-inspector .formula-section { margin-top: 10px; }
+.formula-inspector .formula-reason { opacity: 0.8; }
+.formula-inspector .formula-swatch { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; vertical-align: middle; }
+.formula-inspector .cell-inspector-secondary { margin-left: 6px; }
+#results td:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }

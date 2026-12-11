@@ -44,7 +44,7 @@ test('PERF-X1 actual worker lazily prepares every SQL read path without discover
     const metrics=doc.getPreparationMetrics();
     assert.equal(metrics.detectorCalls,1);
     assert.equal(doc.getSheetPreparation('L')?.state,'pending');
-    assert.equal(metrics.cacheMaxBytes,64*1024*1024);
+    assert.equal(metrics.cacheMaxBytes,128*1024*1024);
     assert.equal(metrics.cacheAccounting,'decoded-payload-v1');
     assert.ok(metrics.cacheEstimatedBytes>metrics.cachedCells*8);
     assert.ok(metrics.phases.sheetParse && metrics.phases.readGrid && metrics.phases.detection && metrics.phases.derivedPreparation && metrics.phases.catalog);

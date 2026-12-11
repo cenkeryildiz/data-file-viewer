@@ -5,6 +5,7 @@ export interface SessionHooks {
   /** Called when queued work starts, so the host can check current workspace trust. */
   authorize: () => void;
   onSaveNotice?: (notice: string) => void;
+  confirmXlsxValidation?: DocumentFile['confirmXlsxValidation'];
   /** Runs immediately after closing is marked, before interruption or draining. */
   onClosing?: () => void;
   /** Optional final comparison/summary; failure never prevents disposal. */
@@ -33,6 +34,8 @@ export class DatasetSession {
   get file(): DocumentFile { return this.currentFile; }
   set file(next: DocumentFile) {
     this.currentFile = next;
+    // Not conditional on the backend declaring it: a backend without the hook would save without asking.
+    if (this.hooks.confirmXlsxValidation && Object.isExtensible(next)) next.confirmXlsxValidation = this.hooks.confirmXlsxValidation;
     if ('onSaveNotice' in next && this.hooks.onSaveNotice) next.onSaveNotice = this.hooks.onSaveNotice;
   }
   get closed(): boolean { return this.isClosed; }

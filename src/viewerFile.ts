@@ -50,6 +50,7 @@ export class ViewerFile implements DocumentFile {
    * editor cannot lose them. Without a sink they wait in takeLateWarnings().
    */
   onSaveNotice?: (notice: string) => void;
+  confirmXlsxValidation?: DocumentFile['confirmXlsxValidation'];
   private constructor(private readonly path: string, private readonly forceKind: FileKind | undefined,
     private readonly options: DuckDbFileOpenOptions) {}
 
@@ -77,8 +78,10 @@ export class ViewerFile implements DocumentFile {
   private async ensureOpen(allowChanged = false): Promise<void> {
     if (this.closed) throw new QueryPolicyError('This query view is closed.');
     if (this.worker.running) return;
+    // The password prompt is a host-only function and cannot cross the worker IPC; this worker opens no encrypted workbooks.
+    const { requestWorkbookPassword: _hostOnly, ...options } = this.options;
     const reply = await this.worker.call<ReadReply>('open', [this.path, this.forceKind, {
-      ...this.options, backupPath: this.backupPath, textDecisions: this.textDecisions,
+      ...options, backupPath: this.backupPath, textDecisions: this.textDecisions,
     }]);
     if (!allowChanged && this.metadata && (this.metadata.stamp.size !== reply.metadata.stamp.size || this.metadata.stamp.mtimeMs !== reply.metadata.stamp.mtimeMs)) {
       await this.worker.close();
@@ -130,6 +133,7 @@ export class ViewerFile implements DocumentFile {
   getQueryCatalog = (...a: Parameters<DocumentFile['getQueryCatalog']>) => this.read('getQueryCatalog', a);
   getQueryColumns = (...a: Parameters<DocumentFile['getQueryColumns']>) => this.read('getQueryColumns', a);
   locateXlsxEdit = (...a: Parameters<DocumentFile['locateXlsxEdit']>) => this.read('locateXlsxEdit', a);
+  inspectXlsxFormula = (...a: Parameters<DocumentFile['inspectXlsxFormula']>) => this.read('inspectXlsxFormula', a);
   async retrySheetPreparation(...a: Parameters<DocumentFile['retrySheetPreparation']>) {
     // A retry replaces that sheet's detected tables; forget their old identities first.
     for (const [name, table] of this.tableIdentities) if (table.sheet === a[0]) this.tableIdentities.delete(name);
@@ -239,7 +243,8 @@ export class ViewerFile implements DocumentFile {
     return this.withReaderClosed(async () => {
       let receipt: PatchCellReceipt;
       try {
-        receipt = await patchXlsxCell({ ...target, filePath: this.path, expectedSha256: sha256, expectedCurrent: rowValues[column], newValue, verbatim: true });
+        receipt = await patchXlsxCell({ ...target, filePath: this.path, expectedSha256: sha256, expectedCurrent: rowValues[column], newValue, verbatim: true,
+          confirmValidation: this.confirmXlsxValidation });
       } catch (error) {
         // The writer's message says what is on disk (not changed, or neither
         // version); keep it intact for the user instead of a generic failure.
@@ -262,6 +267,11 @@ export class ViewerFile implements DocumentFile {
 
   async createBackup(): Promise<string> {
     return this.write(async file => { this.backupPath = await file.createBackup(); return this.backupPath; });
+  }
+
+  async insertComputedColumns(table: string, sql: string, onStatus?: (message: string) => void): Promise<void> {
+    if (this.metadata.fileKind === 'xlsx') throw new QueryPolicyError('Calculated columns cannot be saved into a workbook. The file was not changed.');
+    return this.write(file => file.insertComputedColumns(table, sql, onStatus));
   }
 
   async updateCell(...args: Parameters<DocumentFile['updateCell']>): Promise<number> {

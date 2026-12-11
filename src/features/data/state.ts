@@ -2,6 +2,7 @@ import type { StatsKind } from '../../gridFormat';
 import type { QueryTarget, QueryColumn } from '../../queryCatalog';
 import type { SortState } from '../../gridOrder';
 import type { DetectedSheetTable, SheetPreparationStatus } from '../../backend/types';
+import { sparseRows, type WindowedInfo } from '../../resultWindow';
 import {
   attestsCurrentChoice,
   chooseSheet,
@@ -62,6 +63,8 @@ export interface QueryResultFields {
   sourceGeneration?: number;
   /** Host order of execution: a larger number read the source later. */
   executionSeq?: number;
+  /** G1: the result is held by the host; `rows` is sparse and filled a window at a time. */
+  windowed?: WindowedInfo;
 }
 
 /** Transport metadata the host attaches to every reply. */
@@ -85,6 +88,8 @@ export interface ColumnStatsFields {
 }
 
 export type ExtensionMessage =
+  | { command: 'derivedColumnSql'; sql: string; token: number; requestId?: number }
+  | { command: 'copyResultLatexResult'; token: number; success: boolean; requestId?: number }
   | { command: 'queryCatalog'; targets: QueryTarget[]; generation: number; cursor: number; nextCursor?: number; requestId?: number }
   | { command: 'queryTargetDetails'; target: QueryTarget; columns: QueryColumn[]; requestId?: number }
   | { command: 'querySqlDraft'; target: QueryTarget; sql: string; requestId?: number }
@@ -92,6 +97,8 @@ export type ExtensionMessage =
   | ({ command: 'queryResult' } & QueryResultFields & Reply)
   | ({ command: 'sortQueryResult' } & QueryResultFields & Reply)
   | { command: 'rowTotal'; sql: string; total: number; requestId?: number }
+  | { command: 'resultWindowRows'; token: number; offset: number; rows: unknown[][]; requestId?: number }
+  | { command: 'resultWindowError'; token: number; offset: number; message: string; requestId?: number }
   | ({ command: 'error'; message: string } & Reply)
   | { command: 'sqlDraft'; sql: string }
   | { command: 'sheetPreparationRetried'; sheet: string; status?: SheetPreparationStatus }
@@ -209,7 +216,9 @@ export type Effect =
   | { kind: 'editStatus'; message: string }
   | { kind: 'dispatchPreview'; sheet: string; seq: number }
   | { kind: 'selectionChanged' }
-  | { kind: 'repreviewSheet'; sheet: string };
+  | { kind: 'repreviewSheet'; sheet: string }
+  | { kind: 'windowRows'; token: number; offset: number; rows: unknown[][] }
+  | { kind: 'windowError'; token: number; offset: number; message: string };
 
 export interface Reduced {
   state: WebviewState;
@@ -222,7 +231,8 @@ const READ_ONLY_NOTICE =
 function resultFrom(message: QueryResultFields, over: Partial<LastResult> = {}): LastResult {
   return {
     columns: message.columns,
-    rows: message.rows,
+    rows: message.windowed ? sparseRows(message.rows, message.windowed.rows) : message.rows,
+    windowed: message.windowed,
     columnStatsKind: message.columnStatsKind,
     cellChanged: message.cellChanged,
     rowIsNew: message.rowIsNew,
@@ -328,6 +338,16 @@ export function reduce(state: WebviewState, message: ExtensionMessage): Reduced 
       );
       break;
     }
+
+    case 'resultWindowRows':
+    case 'resultWindowError':
+      // G1: only the window of the result on screen is kept; the webview's tracker checks the request.
+      if (state.lastResult?.windowed?.token === message.token) {
+        effects.push(message.command === 'resultWindowRows'
+          ? { kind: 'windowRows', token: message.token, offset: message.offset, rows: message.rows }
+          : { kind: 'windowError', token: message.token, offset: message.offset, message: message.message });
+      }
+      break;
 
     case 'rowTotal':
       // Late-arriving companion to the queryResult above. Ignored unless it
@@ -504,7 +524,8 @@ export function reduce(state: WebviewState, message: ExtensionMessage): Reduced 
         // receive — display order never matches the underlying row index.
         const result = state.lastResult;
         const colIdx = result.columns.indexOf(message.column);
-        const rowIdx = result.rows.findIndex((row) =>
+        // A windowed result is sparse: rows not loaded are holes, and cannot be the edited row.
+        const rowIdx = result.rows.findIndex((row) => row !== undefined &&
           result.columns.every((c, j) => {
             const expected = message.rowValues[c];
             return c === message.column ? true : row[j] === expected || (row[j] == null && expected == null);

@@ -57,7 +57,7 @@ con.close()
 import duckdb  # noqa: E402  (only needed for the .duckdb fixture)
 db = OUT / "wide.duckdb"
 db.unlink(missing_ok=True)
-with duckdb.connect(str(db)) as d:
+with duckdb.connect(str(db), config={"storage_compatibility_version": "v1.5.0"}) as d:  # readable by the viewer engine
     d.execute("create table wide as select * from read_parquet(?)", [str(OUT / "wide.parquet")])
 
 # Workbook heavy in shared strings: 40,000 rows x 6 columns, three tables on one sheet.

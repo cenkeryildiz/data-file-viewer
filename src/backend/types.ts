@@ -1,4 +1,5 @@
 /** Reference-compatible public data contract. No backend implementation or host APIs. */
+import type { ResultWindow } from '../resultWindow';
 import type { QueryCatalogRelation, QueryColumn } from '../queryCatalog';
 import type { SeriesFrequency } from '../chartSpec';
 import type { NumberLocale } from '../numericLocale';
@@ -106,9 +107,16 @@ export interface DescriptiveStats {
   p95: unknown;
 }
 
-export type FileKind = 'duckdb' | 'parquet' | 'sqlite' | 'csv' | 'dta' | 'arrow' | 'feather' | 'xlsx' | 'kdb';
+export type FileKind = 'duckdb' | 'parquet' | 'sqlite' | 'csv' | 'dta' | 'arrow' | 'feather' | 'xlsx' | 'xlsb' | 'ods' | 'xls' | 'kdb';
+
+/** Engine limits for one document's worker, from the user's settings (G2); fixed while it stays open. */
+export interface QueryLimits { memoryMb: number; threads: number; deadlineMs: number }
 
 export interface DuckDbFileOpenOptions {
+  /** Host-only; absent = the worker's defaults. */
+  queryLimits?: QueryLimits;
+  /** Host-only prompt; entered passwords are sent once and never retained in document state. */
+  requestWorkbookPassword?: (wrongPassword: boolean) => Promise<string | undefined>;
   /** Internal read-worker mode. Never populated from a webview message. */
   restrictedReads?: boolean;
   /** Internal: an existing backup created by this document's trusted save path. */
@@ -260,16 +268,31 @@ export interface NumberLocaleReport {
  */
 export interface TextDecisionCache { sha256: string; tables: Record<string, unknown> }
 
+export interface XlsxValidationReview {
+  cell: string;
+  rules: { id: string; description: string }[];
+}
+
 /** One open dataset. Calls are serialized by its owning document/session.
  * Errors retain their concrete policy/worker/publication types. Writes are never retried.
  * A save-notice sink must survive UI closure until the trusted write settles.
  */
+/** B2: one raw-sheet cell's stored formula and precedents (`formula: null` for a value cell). Read-only. */
+export interface FormulaInspection {
+  sheet: string;
+  cell: string;
+  formula: null | Record<string, unknown>;
+  sha256?: string;
+}
+
 export interface DocumentFile {
   readonly fileKind: FileKind;
   readonly openWarnings: readonly string[];
   readonly numberLocale: NumberLocaleReport | undefined;
   /** Presence advertises a mutable sink; absence means this backend emits no save notices. */
   onSaveNotice?: (notice: string) => void;
+  /** Host-only, per-edit consent. Never set from query/webview messages. */
+  confirmXlsxValidation?: (review: XlsxValidationReview) => Promise<boolean>;
   isReadOnly(): boolean;
   isReadOnlyByFormat(): boolean;
   hasSibling(): boolean;
@@ -291,6 +314,7 @@ export interface DocumentFile {
   listTables(): Promise<string[]>;
   getQueryCatalog(offset?: number): Promise<QueryCatalogRelation[]>;
   getQueryColumns(catalog: string, schema: string, name: string): Promise<QueryColumn[]>;
+  inspectXlsxFormula(sheet: string, cell: string): Promise<FormulaInspection>;
   locateXlsxEdit(table: string, column: string, rowValues: Record<string, unknown>): Promise<{
     target?: { sheetPath: string; columnNames: string[]; rowOrdinal: number; columnName: string };
     sha256?: string;
@@ -304,8 +328,14 @@ export interface DocumentFile {
   buildDetectedTableQuery(table: string, filters?: readonly DetectedTableFilter[], sort?: DetectedTableSort, limit?: number): Promise<string>;
   runDetectedTableQuery(table: string, filters?: readonly DetectedTableFilter[], sort?: DetectedTableSort, limit?: number): Promise<DetectedTableQueryResult>;
   runQuery(sql: string, maxRows?: number, selectedWorksheet?: string): Promise<QueryResult>;
-  runChartQuery(baseSql: string, xColumn: string, yColumns: string[], xIsText?: boolean, maxPoints?: number, xIsCategory?: boolean, xIsRow?: boolean, xAsDate?: boolean, xAsValue?: boolean): Promise<QueryResult & { xAxisMode: 'time' | 'category' | 'value'; note?: string }>;
+  /** G3 (native only): `xRange` reads a zoomed view; `reducedFrom` is set when the rows are x buckets (x, then mean/min/max per series) standing for that many points. */
+  runChartQuery(baseSql: string, xColumn: string, yColumns: string[], xIsText?: boolean, maxPoints?: number, xIsCategory?: boolean, xIsRow?: boolean, xAsDate?: boolean, xAsValue?: boolean, xRange?: [number, number]): Promise<QueryResult & { xAxisMode: 'time' | 'category' | 'value'; note?: string; reducedFrom?: number }>;
   runSortedQuery(baseSql: string, column: string, direction: 'asc' | 'desc', maxRows?: number): Promise<QueryResult & { sortedSql: string }>;
+  /** G1 (native only): results above FULL_RESULT_ROWS stay in the worker; the caller releases `window`. */
+  runQueryWindowed?(sql: string, maxRows?: number, selectedWorksheet?: string): Promise<QueryResult & { window?: ResultWindow }>;
+  runSortedQueryWindowed?(baseSql: string, column: string, direction: 'asc' | 'desc', maxRows?: number): Promise<QueryResult & { sortedSql: string; window?: ResultWindow }>;
+  readResultWindow?(window: ResultWindow, offset: number, length?: number): Promise<unknown[][]>;
+  releaseResultWindow?(window: ResultWindow): Promise<void>;
   countMatchingRows(sql: string): Promise<number | undefined>;
   getColumnTopValues(baseSql: string, column: string, limit?: number): Promise<TopValuesStats>;
   getColumnDescriptiveStats(baseSql: string, column: string, statsKind: 'numeric' | 'datetime'): Promise<DescriptiveStats>;
@@ -314,6 +344,8 @@ export interface DocumentFile {
   checkEditableSelect(sql: string, describeOnly?: boolean): Promise<EditabilityInfo>;
   createBackup(): Promise<string>;
   updateCell(table: string, column: string, newValue: unknown, rowValues: Record<string, unknown>, onStatus?: (message: string) => void): Promise<number>;
+  /** B6: replace `table` with `sql` (the whole table plus calculated columns) and save it. Backends refuse formats whose rows do not map 1:1. */
+  insertComputedColumns(table: string, sql: string, onStatus?: (message: string) => void): Promise<void>;
 }
 
 /** A document captures this strategy once; refresh supplies fresh host settings. */

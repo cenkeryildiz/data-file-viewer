@@ -328,6 +328,25 @@ fn sqlite_write(
     }
 }
 
+/// Whether the engine reads this CSV's numbers the European way, and the reader options that say so.
+fn csv_locale(engine: &dfv_table_duckdb::Engine) -> (bool, &'static str) {
+    let eu = engine
+        .number_locale
+        .as_ref()
+        .is_some_and(|r| r.locale == Some(dfv_table_duckdb::locale::NumberLocale::Eu));
+    (eu, if eu { ", decimal_separator=',', thousands='.'" } else { "" })
+}
+
+type Sniffed = (String, String, String, bool, i64, Option<String>, Option<String>);
+/// The dialect the engine reads the CSV with: delimiter, quote and escape (`""` = none), header, skipped
+/// lines, date and timestamp formats.
+fn sniff(engine: &dfv_table_duckdb::Engine, locale: &str) -> Result<Sniffed, dfv_table_duckdb::Error> {
+    let (delimiter,quote,escape,header,skip,date_format,timestamp_format):Sniffed=
+        engine.conn().query_row(&format!("select Delimiter,Quote,Escape,HasHeader,SkipRows,DateFormat,TimestampFormat from sniff_csv({}{locale})",dfv_table_duckdb::duckdb::quote_literal(&engine.path.to_string_lossy())),[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
+    let none = |v: String| if v == "(empty)" { String::new() } else { v };
+    Ok((delimiter, none(quote), none(escape), header, skip, date_format, timestamp_format))
+}
+
 struct CsvTarget {
     dialect: dfv_table_csv_write::Dialect,
     row: Vec<(String, Option<String>)>,
@@ -349,29 +368,11 @@ fn csv_target(
     control: &Control,
 ) -> Result<Option<CsvTarget>, ErrorBody> {
     use dfv_table_duckdb::duckdb::{quote_ident as qi, quote_literal as ql};
-    let decimal_comma = engine
-        .number_locale
-        .as_ref()
-        .is_some_and(|r| r.locale == Some(dfv_table_duckdb::locale::NumberLocale::Eu));
-    let locale = if decimal_comma {
-        ", decimal_separator=',', thousands='.'"
-    } else {
-        ""
-    };
+    let (decimal_comma, locale) = csv_locale(engine);
     let result = crate::controlled(engine, control, || {
         let c = engine.conn();
-        let (delimiter,quote,escape,header,skip,date_format,timestamp_format):(String,String,String,bool,i64,Option<String>,Option<String>)=
-            c.query_row(&format!("select Delimiter,Quote,Escape,HasHeader,SkipRows,DateFormat,TimestampFormat from sniff_csv({}{locale})",ql(&engine.path.to_string_lossy())),[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
-        let quote = if quote == "(empty)" {
-            String::new()
-        } else {
-            quote
-        };
-        let escape = if escape == "(empty)" {
-            String::new()
-        } else {
-            escape
-        };
+        let (delimiter, quote, escape, header, skip, date_format, timestamp_format) =
+            sniff(engine, locale)?;
         if delimiter.len() != 1 || quote.len() > 1 || skip < 0 {
             return Err(dfv_table_duckdb::Error::Unsupported("CSV dialect".into()));
         }
@@ -511,6 +512,7 @@ fn save(
     kind: Kind,
     edit: CellEdit<'_>,
     xlsx_target: Option<&Value>,
+    xlsx_validation: Option<&Value>,
     csv_target: Option<&CsvTarget>,
 ) -> Result<Published, Fail> {
     let CellEdit {
@@ -540,7 +542,9 @@ fn save(
         let work = tempfile::tempdir().map_err(|_| {
             support::refuse(QUERY_FAILED, "The save workspace could not be created.")
         })?;
-        return match d::update_cell(publisher, lock, &plan, &edit, work.path()) {
+        let saved = d::from_display(&plan, edit)
+            .and_then(|edit| d::update_cell(publisher, lock, &plan, &edit, work.path()));
+        return match saved {
             Ok(d::Outcome::NoMatch) => Ok(Published::NoMatch),
             Ok(d::Outcome::Updated { receipt, .. }) => Ok(Published::Yes {
                 receipt: Some(receipt),
@@ -701,9 +705,23 @@ fn save(
                 expected_sha256: Some(dfv_table_publication::digest(&src)),
                 expected_current: cv(&previous.1),
                 new_value: cv(value),
+                validation_override: xlsx_validation
+                    .and_then(|review| review["rules"].as_array())
+                    .map(|rules| {
+                        rules
+                            .iter()
+                            .filter_map(|r| r["id"].as_str().map(str::to_owned))
+                            .collect()
+                    }),
             };
             dfv_table_xlsx_patch::patch_cell(&src, &request)
-                .map_err(|_| {
+                .map_err(|e| {
+                    if e.0 == dfv_table_xlsx_patch::xlsx_patch::PROTECTED_SHEET {
+                        return support::refuse(
+                            READ_ONLY,
+                            dfv_table_xlsx_patch::xlsx_patch::PROTECTED_SHEET,
+                        );
+                    }
                     support::refuse(
                         MALFORMED_VALUE,
                         "The workbook edit cannot be saved exactly.",
@@ -712,6 +730,230 @@ fn save(
                 .bytes
         }
         _ => return Err(support::refuse(READ_ONLY, "This format is read-only.")),
+    };
+    match publisher.publish(lock, &bytes, Some(&expected)) {
+        Ok(receipt) => Ok(Published::Yes {
+            receipt: Some(receipt),
+            reconciled: false,
+        }),
+        Err(e) => support::reconcile(publisher, e),
+    }
+}
+
+/// B6: the new columns' values, as the target format writes them.
+enum Values {
+    /// CSV: per new column, whether it is numeric, and its text per row (`None` = null).
+    Text(Vec<(bool, Vec<Option<String>>)>),
+    Arrow(duckdb::arrow::record_batch::RecordBatch),
+}
+/// B6: a derived whole-table query's output layout and the calculated columns it adds.
+struct Calculated {
+    names: Vec<String>,
+    source: Vec<String>,
+    extra: Vec<String>,
+    rows: u64,
+    values: Values,
+}
+
+/// Read a calculated-column query through the normal read policy. It may read only `table`, must keep
+/// every column of the table unchanged and row for row, and must add at least one column.
+fn calculated(
+    engine: &dfv_table_duckdb::Engine,
+    kind: Kind,
+    table: &str,
+    sql: &str,
+    control: &Control,
+) -> Result<Calculated, ErrorBody> {
+    use dfv_table_duckdb::duckdb::quote_ident as qi;
+    use dfv_table_duckdb::query::{strip_trailing_semicolon, wrap_as_subquery};
+    let refuse = |m: String| -> Result<Result<Calculated, ErrorBody>, dfv_table_duckdb::Error> {
+        Ok(Err(error(POLICY_REFUSED, &m)))
+    };
+    crate::controlled(engine, control, || {
+        let tables = engine.referenced_query_tables(sql)?;
+        engine.assert_read_sql(sql)?;
+        if tables.len() != 1 || !tables.iter().all(|t| t.eq_ignore_ascii_case(table)) {
+            return refuse("Calculated columns can be saved only from a query of this one table.".into());
+        }
+        let c = engine.conn();
+        let body = wrap_as_subquery(&strip_trailing_semicolon(sql));
+        let schema = c
+            .prepare(&format!("select * from {body} as _b6 limit 0"))?
+            .query_arrow([])?
+            .get_schema();
+        let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+        let source: Vec<String> = engine
+            .query_columns(&engine.catalog, "main", table)?
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        let mut folded: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+        folded.sort_unstable();
+        folded.dedup();
+        if folded.len() != names.len() || !source.iter().all(|n| names.contains(n)) {
+            return refuse("Every column of the table must appear once, unchanged, beside the calculated columns.".into());
+        }
+        let extra: Vec<String> = names.iter().filter(|n| !source.contains(n)).cloned().collect();
+        if extra.is_empty() {
+            return refuse("The query adds no calculated column.".into());
+        }
+        let mut ordinal = "__dfv_row".to_owned();
+        while names.iter().any(|n| n.eq_ignore_ascii_case(&ordinal)) {
+            ordinal.push('_');
+        }
+        let r = qi(&ordinal);
+        let kept = source.iter().map(|n| qi(n)).collect::<Vec<_>>().join(",");
+        let differs = source
+            .iter()
+            .map(|n| format!("a.{0} is distinct from b.{0}", qi(n)))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        let (made, rows, changed): (i64, i64, i64) = c.query_row(
+            &format!(
+                "with a as (select row_number() over () as {r},{kept} from {body} as _b6), \
+                 b as (select row_number() over () as {r},{kept} from {}) \
+                 select (select count(*) from a),(select count(*) from b),\
+                 (select count(*) from a join b using ({r}) where {differs})",
+                qi(table)
+            ),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        // A set-returning expression (unnest) would add rows that belong to no row of the file.
+        if made != rows {
+            return refuse(format!("The calculated columns gave {made} rows for {rows} rows in the file, so nothing was saved."));
+        }
+        if changed != 0 {
+            return refuse("The query changes existing columns; only new calculated columns can be saved.".into());
+        }
+        let values = if kind == Kind::Csv {
+            let list = extra
+                .iter()
+                .map(|n| format!("cast({} as varchar)", qi(n)))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut statement = c.prepare(&format!("select {list} from {body} as _b6"))?;
+            let mut result = statement.query([])?;
+            let mut columns = vec![Vec::new(); extra.len()];
+            while let Some(row) = result.next()? {
+                for (i, column) in columns.iter_mut().enumerate() {
+                    column.push(row.get::<_, Option<String>>(i)?);
+                }
+            }
+            Values::Text(
+                extra
+                    .iter()
+                    .zip(columns)
+                    .map(|(n, v)| (schema.field_with_name(n).is_ok_and(|f| f.data_type().is_numeric()), v))
+                    .collect(),
+            )
+        } else {
+            let list = extra.iter().map(|n| qi(n)).collect::<Vec<_>>().join(",");
+            let mut statement = c.prepare(&format!("select {list} from {body} as _b6"))?;
+            let arrow = statement.query_arrow([])?;
+            let schema = arrow.get_schema();
+            let batches: Vec<_> = arrow.collect();
+            Values::Arrow(
+                duckdb::arrow::compute::concat_batches(&schema, &batches)
+                    .map_err(|e| dfv_table_duckdb::Error::Engine(e.to_string()))?,
+            )
+        };
+        engine.check_source()?;
+        Ok(Ok(Calculated {
+            names,
+            source,
+            extra,
+            rows: rows as u64,
+            values,
+        }))
+    })?
+}
+
+/// B6: write the calculated columns into a CSV, Parquet, Arrow or Feather source and publish it.
+fn save_columns(
+    publisher: &Publisher,
+    lock: &dfv_table_publication::WriterLock,
+    kind: Kind,
+    calculated: &Calculated,
+    csv: Option<(dfv_table_csv_write::Dialect, usize, bool, &str)>,
+) -> Result<Published, Fail> {
+    let path = lock.target();
+    let names: Vec<&str> = calculated.names.iter().map(String::as_str).collect();
+    let refused = |code| support::refuse(code, "The calculated columns cannot be saved exactly into this file.");
+    if let (Kind::Parquet, Values::Arrow(extra)) = (kind, &calculated.values) {
+        use dfv_table_parquet_write::Error as P;
+        return match dfv_table_parquet_write::save_columns(publisher, lock, &Default::default(), &names, extra) {
+            Ok(receipt) => Ok(Published::Yes {
+                receipt: Some(receipt),
+                reconciled: false,
+            }),
+            Err(P::Publication(e)) => support::reconcile(publisher, e),
+            Err(e) => Err(refused(match e {
+                P::TooLarge(_) => RESOURCE_LIMIT,
+                P::Changed => STALE_SOURCE,
+                P::Unsupported(_) | P::Edit(_) => UNSUPPORTED,
+                _ => QUERY_FAILED,
+            })),
+        };
+    }
+    let expected = SourceState::capture(path).map_err(|e| {
+        support::reconcile(publisher, e)
+            .err()
+            .unwrap_or_else(|| support::refuse(STALE_SOURCE, "The source changed."))
+    })?;
+    let bytes = match (kind, &calculated.values) {
+        (Kind::Arrow | Kind::Feather, Values::Arrow(extra)) => {
+            dfv_table_arrow_write::insert_columns(path, &Default::default(), &names, extra).map_err(|e| {
+                refused(match e {
+                    dfv_table_arrow_write::Error::Source(_) | dfv_table_arrow_write::Error::Write(_) => QUERY_FAILED,
+                    _ => UNSUPPORTED,
+                })
+            })?
+        }
+        (Kind::Csv, Values::Text(columns)) => {
+            let (dialect, skip_lines, decimal_comma, sha256) =
+                csv.ok_or_else(|| refused(UNSUPPORTED))?;
+            let src = fs::read(path)
+                .map_err(|_| support::refuse(QUERY_FAILED, "The CSV source could not be read."))?;
+            if dfv_table_publication::digest(&src) != sha256 {
+                return Err(support::refuse(STALE_SOURCE, "The CSV source changed before saving."));
+            }
+            let layout: Vec<Result<usize, usize>> = calculated
+                .names
+                .iter()
+                .map(|n| match calculated.source.iter().position(|s| s == n) {
+                    Some(i) => Ok(Ok(i)),
+                    None => calculated.extra.iter().position(|e| e == n).map(Err).ok_or(()),
+                })
+                .collect::<Result<_, ()>>()
+                .map_err(|()| refused(MALFORMED_VALUE))?;
+            let header: Vec<&str> = calculated.extra.iter().map(String::as_str).collect();
+            let values: Vec<Vec<dfv_table_csv_write::NewValue>> = columns
+                .iter()
+                .map(|(numeric, column)| {
+                    column
+                        .iter()
+                        .map(|v| match v.as_deref() {
+                            None => dfv_table_csv_write::NewValue::Null,
+                            Some(text) if *numeric => dfv_table_csv_write::NewValue::Number { text, decimal_comma },
+                            Some(text) => dfv_table_csv_write::NewValue::Text(text),
+                        })
+                        .collect()
+                })
+                .collect();
+            let split = if src.contains(&b'\n') { b'\n' } else { b'\r' };
+            let prefix = src
+                .split_inclusive(|b| *b == split)
+                .take(skip_lines)
+                .map(|line| line.len())
+                .sum::<usize>();
+            let body = dfv_table_csv_write::insert_columns(&src[prefix..], dialect, &layout, &header, &values)
+                .map_err(|_| refused(UNSUPPORTED))?;
+            let mut out = src[..prefix].to_vec();
+            out.extend(body);
+            out
+        }
+        _ => return Err(refused(UNSUPPORTED)),
     };
     match publisher.publish(lock, &bytes, Some(&expected)) {
         Ok(receipt) => Ok(Published::Yes {
@@ -815,7 +1057,14 @@ fn call_inner(
     let mid = mutation_id
         .filter(|v| support::valid_id(v))
         .ok_or_else(|| error(MALFORMED_VALUE, "A save needs a unique mutation id."))?;
-    if method == "updateCell" && tables.writes[&id].mode.enabled() {
+    let insert = method == "insertComputedColumns";
+    if insert && !matches!(kind, Kind::Csv | Kind::Parquet | Kind::Arrow | Kind::Feather) {
+        return Err(error(
+            UNSUPPORTED,
+            "Calculated columns can be saved into CSV, Parquet, Arrow and Feather files only. The file was not changed.",
+        ));
+    }
+    if (method == "updateCell" || insert) && tables.writes[&id].mode.enabled() {
         return Err(error(
             READ_ONLY,
             "Safe Mode is on; authorize editing first.",
@@ -859,6 +1108,51 @@ fn call_inner(
             ));
         }
     }
+    let columns = if insert {
+        let table = text(args, "table")?;
+        let engine = tables.engine(&id)?;
+        let editability = crate::controlled(engine, control, || {
+            engine.check_editable_select(&format!(
+                "select * from {}",
+                dfv_table_duckdb::duckdb::quote_ident(table)
+            ))
+        })?;
+        if !editability.editable {
+            return Err(error(READ_ONLY, "This table of the file cannot be edited."));
+        }
+        Some(calculated(engine, kind, table, text(args, "sql")?, control)?)
+    } else {
+        None
+    };
+    // The CSV dialect the engine reads with; new fields are written in it.
+    let csv_dialect = if kind == Kind::Csv && insert {
+        let engine = tables.engine(&id)?;
+        let (decimal_comma, locale) = csv_locale(engine);
+        let (delimiter, quote, _, header, skip) = crate::controlled(engine, control, || {
+            sniff(engine, locale).map(|s| (s.0, s.1, s.2, s.3, s.4))
+        })?;
+        if delimiter.len() != 1 || quote.len() > 1 || skip < 0 || !header {
+            return Err(error(
+                UNSUPPORTED,
+                "Calculated columns can be saved only into a CSV file with a header row and a one-character delimiter.",
+            ));
+        }
+        Some((
+            dfv_table_csv_write::Dialect {
+                delimiter: delimiter.as_bytes()[0],
+                quote: quote.as_bytes().first().copied().unwrap_or(b'"'),
+            },
+            skip as usize,
+            decimal_comma,
+        ))
+    } else {
+        None
+    };
+    let operation = match method {
+        "createBackup" => "createBackup",
+        "insertComputedColumns" => "insertComputedColumns",
+        _ => "updateCell",
+    };
     let xlsx_location = if kind == Kind::Xlsx && method == "updateCell" {
         let location = crate::xlsx::read(tables, "locateXlsxEdit", args, control)?;
         if location.get("target").is_none() {
@@ -890,6 +1184,22 @@ fn call_inner(
     } else {
         None
     };
+    let validation = xlsx_location
+        .as_ref()
+        .and_then(|location| location.get("validation"));
+    if let Some(review) = validation {
+        if args.get("validation_confirmation").and_then(Value::as_str) != review["token"].as_str() {
+            return Err(error(
+                POLICY_REFUSED,
+                "This cell has validation rules. Confirm this specific edit before saving.",
+            ));
+        }
+    } else if args.contains_key("validation_confirmation") {
+        return Err(error(
+            POLICY_REFUSED,
+            "The validation confirmation does not apply to this edit.",
+        ));
+    }
     let (publisher, publication_id) = if method == "createBackup" || kind != Kind::Sqlite {
         let (publisher, id) = publisher
             .reserve()
@@ -898,13 +1208,13 @@ fn call_inner(
     } else {
         (publisher, None)
     };
-    let template = ReceiptJson {
-        operation: if method == "createBackup" {
-            "createBackup"
-        } else {
-            "updateCell"
+    let mut template = ReceiptJson {
+        operation,
+        rows_changed: match (method, &columns) {
+            ("updateCell", _) => 1,
+            (_, Some(c)) => c.rows,
+            _ => 0,
         },
-        rows_changed: if method == "updateCell" { 1 } else { 0 },
         kind: kind.as_str(),
         path: &identity.path,
         before: (
@@ -918,6 +1228,10 @@ fn call_inner(
         receipt: None,
     }
     .value();
+    if let Some(review) = validation {
+        template["validation_override"] = json!({"confirmed":true,"review_digest":review["token"],
+            "rule_ids":review["rules"].as_array().unwrap().iter().map(|r| &r["id"]).collect::<Vec<_>>()});
+    }
     ledger.begin(mid, &template, publication_id.as_deref())?;
     let outcome = if method == "createBackup" {
         make_backup(tables, &id, &publisher, &lock)
@@ -929,6 +1243,14 @@ fn call_inner(
                 reconciled: false,
             })
             .map_err(Fail::from)
+    } else if let Some(calculated) = &columns {
+        save_columns(
+            &publisher,
+            &lock,
+            kind,
+            calculated,
+            csv_dialect.map(|(d, skip, comma)| (d, skip, comma, identity.fingerprint.as_str())),
+        )
     } else if (kind == Kind::Csv && csv_location.is_none())
         || xlsx_location
             .as_ref()
@@ -948,6 +1270,7 @@ fn call_inner(
                 row: &row,
             },
             xlsx_location.as_ref().map(|v| &v["target"]),
+            validation,
             csv_location.as_ref(),
         )
     };
@@ -966,28 +1289,25 @@ fn call_inner(
             return Err(f.body);
         }
     };
-    let (receipt, reconciled, rows) = match published {
-        Published::NoMatch => (None, false, 0),
+    let (receipt, reconciled, changed) = match published {
+        Published::NoMatch => (None, false, false),
         Published::Yes {
             receipt,
             reconciled,
-        } => (
-            receipt,
-            reconciled,
-            if method == "updateCell" { 1 } else { 0 },
-        ),
+        } => (receipt, reconciled, method != "createBackup"),
     };
-    let after = if rows == 1 {
+    let rows = match &columns {
+        _ if !changed => 0,
+        Some(c) => c.rows,
+        None => 1,
+    };
+    let after = if changed {
         support::file_identity(&identity.path).ok()
     } else {
         None
     };
     let mut result = ReceiptJson {
-        operation: if method == "createBackup" {
-            "createBackup"
-        } else {
-            "updateCell"
-        },
+        operation,
         rows_changed: rows,
         kind: kind.as_str(),
         path: &identity.path,
@@ -1002,10 +1322,13 @@ fn call_inner(
         receipt: receipt.as_ref().map(|r| (r, reconciled)),
     }
     .value();
-    if rows == 0 && method == "updateCell" {
+    if let Some(confirmation) = template.get("validation_override") {
+        result["validation_override"] = confirmation.clone();
+    }
+    if !changed && method == "updateCell" {
         result["outcome"] = json!("no_match");
     }
-    if rows == 1 {
+    if changed {
         // Publication is settled before reopening; a reopen failure never disguises a successful save.
         let previous = tables.sources.remove(&id);
         tables.resources.release_session(&id);

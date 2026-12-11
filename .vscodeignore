@@ -15,6 +15,12 @@ node_modules/codemirror/**
 node_modules/crelt/**
 node_modules/style-mod/**
 node_modules/w3c-keyname/**
+# ECharts and its renderer are bundled into dist/chartView.js (esbuild, no externals), and the
+# chart webview may load only dist/ and media/, so none of the 6.5 MB of prebuilt builds,
+# lib/ modules or types is reachable. Their licence and notice texts still ship.
+node_modules/echarts/**
+node_modules/zrender/**
+!node_modules/{echarts,zrender}/**/{LICENSE*,NOTICE}
 
 # The stress corpus and its generated _work directory: megabytes of fixtures
 # that exist to be read by the suite, never by the extension.

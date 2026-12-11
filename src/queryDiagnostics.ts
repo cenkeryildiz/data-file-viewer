@@ -63,9 +63,9 @@ export function queryDiagnostic(error: unknown, rawWorksheet = false, dateAxis =
     const typed = nativeDiagnostic(error, dateAxis);
     if (typed) return typed;
     if (error.code === 'runtime_busy' || error.code === 'queue_full') return { category: 'resource', message: 'The document is busy. Wait for its current operation to finish.' };
-    if (error.code === 'deadline_exceeded') return { category: 'resource', message: 'The query exceeded its time limit. Select fewer rows or columns, or simplify the query.' };
+    if (error.code === 'deadline_exceeded') return { category: 'resource', message: 'The query exceeded its time limit. Select fewer rows or columns, simplify the query, or raise dataFileViewer.queryTimeoutSeconds and reopen the file.' };
     if (error.category === 'cancelled') return { category: 'cancelled', message: 'Query cancelled.' };
-    if (error.category === 'resource') return { category: 'resource', message: 'Query exceeded a resource limit. Select fewer rows or columns, or simplify the query.' };
+    if (error.category === 'resource') return { category: 'resource', message: 'Query exceeded a resource limit. Select fewer rows or columns, or simplify the query. If it needs more memory, raise dataFileViewer.queryMemoryMB and reopen the file.' };
     if (error.category === 'blocked') return { category: 'blocked', message: 'This operation is unavailable for this document or its access settings.' };
     if (error.code === 'query_failed' && rawWorksheet) return {
       category: 'unknown', message: 'The query could not be completed. Raw worksheets expose Excel letter columns (A, B, C…). Choose a detected table in Query table to use its headers and SQL types.',

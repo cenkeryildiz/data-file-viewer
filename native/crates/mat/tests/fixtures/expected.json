@@ -797,7 +797,6 @@
   "sha256": "4243d4229e2a0f7bbb058410589bd11cf2c9fb0e35dbca29f334a9a7773e9365"
  },
  "h5py_v73.mat": {
-  "refusal": "unsupported_version_v73",
   "sha256": "a32ff15be86bb148f95633fa38798d5487aba0aa9a75202e1ad18ad930238318"
  },
  "not_mat.bin": {

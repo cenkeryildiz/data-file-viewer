@@ -170,6 +170,9 @@ export const vscodeStub = {
     },
   },
 
+  // Present before anything imports the stub: `import * as vscode` copies the keys it finds then, so one added later is undefined.
+  env: { clipboard: { writeText: async (_text: string) => undefined } },
+
   ViewColumn: { One: 1, Two: 2, Beside: -2 },
   Uri_basename: basename,
   Uri_dirname: dirname,

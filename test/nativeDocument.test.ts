@@ -21,12 +21,112 @@ const real = { skip: fs.existsSync(worker) ? false : `worker not built: ${worker
 const scripted = (env: NodeJS.ProcessEnv = {}) => ({ executable: process.execPath, args: [fake, 'engine'], env });
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'native-document-'));
 
-test('the inventory is the 22 reads plus 2 writes and coverage splits it by what the worker advertises', () => {
-  assert.equal(READ_METHODS.length, 22);
-  assert.deepEqual([...NATIVE_OPERATIONS].sort(), [...READ_METHODS, 'createBackup', 'updateCell'].sort());
+test('native validated edits stop before unlocking when host consent is absent or declined', async () => {
+  for (const decline of [false, true]) {
+    const dir = tmp(), wire = path.join(dir, 'wire.jsonl');
+    const doc = await NativeDocument.open(scripted({ DFV_FAKE_XLSX_VALIDATION: '1', DFV_FAKE_WIRE: wire }), 'validation.xlsx');
+    try {
+      if (decline) doc.confirmXlsxValidation = async () => false;
+      await assert.rejects(doc.updateCell('T1', 'id', 9, { id: 1 }), (e: any) => e.code === 'policy_refused' && e.mutationOutcome === 'not-published');
+      const frames = fs.readFileSync(wire, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.ok(frames.every(frame => !['setSafeMode', 'updateCell'].includes(frame.method)));
+    } finally { await doc.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('native validated edits carry only this edit confirmation and ask again on repeated use', async () => {
+  const dir = tmp(), wire = path.join(dir, 'wire.jsonl');
+  const doc = await NativeDocument.open(scripted({ DFV_FAKE_XLSX_VALIDATION: '1', DFV_FAKE_WIRE: wire }), 'validation.xlsx');
+  let prompts = 0;
+  try {
+    doc.confirmXlsxValidation = async review => {
+      prompts++; assert.equal(review.cell, 'A3'); assert.match(review.rules[0].description, /formula2: 5/);
+      return prompts === 1;
+    };
+    assert.equal(await doc.updateCell('T1', 'id', 9, { id: 1 }), 1);
+    await assert.rejects(doc.updateCell('T1', 'id', 10, { id: 9 }), (e: any) => e.code === 'policy_refused');
+    assert.equal(prompts, 2);
+    const frames = fs.readFileSync(wire, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const mutations = frames.filter(frame => frame.method === 'updateCell');
+    assert.equal(mutations.length, 1);
+    assert.equal(mutations[0].args.validation_confirmation, 'b'.repeat(64));
+    assert.equal(Object.hasOwn(mutations[0].args, 'rules'), false);
+  } finally { await doc.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('missing review support and malformed validation replies never reach a mutation', async () => {
+  for (const env of [{ DFV_FAKE_NO_VALIDATION_REVIEW: '1' }, { DFV_FAKE_XLSX_VALIDATION: 'bad' }]) {
+    const dir = tmp(), wire = path.join(dir, 'wire.jsonl');
+    const doc = await NativeDocument.open(scripted({ ...env, DFV_FAKE_WIRE: wire }), 'validation.xlsx');
+    let prompted = false;
+    try {
+      doc.confirmXlsxValidation = async () => { prompted = true; return true; };
+      await assert.rejects(doc.updateCell('T1', 'id', 9, { id: 1 }));
+      assert.equal(prompted, false);
+      const frames = fs.readFileSync(wire, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.ok(frames.every(frame => !['setSafeMode', 'updateCell'].includes(frame.method)));
+    } finally { await doc.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('a saved native edit without its promised confirmation evidence reports an unknown outcome', async () => {
+  const doc = await NativeDocument.open(scripted({ DFV_FAKE_XLSX_VALIDATION: '1', DFV_FAKE_NO_CONFIRMATION_EVIDENCE: '1' }), 'validation.xlsx');
+  try {
+    doc.confirmXlsxValidation = async () => true;
+    await assert.rejects(doc.updateCell('T1', 'id', 9, { id: 1 }), (e: any) => e.code === 'malformed_value' && e.mutationOutcome === 'unknown');
+  } finally { await doc.close(); }
+});
+
+test('read-only workbook kinds reach the generic catalog without worksheet edit controls', async () => {
+  for (const kind of ['xlsb', 'ods', 'xls'] as const) {
+    const doc = await NativeDocument.open(scripted({ DFV_FAKE_FILE_KIND: kind }), `sample.${kind}`);
+    try {
+      assert.equal(doc.fileKind, kind);
+      assert.equal(doc.isReadOnly(), true);
+      assert.equal(doc.isReadOnlyByFormat(), true);
+      assert.equal(doc.isWorksheet('Sheet1'), false);
+      await assert.rejects(doc.createBackup(), isUnsupported);
+    } finally { await doc.close(); }
+  }
+});
+
+test('encrypted workbook retry and reopen use a fresh prompt and never retain the password', async () => {
+  const dir = tmp(), wire = path.join(dir, 'wire.jsonl');
+  const prompts: boolean[] = [];
+  const answers = ['incorrect', 'fixture', 'fixture'];
+  let doc: NativeDocument | undefined;
+  try {
+    doc = await NativeDocument.open(scripted({ DFV_FAKE_ENCRYPTED: '1', DFV_FAKE_WIRE: wire }), 'encrypted.xlsx', undefined, {
+      requestWorkbookPassword: async wrong => { prompts.push(wrong); return answers.shift(); },
+    });
+    assert.deepEqual(prompts, [false, true]);
+    assert.equal(doc.isReadOnly(), true);
+    assert.equal(Object.hasOwn((doc as any).openArgs, 'password'), false);
+    await (doc as any).reopen();
+    assert.deepEqual(prompts, [false, true, false]);
+    const opens = fs.readFileSync(wire, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(r => r.method === 'open');
+    assert.deepEqual(opens.map(r => Object.hasOwn(r.args, 'password')), [false, true, true, false, true]);
+    assert.ok(opens.every(r => !Object.hasOwn(r.args, 'password') || r.args.password === '<REDACTED>'));
+  } finally { await doc?.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('encrypted workbook cancellation, oversized password and absent prompt refuse without a session', async () => {
+  const start = scripted({ DFV_FAKE_ENCRYPTED: '1' });
+  await assert.rejects(NativeDocument.open(start, 'encrypted.xlsx'), (e: any) => e.code === 'password_required');
+  await assert.rejects(NativeDocument.open(start, 'encrypted.xlsx', undefined, {
+    requestWorkbookPassword: async () => undefined,
+  }), (e: any) => e.code === 'cancelled');
+  await assert.rejects(NativeDocument.open(start, 'encrypted.xlsx', undefined, {
+    requestWorkbookPassword: async () => 'ü'.repeat(513),
+  }), (e: any) => e.code === 'malformed_value');
+});
+
+test('the inventory is the 23 reads plus 3 writes and coverage splits it by what the worker advertises', () => {
+  assert.equal(READ_METHODS.length, 23);
+  assert.deepEqual([...NATIVE_OPERATIONS].sort(), [...READ_METHODS, 'createBackup', 'updateCell', 'insertComputedColumns'].sort());
   const { routed, unsupported } = nativeCoverage(['ping', 'runQuery', 'open']);
   assert.deepEqual(routed, ['runQuery']);
-  assert.equal(unsupported.length, 23);
+  assert.equal(unsupported.length, 25);
   assert.ok(!unsupported.includes('runQuery'));
 });
 
@@ -266,7 +366,7 @@ test('real worker: ambiguous schema names refuse edits and unique main edits pre
   } finally { await doc.close(); fs.rmSync(dir,{recursive:true,force:true}); }
 });
 
-test('scripted engine: all 22 reads route, decode exactly, and pass the row-number axis through', async () => {
+test('scripted engine: all 23 reads route, decode exactly, and pass the row-number axis through', async () => {
   const doc = await NativeDocument.open(scripted(), '/data/book.xlsx');
   try {
     const { unsupported } = nativeCoverage((doc as any).client.capabilities.methods);
@@ -293,6 +393,7 @@ test('scripted engine: all 22 reads route, decode exactly, and pass the row-numb
     assert.deepEqual(await doc.compareToBackup(), { T1: 'changed' });
     assert.deepEqual(await doc.diffQueryAgainstBackup('x', ['id'], [[1]]), { cellChanged: [[true]], rowIsNew: [false], renamedColumns: {} });
     assert.equal(await doc.diffQueryAgainstBackup('same', ['id'], []), null);
+    assert.deepEqual(await doc.inspectXlsxFormula('Sheet1', 'B2'), { sheet: 'Sheet1', cell: 'B2', formula: { text: 'A2*2' }, sha256: 'a'.repeat(64) });
     assert.deepEqual(await doc.locateXlsxEdit('T1', 'id', { id: 1 }), { target: { sheetPath: 'xl/worksheets/sheet1.xml', columnNames: ['id'], rowOrdinal: 3, columnName: 'id' }, sha256: 'a'.repeat(64) });
     assert.equal((await doc.retrySheetPreparation('Sheet1'))?.generation, 1);
     assert.equal(await doc.countMatchingRows('select 1'), 7);
@@ -300,7 +401,8 @@ test('scripted engine: all 22 reads route, decode exactly, and pass the row-numb
     assert.equal(await doc.createBackup(), '/tmp/x.bak');
     const notices: string[] = []; doc.onSaveNotice = n => notices.push(n);
     assert.equal(await doc.updateCell('T1', 'id', 5, { id: 1 }), 1);
-    assert.deepEqual(notices, ['saved']);
+    await doc.insertComputedColumns('T1', 'select *, id * 2 as twice from T1');
+    assert.deepEqual(notices, ['saved', 'saved']);
   } finally { await doc.close(); }
 });
 
@@ -365,7 +467,8 @@ const EVERY_OPERATION: Record<string, (d: NativeDocument) => Promise<unknown>> =
   compareToBackup: d => d.compareToBackup(), diffQueryAgainstBackup: d => d.diffQueryAgainstBackup('x', ['id'], [[1]]),
   getQueryCatalog: d => d.getQueryCatalog(), getQueryColumns: d => d.getQueryColumns('c', 's', 'Sheet1'),
   locateXlsxEdit: d => d.locateXlsxEdit('T1', 'id', { id: 1 }), retrySheetPreparation: d => d.retrySheetPreparation('Sheet1'),
-  createBackup: d => d.createBackup(), updateCell: d => d.updateCell('T1', 'id', 5, { id: 1 }),
+  inspectXlsxFormula: d => d.inspectXlsxFormula('Sheet1', 'B2'),
+  createBackup: d => d.createBackup(), updateCell: d => d.updateCell('T1', 'id', 5, { id: 1 }), insertComputedColumns: d => d.insertComputedColumns('T1', 'select *, 1 as k from T1'),
 };
 
 test('scripted engine: every operation has a call here, and a worker that refuses each one surfaces its typed refusal', async () => {
@@ -377,7 +480,7 @@ test('scripted engine: every operation has a call here, and a worker that refuse
       if (op === 'countMatchingRows') { assert.deepEqual(outcome, { v: undefined }, op); continue; } // a count is a nicety: the rows must not be lost with it
       const e: any = (outcome as any).e;
       assert.ok(e instanceof NativeError && e.code === 'refused_by_test' && e.category === 'blocked' && !isUnsupported(e), `${op}: ${(outcome as any).v ?? e}`);
-      if (op === 'updateCell' || op === 'createBackup') assert.equal(e.mutationOutcome, 'not-published', op);
+      if (op === 'updateCell' || op === 'createBackup' || op === 'insertComputedColumns') assert.equal(e.mutationOutcome, 'not-published', op);
     }
   } finally { await doc.close(); }
 });

@@ -71,7 +71,8 @@ Application code never invokes MATLAB, SciPy or Python. These are fixture tools.
 | cell/nested scalar struct | Genuine MATLAB projection/refusals/native recursive load oracle and direct child paging/label/value tests | Children pages<=1000; depth/field/count limits and wrong-kind children requests refused. |
 | struct arrays/N-D cells and structs | Genuine existing struct-array metadata/labels; support_v6/v7 full independent member-value oracles for2element/twofield struct arrays and8element N-D structs; N-D cell values match MATLAB load oracles | Paths use one-based MATLAB element indices; preview handles are session-owned. |
 | unsupported class | Genuine MATLAB string/table/datetime/function_handle catalog-class oracle, metadata-only support status, explicit unsupported reads | Unknown/object/opaque classes remain metadata-only or typed refusal; no guessed values/shapes for MCOS internals. |
-| unsupported version | Genuine native_v73 and h5py HDF5, SciPy v4, non-MAT input | Explicit unsupported version/not-MAT mapping; v4/v7.3 decoding is outside this Level-5 scope. |
+| unsupported version | SciPy v4, non-MAT input | Explicit unsupported version/not-MAT mapping; v4 decoding is outside scope. |
+| v7.3 (HDF5) | Genuine native_v73 (MATLAB oracle of the same workspace saved as v7), h5py HDF5 without MATLAB attributes | Read through pinned `hdf5-reader`; attribute-less objects are metadata only (`unsupported_class`); a v7.3 header without an HDF5 superblock is `corrupt`. |
 | malformed/untrusted source |18 hostile codec tests including compressed-size ceilings, truncated/flipped bytes, invalid dimensions/CSC/storage/fields/depth/FIFO | No panic or claimed-size allocation; regular source opened read-only; original bytes retained. |
 
 The generation identity is metadata/header based, not a cryptographic full-file

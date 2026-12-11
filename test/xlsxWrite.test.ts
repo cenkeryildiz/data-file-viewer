@@ -125,6 +125,85 @@ test('column letters and indices round-trip past Z', () => {
   }
 });
 
+test('worksheet protection refuses retained-writer edits without changing the archive', async () => {
+  for (const [index, protection] of [
+    '<sheetProtection sheet="1"/>', '<sheetProtection/>',
+    '<x:sheetProtection xmlns:x="urn:test" sheet="true"/>',
+    '<ş:sheetProtection xmlns:ş="urn:test" sheet="true"/>', '<sheetProtection sheet="0"/>',
+  ].entries()) {
+    const filePath = await makeWorkbook(`protected-${index}.xlsx`);
+    const parts = unzipSync(new Uint8Array(await readFile(filePath)));
+    parts['xl/worksheets/sheet1.xml'] = strToU8(SHEET1.replace('</worksheet>', `${protection}</worksheet>`));
+    const original = Buffer.from(zipSync(parts));
+    await writeFile(filePath, original);
+    await assert.rejects(patchCell({ filePath, sheetPath: 'xl/worksheets/sheet1.xml', columnName: 'qty',
+      rowOrdinal: 1, columnNames: ['name', 'qty', 'total'], expectedCurrent: 2, newValue: 99 }), /protection record/);
+    assert.deepEqual(await readFile(filePath), original);
+  }
+});
+
+test('validation rules require fresh host consent and the receipt retains only rule digests', async () => {
+  const filePath = await makeWorkbook('validation.xlsx');
+  const parts = unzipSync(new Uint8Array(await readFile(filePath)));
+  const rules = '<dataValidations count="1"><dataValidation type="whole" operator="between" sqref="$C$2:$C$4" error="Use 1 &amp; 5"><formula1>1</formula1><formula2><![CDATA[5]]></formula2></dataValidation></dataValidations>';
+  parts['xl/worksheets/sheet1.xml'] = strToU8(SHEET1.replace('</worksheet>', `${rules}</worksheet>`));
+  const original = Buffer.from(zipSync(parts));
+  await writeFile(filePath, original);
+  const request = { filePath, sheetPath: 'xl/worksheets/sheet1.xml', columnName: 'qty', rowOrdinal: 1,
+    columnNames: ['name', 'qty', 'total'], expectedCurrent: 2, newValue: 99 };
+  await assert.rejects(patchCell(request), /not confirmed/);
+  assert.deepEqual(await readFile(filePath), original);
+  let prompts = 0;
+  await assert.rejects(patchCell({ ...request, confirmValidation: async review => {
+    prompts++; assert.equal(review.cell, 'C2'); assert.equal(review.rules.length, 1);
+    assert.match(review.rules[0].description, /Use 1 & 5/);
+    return false;
+  } }), /not confirmed/);
+  assert.equal(prompts, 1);
+  assert.deepEqual(await readFile(filePath), original);
+  const receipt = await patchCell({ ...request, confirmValidation: async () => { prompts++; return true; } });
+  assert.equal(prompts, 2);
+  assert.equal(receipt.validationOverride?.confirmed, true);
+  assert.match(receipt.validationOverride!.ruleIds[0], /^[a-f0-9]{64}$/);
+  assert.ok(!JSON.stringify(receipt.validationOverride).includes('formula'));
+  assert.match(await partOf(filePath, 'xl/worksheets/sheet1.xml'), /<formula1>1<\/formula1>/);
+  assert.equal(await partOf(filePath, 'xl/worksheets/sheet2.xml'), SHEET2);
+  const unrelated = await patchCell({ ...request, columnName: 'name', expectedCurrent: 'widget', newValue: 'renamed',
+    confirmValidation: async () => { throw new Error('An unrelated cell must not ask for confirmation.'); } });
+  assert.equal(unrelated.validationOverride, undefined);
+  const afterUnrelated = await readFile(filePath);
+  await assert.rejects(patchCell({ ...request, expectedCurrent: 99, newValue: 4 }), /not confirmed/);
+  assert.deepEqual(await readFile(filePath), afterUnrelated);
+});
+
+test('unknown validation coverage refuses without asking, and a source changed during consent survives', async () => {
+  for (const [index, rule] of [
+    '<dataValidation type="whole" sqref="XFE1"/>',
+    '<x:dataValidation xmlns:x="urn:extension"><x:sqref>C2</x:sqref></x:dataValidation>',
+    '<dataValidation sqref="C2" sqref="D2"/>',
+  ].entries()) {
+    const filePath = await makeWorkbook(`invalid-validation-${index}.xlsx`);
+    const parts = unzipSync(new Uint8Array(await readFile(filePath)));
+    parts['xl/worksheets/sheet1.xml'] = strToU8(SHEET1.replace('</worksheet>', `${rule}</worksheet>`));
+    const original = Buffer.from(zipSync(parts)); await writeFile(filePath, original);
+    let prompted = false;
+    await assert.rejects(patchCell({ filePath, sheetPath: 'xl/worksheets/sheet1.xml', columnName: 'qty', rowOrdinal: 1,
+      columnNames: ['name', 'qty', 'total'], expectedCurrent: 2, newValue: 99,
+      confirmValidation: async () => { prompted = true; return true; } }), /cannot be reviewed safely/);
+    assert.equal(prompted, false);
+    assert.deepEqual(await readFile(filePath), original);
+  }
+  const filePath = await makeWorkbook('validation-race.xlsx');
+  const parts = unzipSync(new Uint8Array(await readFile(filePath)));
+  parts['xl/worksheets/sheet1.xml'] = strToU8(SHEET1.replace('</worksheet>', '<dataValidation type="whole" sqref="C2"/></worksheet>'));
+  await writeFile(filePath, zipSync(parts));
+  const external = Buffer.from(zipSync({ ...parts, 'external.xml': strToU8('<changed/>') }));
+  await assert.rejects(patchCell({ filePath, sheetPath: 'xl/worksheets/sheet1.xml', columnName: 'qty', rowOrdinal: 1,
+    columnNames: ['name', 'qty', 'total'], expectedCurrent: 2, newValue: 99,
+    confirmValidation: async () => { await writeFile(filePath, external); return true; } }), /changed by another program/);
+  assert.deepEqual(await readFile(filePath), external);
+});
+
 test('a number is written into the right cell, found by header name not position', async () => {
   // Column A is empty in the fixture, so "qty" is column C. Anything that
   // counted columns instead of reading the header would write into B.

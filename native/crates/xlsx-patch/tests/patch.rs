@@ -68,6 +68,7 @@ fn req(col: &str, row: i64, cur: CellValue, new: CellValue) -> PatchRequest {
         expected_sha256: None,
         expected_current: cur,
         new_value: new,
+        validation_override: None,
     }
 }
 fn text(s: &str) -> CellValue {
@@ -80,6 +81,67 @@ fn sheet_of(bytes: &[u8]) -> String {
             .unwrap(),
     )
     .unwrap()
+}
+
+#[test]
+fn worksheet_protection_is_refused_before_any_patch_for_raw_and_detected_targets() {
+    for protection in [
+        r#"<sheetProtection sheet="1" password="0000"/>"#,
+        "<sheetProtection/>",
+        "<x:sheetProtection xmlns:x='urn:test' sheet='true'></x:sheetProtection>",
+        "<ş:sheetProtection xmlns:ş='urn:test' sheet='true'/>",
+        "<sheetProtection sheet='0'/>",
+    ] {
+        let sheet = SHEET.replace("</worksheet>", &format!("{protection}</worksheet>"));
+        let original = zip(&[
+            (SHEET_PATH, sheet.as_bytes()),
+            ("untouched.xml", b"<keep/>"),
+        ]);
+        for raw in [false, true] {
+            let mut request = req("qty", 1, CellValue::Number(2.0), CellValue::Number(99.0));
+            if raw {
+                request.verbatim = true;
+                request.column_name = "C".into();
+                request.row_ordinal = 2;
+            }
+            let refusal = patch_cell(&original, &request).err().unwrap();
+            assert_eq!(refusal.0, dfv_table_xlsx_patch::xlsx_patch::PROTECTED_SHEET);
+            assert_eq!(
+                read_member(&index_zip(&original).unwrap(), SHEET_PATH)
+                    .unwrap()
+                    .unwrap(),
+                sheet.as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn validation_consent_must_name_the_exact_current_rules_and_keeps_other_members_unchanged() {
+    let sheet = SHEET.replace("</worksheet>", r#"<dataValidations count="1"><dataValidation type="whole" operator="between" sqref="C2:C4"><formula1>1</formula1><formula2>5</formula2></dataValidation></dataValidations></worksheet>"#);
+    let original = zip(&[
+        (SHEET_PATH, sheet.as_bytes()),
+        ("untouched.xml", b"<keep/>"),
+    ]);
+    let mut request = req("qty", 1, CellValue::Number(2.0), CellValue::Number(99.0));
+    assert!(patch_cell(&original, &request).is_err());
+    request.validation_override = Some(vec!["0".repeat(64)]);
+    assert!(patch_cell(&original, &request).is_err());
+    let rules = dfv_table_xlsx::validation::for_cell(sheet.as_bytes(), "C2").unwrap();
+    request.validation_override = Some(rules.iter().map(|r| r.id.clone()).collect());
+    let patched = patch_cell(&original, &request).unwrap();
+    assert!(sheet_of(&patched.bytes).contains("<v>99</v>"));
+    assert!(sheet_of(&patched.bytes).contains("<formula2>5</formula2>"));
+    let index = index_zip(&patched.bytes).unwrap();
+    assert_eq!(
+        read_member(&index, "untouched.xml").unwrap().unwrap(),
+        b"<keep/>"
+    );
+    let changed = zip(&[(
+        SHEET_PATH,
+        sheet.replace("<formula2>5", "<formula2>6").as_bytes(),
+    )]);
+    assert!(patch_cell(&changed, &request).is_err());
 }
 
 #[test]

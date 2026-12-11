@@ -14,6 +14,8 @@ dfv-table-duckdb = { path = "../duckdb-query" }
 duckdb = { version = "=1.10505.0", features = ["bundled", "parquet", "json"] }
 serde_json.workspace = true
 regex = { version = "=1.13.1", default-features = false, features = ["std", "perf"] }
+# B2 formula inspector: vendored, unmodified parser already in the closure through gridcraft-xlsx.
+gridcraft-formula = { path = "../../vendor/gridcraft/crates/formula" }
 
 [dev-dependencies]
 zip = { version = "=3.0.0", default-features = false, features = ["deflate"] }

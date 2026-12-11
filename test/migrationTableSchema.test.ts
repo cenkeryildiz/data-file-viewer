@@ -19,7 +19,7 @@ const values = JSON.parse(readFileSync(join(dir, 'fixtures/table-values.v1.json'
 const documents = JSON.parse(readFileSync(join(dir, 'fixtures/table-documents.v1.json'), 'utf8'));
 const inventory = JSON.parse(readFileSync(join(dir, 'table-operations.json'), 'utf8'));
 const BASE = 'https://data-file-viewer.invalid/schema/table/v1/';
-const REQUIRED = ['common', 'envelope', 'capabilities', 'source-identity', 'read-metadata', 'paged-resource', 'mutation-receipt', 'error', 'query-range'];
+const REQUIRED = ['common', 'envelope', 'capabilities', 'source-identity', 'read-metadata', 'paged-resource', 'mutation-receipt', 'error', 'query-range', 'latex-table'];
 // Full suites set both: lifecycle fault tests use DFV_TABLE_WORKER; framing uses the default production build.
 const worker = process.env.DFV_TABLE_PRODUCTION_WORKER ?? process.env.DFV_TABLE_WORKER;
 const native = { skip: worker && existsSync(worker) ? false : 'Set DFV_TABLE_WORKER to the built table worker.' };
@@ -165,6 +165,17 @@ test('D1.9: schemas agree with the D1.8 inventory', () => {
   }
 });
 
+test('validation receipt evidence accepts digests and refuses missing consent or plaintext', () => {
+  const base = documents.documents.find((d: any) => d.valid && d.schema === 'mutation-receipt.v1.schema.json').document;
+  const confirmation = { confirmed: true, review_digest: 'a'.repeat(64), rule_ids: ['b'.repeat(64)] };
+  assert.deepEqual(schemas.validate({ ...base, validation_override: confirmation }, 'mutation-receipt.v1.schema.json'), []);
+  for (const invalid of [
+    { ...confirmation, confirmed: false }, { ...confirmation, rule_ids: [] },
+    { ...confirmation, rule_ids: ['not a digest'] }, { ...confirmation, review_digest: '' },
+    { ...confirmation, description: 'forbidden plaintext' },
+  ]) assert.ok(schemas.validate({ ...base, validation_override: invalid }, 'mutation-receipt.v1.schema.json').length > 0);
+});
+
 test('D1.9: preparation status and metrics have valid and refused boundary fixtures', () => {
   const base = documents.documents.find((d: any) => d.valid && d.schema === 'read-metadata.v1.schema.json').document;
   const metadata = {
@@ -210,9 +221,10 @@ test('D3.1: real stdio handshake, requests and refusals conform to the v1 framin
   assert.deepEqual(schemas.validate(caps, 'capabilities.v1.schema.json'), []);
   assert.equal(caps.engine.name, 'dfv-table');
   assert.deepEqual([...caps.methods].sort(), ['ping', 'open', 'close', ...READ_METHODS, 'readResource', 'releaseResource',
-    'createBackup', 'setSafeMode', 'updateCell', 'queryMutationOutcome'].sort());
+    'createBackup', 'setSafeMode', 'updateCell', 'insertComputedColumns', 'queryMutationOutcome'].sort());
   const formats = { csv: 'table_rewrite', parquet: 'table_rewrite', duckdb: 'transactional', sqlite: 'transactional',
-    xlsx: 'cell_patch', arrow: 'table_rewrite', feather: 'table_rewrite', dta: 'none', kdb: 'none' };
+    xlsx: 'cell_patch', arrow: 'table_rewrite', feather: 'table_rewrite', dta: 'none', kdb: 'none',
+    xlsb: 'none', xls: 'none', ods: 'none' };
   assert.deepEqual(caps.formats.map((format: any) => format.file_kind).sort(), Object.keys(formats).sort());
   for (const format of caps.formats) {
     assert.equal(format.read, true);

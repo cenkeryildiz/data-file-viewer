@@ -308,6 +308,16 @@ fn production_worker_matches_the_frozen_reference_results_metadata_and_refusals(
                 } else {
                     &got
                 };
+                if name == "chart point cap is reported" {
+                    // G3 (decided): over the cap the native answer is min/max buckets of the whole series,
+                    // named as reduced, where the reference returns a truncated prefix.
+                    assert_eq!(want["truncated"], true, "{name}");
+                    assert!(got["reduced_from"].is_string(), "{name}: {}", got["reduced_from"]);
+                    assert_eq!(page["page"]["truncated"], false, "{name}");
+                    assert_eq!(page["columns"][2]["name"], "_dfv_min_0", "{name}");
+                    diverged += 1;
+                    continue;
+                }
                 let cols = page["columns"].as_array().unwrap();
                 assert_eq!(
                     cols.iter().map(|c| c["name"].clone()).collect::<Vec<_>>(),

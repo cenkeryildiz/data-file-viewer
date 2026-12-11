@@ -114,6 +114,7 @@ test('the injected shim hides recoveries from the viewer only and carries confir
   try {
     const html: string = fx.provider.html(fx.webview);
     const shim = [...html.matchAll(/<script nonce="[^"]+">([^]*?)<\/script>/g)].map(m => m[1]).find(c => c.includes('acquireVsCodeApi'))!;
+    assert.ok(shim.includes("globalThis.PDFUI.addTool(cleanup.id,'organize')"), 'recovery cleanup is available only in Organize');
     const sent: any[] = [];
     const g: any = { acquireVsCodeApi: () => ({ postMessage: (m: any) => sent.push(m) }), addEventListener() {}, document: { querySelectorAll: () => [] },
       PDFStudioNativeTransport: { create: (channel: any) => channel } };
@@ -127,4 +128,35 @@ test('the injected shim hides recoveries from the viewer only and carries confir
     void g.dfvConfirm('Delete', 'Delete?');
     assert.equal(JSON.stringify([sent[1].op, sent[1].params]), '["ui.confirm",{"label":"Delete","message":"Delete?"}]');
   } finally { fx.close(); }
+});
+
+test('recovery cleanup confirms trusted host inventory; cancel and raw discard remove nothing', async () => {
+  const empty = mkdtempSync(join(tmpdir(), 'dfv-cleanup-ui-'));
+  const fx = await setup(empty);
+  try {
+    const records = [{ backup_id: 'bk_example', source_name: 'sample.pdf', created: 1, bytes: 512, fingerprint: 'manifest-digest' }];
+    const calls: { op: string; params: any }[] = [];
+    const doc = { host: { request: async (op: string, params: any) => {
+      calls.push({ op, params });
+      if (op === 'list_obsolete_recoveries') return { recoveries: records };
+      assert.equal(op, 'discard_obsolete_recoveries');
+      assert.deepEqual(params, { recoveries: records });
+      return { count: 1, bytes: 512 };
+    } } };
+    const send = async (id: number, op = 'cleanup_recoveries', params: any = {}) => {
+      await fx.provider.onMessage(doc, fx.webview, { type: 'req', id, op, params });
+      return fx.posted.filter(m => m.id === id).pop();
+    };
+    fx.answer(() => undefined);
+    assert.equal((await send(1)).value.cancelled, true);
+    assert.deepEqual(calls.map(c => c.op), ['list_obsolete_recoveries']);
+    assert.equal(fx.asked[0].opts.modal, true);
+    assert.match(fx.asked[0].opts.detail, /sample\.pdf.*512 bytes/);
+    assert.match(fx.asked[0].opts.detail, /cannot be recovered/);
+    fx.answer(items => items[0]);
+    assert.deepEqual((await send(2, 'cleanup_recoveries', { recoveries: [{ backup_id: 'forged' }] })).value, { count: 1, bytes: 512 });
+    const before = calls.length;
+    assert.equal((await send(3, 'discard_obsolete_recoveries', { recoveries: records })).error.code, 'REFUSED');
+    assert.equal(calls.length, before, 'the webview cannot bypass confirmation');
+  } finally { fx.close(); rmSync(empty, { recursive: true, force: true }); }
 });

@@ -34,8 +34,10 @@ async function mount(browser, dir, { sheetTables, gate } = {}) {
   await xlsxFile(source, [table('Alpha', 30), table('Beta', 5), { name: 'Empty', rows: [] }, table('Gamma', 8)]);
   const file = await backend.open(source, undefined, sheetTables ? { sheetTables } : undefined);
   const runs = [];
-  const realRun = file.runQuery.bind(file);
-  file.runQuery = async (sql, max, sheet) => { runs.push(sheet); if (gate) await gate(sheet); return realRun(sql, max, sheet); };
+  for (const run of ['runQuery', 'runQueryWindowed']) { // native results use the windowed call (G1)
+    const real = file[run]?.bind(file);
+    if (real) file[run] = async (sql, max, sheet) => { runs.push(sheet); if (gate) await gate(sheet); return real(sql, max, sheet); };
+  }
   const document = new DuckDBDocument(vscode.Uri.file(source), file, undefined, undefined, backend);
   const provider = new DuckDBEditorProvider({ extensionUri: vscode.Uri.file(process.cwd()), workspaceState: { get: (k, d) => d, keys: () => [], update: async () => undefined } }, backend);
   const bundle = (await esbuild.build({ stdin: { contents: await fs.readFile('src/webview.ts', 'utf8') + HOOKS, loader: 'ts', resolveDir: path.resolve('src') },

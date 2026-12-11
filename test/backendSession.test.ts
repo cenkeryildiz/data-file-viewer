@@ -17,6 +17,18 @@ function session(openFile = file(), hooks: Partial<SessionHooks> = {}, backend: 
 }
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+test('validation consent stays a host hook across backend replacement and is asked for each edit', async () => {
+  let calls = 0;
+  const confirmXlsxValidation = async () => { calls++; return false; };
+  const owner = session(file(), { confirmXlsxValidation });
+  const review = { cell: 'A2', rules: [{ id: 'a'.repeat(64), description: 'whole; between 1 and 5' }] };
+  assert.equal(await owner.file.confirmXlsxValidation?.(review), false);
+  owner.file = file();
+  assert.equal(await owner.file.confirmXlsxValidation?.(review), false);
+  assert.equal(calls, 2);
+  await owner.close();
+});
+
 test('live queue limit counts distinct jobs with reused guards and recovers after failure', async () => {
   const held = latch();
   const owner = session();

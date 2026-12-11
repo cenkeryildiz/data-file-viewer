@@ -479,7 +479,9 @@ fn publication_matches(template: &Value, target: &Path, original: Option<(u64, &
         let size = before.get("size")?.as_str()?.parse::<u64>().ok()?;
         let sha = before.get("sha256")?.as_str()?;
         Some(match template.get("operation")?.as_str()? {
-            "updateCell" => kind != "sqlite" && target == source && original == Some((size, sha)),
+            "updateCell" | "insertComputedColumns" => {
+                kind != "sqlite" && target == source && original == Some((size, sha))
+            }
             "createBackup" => original.is_none() && is_backup_target(source, target),
             _ => false,
         })
@@ -513,7 +515,7 @@ fn recovered_receipt(template: &Value, published: &PublishedDetails) -> Option<V
     }
     let mut result = template.clone();
     match template["operation"].as_str()? {
-        "updateCell" => {
+        operation @ ("updateCell" | "insertComputedColumns") => {
             if kind == "sqlite"
                 || published.target != source
                 || !matches!(&published.original,Some((size,hash)) if *size==old_size && hash==sha)
@@ -526,7 +528,10 @@ fn recovered_receipt(template: &Value, published: &PublishedDetails) -> Option<V
             after["sha256"] = json!(published.sha256);
             after["revision"] = json!(revision.checked_add(1)?.to_string());
             result["source_after"] = after;
-            result["rows_changed"] = json!("1");
+            // A column insert's template already holds its row count.
+            if operation == "updateCell" {
+                result["rows_changed"] = json!("1");
+            }
         }
         "createBackup" => {
             if published.original.is_some()

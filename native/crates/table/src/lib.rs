@@ -13,11 +13,12 @@ mod write_dispatch;
 mod write_support;
 pub mod xlsx;
 
+pub use dfv_table_duckdb::{EngineLimits, engine_limits, set_engine_limits};
 use dfv_table_duckdb::duckdb::OpenOptions;
 use dfv_table_duckdb::locale::NumberLocale;
 use dfv_table_duckdb::parquet::SchemaProvenance;
-use dfv_table_duckdb::query::{ChartAxis, Direction, XAxis};
-use dfv_table_duckdb::{Engine, Error, StatsKind, WireQueryResult};
+use dfv_table_duckdb::query::{ChartAxis, ChartReduce, Direction, XAxis};
+use dfv_table_duckdb::{Engine, Error, Held, StatsKind, WireQueryResult};
 use dfv_table_protocol::errors::*;
 use dfv_table_protocol::{Capabilities, Control, ErrorBody, Lane, Route};
 use resource::Resources;
@@ -29,7 +30,9 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-const MAX_ROWS: usize = 100_000;
+// G1: a large result is held as a DuckDB temp table and read by window, so the engine memory limit
+// (spill off) is the real bound; this cap only keeps counts and offsets sane.
+const MAX_ROWS: usize = 100_000_000;
 const MAX_CHART_POINTS: usize = 200_000;
 const MAX_PAGE: usize = 1000;
 
@@ -39,6 +42,8 @@ pub struct Tables {
     resources: Resources,
     writes: HashMap<String, safe_mode::State>,
     requests: HashMap<String, formats::OpenRequest>,
+    /// G1: names of held-result temp tables, never reused.
+    held_serial: u64,
 }
 impl Default for Tables {
     fn default() -> Self {
@@ -48,7 +53,15 @@ impl Default for Tables {
             resources: Resources::default(),
             writes: HashMap::new(),
             requests: HashMap::new(),
+            held_serial: 0,
         }
+    }
+}
+/// G1 `hold_above`: results up to this many rows are answered in memory as before; absent = always.
+fn hold_above(args: &Map<String, Value>) -> Result<usize, ErrorBody> {
+    match counter(args, "hold_above")? {
+        None => Ok(usize::MAX),
+        Some(n) => usize::try_from(n).map_err(|_| ErrorBody::new(MALFORMED_VALUE, "`hold_above` is too large.")),
     }
 }
 fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, ErrorBody> {
@@ -171,7 +184,15 @@ fn failure(error: Error) -> ErrorBody {
         Error::Interrupted => (CANCELLED, "The query was cancelled."),
         Error::TimedOut => (DEADLINE_EXCEEDED, "The query deadline passed."),
         Error::SourceChanged => (STALE_SOURCE, "The source changed; close and reopen it."),
+        Error::PasswordRequired => (PASSWORD_REQUIRED, "Enter the workbook password to open a read-only view. Agile package integrity is not checked."),
+        Error::WrongPassword => (WRONG_PASSWORD, "The workbook password is incorrect."),
         Error::Unsupported(_) => (UNSUPPORTED, "This source or value type is unsupported."),
+        Error::MemoryLimit(mb) => {
+            return ErrorBody::new(RESOURCE_LIMIT, Error::MemoryLimit(mb).to_string());
+        }
+        Error::NewerStorage => {
+            return ErrorBody::new(UNSUPPORTED, Error::NewerStorage.to_string());
+        }
         Error::TooLarge(_) => (
             RESOURCE_LIMIT,
             "This source is larger than this worker may read.",
@@ -273,7 +294,59 @@ impl Tables {
                 .expect("object"),
         );
         if page.is_err() {
-            self.resources.release(&handle);
+            self.release_handle(&handle);
+        }
+        page
+    }
+    /// Release one handle; a held result's temp table is dropped in its session's connection too.
+    fn release_handle(&mut self, handle: &str) -> bool {
+        if let (Ok(entry), Some(id)) = (self.resources.get(handle), resource::session_of(handle))
+            && let Some(held) = entry.held()
+            && let Ok(engine) = self.engine(&id)
+        {
+            engine.drop_held(&held.table);
+        }
+        self.resources.release(handle)
+    }
+    fn next_held_table(&mut self) -> String {
+        self.held_serial += 1;
+        format!("_dfv_held_{}", self.held_serial)
+    }
+    /// G1: a held result up to `hold_above` rows is converted once into the ordinary in-memory resource
+    /// (exactly the previous answer); a larger one stays in DuckDB and is read by window.
+    #[allow(clippy::too_many_arguments)]
+    fn store_held(
+        &mut self,
+        id: &str,
+        revision: u64,
+        control: &Control,
+        held: Held,
+        table: String,
+        sql: &str,
+        page_size: usize,
+        hold_above: usize,
+    ) -> Result<Value, ErrorBody> {
+        if held.rows <= hold_above {
+            let engine = self.engine(id)?;
+            let read = controlled(engine, control, || engine.read_held(&table, 0, held.rows));
+            engine.drop_held(&table);
+            let mut result = read?;
+            result.truncated = held.truncated;
+            return self.store(id, revision, control, result, sql, page_size);
+        }
+        let entry = resource::HeldEntry { table: table.clone(), rows: held.rows, truncated: held.truncated, sql: sql.to_owned() };
+        let handle = match self.resources.add_held(id, revision, entry) {
+            Ok(handle) => handle,
+            Err(e) => {
+                if let Ok(engine) = self.engine(id) {
+                    engine.drop_held(&table);
+                }
+                return Err(e);
+            }
+        };
+        let page = self.page(&serde_json::from_value(json!({"resource":handle,"page_size":page_size})).expect("object"));
+        if page.is_err() {
+            self.release_handle(&handle);
         }
         page
     }
@@ -293,6 +366,21 @@ impl Tables {
         let offset = usize::try_from(offset)
             .map_err(|_| ErrorBody::new(MALFORMED_VALUE, "The page offset is too large."))?;
         let length = size(args, "page_size", 100, MAX_PAGE)?;
+        if let Some(held) = entry.held() {
+            let (table, rows, truncated, sql) = (held.table.clone(), held.rows, held.truncated, held.sql.clone());
+            let start = offset.min(rows);
+            let end = start.saturating_add(length).min(rows);
+            let engine = self.engine(&id)?;
+            let window = engine.read_held(&table, start, end - start).map_err(failure)?;
+            if window.rows.len() != end - start {
+                return Err(ErrorBody::new(WORKER_FAILED, "The held result is incomplete."));
+            }
+            return Ok(json!({"resource":{"id":handle,"source_revision":revision.to_string()},
+                "columns":window.columns,"rows":window.rows,"sql":sql,
+                "page":{"offset":offset.to_string(),"row_count":window.rows.len().to_string(),
+                    "total_rows":if truncated {Value::Null} else {json!(rows.to_string())},
+                    "next_offset":if end<rows{json!(end.to_string())}else{Value::Null},"truncated":truncated}}));
+        }
         let page = entry.query_page(offset, length)?;
         Ok(
             json!({"resource":{"id":handle,"source_revision":revision.to_string()},
@@ -332,6 +420,7 @@ impl Lane for Tables {
                 "buildDetectedTableQuery",
                 "runDetectedTableQuery",
                 "locateXlsxEdit",
+                "inspectXlsxFormula",
                 "retrySheetPreparation",
                 "checkEditableSelect",
                 "compareToBackup",
@@ -339,13 +428,14 @@ impl Lane for Tables {
                 "createBackup",
                 "setSafeMode",
                 "updateCell",
+                "insertComputedColumns",
                 "queryMutationOutcome",
             ],
-            formats: ["csv", "parquet", "duckdb", "sqlite", "xlsx", "arrow", "feather", "dta", "kdb"].into_iter().map(|kind| {
+            formats: ["csv", "parquet", "duckdb", "sqlite", "xlsx", "xlsb", "ods", "xls", "arrow", "feather", "dta", "kdb"].into_iter().map(|kind| {
                 let write = match kind {
                     "duckdb" | "sqlite" => "transactional",
                     "xlsx" => "cell_patch",
-                    "dta" | "kdb" => "none",
+                    "dta" | "kdb" | "xlsb" | "ods" | "xls" => "none",
                     _ => "table_rewrite",
                 };
                 json!({"file_kind":kind,"read":true,"write":write,"backup":write != "none","compression":[]})
@@ -383,6 +473,11 @@ impl Lane for Tables {
             match method {
                 "ping" => Ok(json!({})),
                 "open" => {
+                    let password = match args.get("password") {
+                        None => None,
+                        Some(Value::String(password)) if password.len() <= 1024 => Some(password.as_str()),
+                        _ => return Err(ErrorBody::new(MALFORMED_VALUE, "The workbook password must be at most 1024 UTF-8 bytes.")),
+                    };
                     let options = open_options(args)?;
                     let force_kind = match args.get("force_kind") {
                         None => None,
@@ -417,7 +512,7 @@ impl Lane for Tables {
                             sibling_path,
                             sheets: xlsx::sheet_open(args)?,
                         };
-                        let opened = formats::open(&request, &cancel).map_err(failure)?;
+                        let opened = formats::open_with_password(&request, password, &cancel).map_err(failure)?;
                         control.check()?;
                         let revision = self.revision(&id, Some(1))?;
                         let source = opened.source;
@@ -437,6 +532,9 @@ impl Lane for Tables {
                         answer.insert("edit_blockers".into(), json!(engine.edit_blockers));
                         let backup = match args.get("backup_path") {
                             None | Some(Value::Null) => None,
+                            Some(_) if !write_dispatch::writable(engine.kind) || !engine.edit_blockers.is_empty() => {
+                                return Err(ErrorBody::new(READ_ONLY, "This workbook cannot restore an editable backup."));
+                            }
                             Some(_) => Some(write_dispatch::restore_backup(
                                 &request.path,
                                 engine.kind,
@@ -517,12 +615,20 @@ impl Lane for Tables {
                     let sql = text(args, "sql")?;
                     let max_rows = size(args, "max_rows", 10_000, MAX_ROWS)?;
                     let page_size = size(args, "page_size", 100, MAX_PAGE)?;
+                    let hold_above = hold_above(args)?;
                     xlsx::prepare_selected(self, &id, args, control)?;
+                    let table = self.next_held_table();
                     let engine = self.engine(&id)?;
-                    let result =
-                        controlled(engine, control, || engine.run_query_wire(sql, max_rows))?;
+                    let held = controlled(engine, control, || engine.hold_query(sql, max_rows, &table))?;
                     let metadata = xlsx::metadata(self, &id, control)?;
-                    let mut answer = self.store(&id, revision, control, result, sql, page_size)?;
+                    let mut answer = match held {
+                        Some(held) => self.store_held(&id, revision, control, held, table, sql, page_size, hold_above)?,
+                        None => {
+                            let engine = self.engine(&id)?;
+                            let result = controlled(engine, control, || engine.run_query_wire(sql, max_rows))?;
+                            self.store(&id, revision, control, result, sql, page_size)?
+                        }
+                    };
                     if let Some(metadata) = metadata {
                         answer["workbook_metadata"] = metadata;
                     }
@@ -543,12 +649,23 @@ impl Lane for Tables {
                     };
                     let max_rows = size(args, "max_rows", 10_000, MAX_ROWS)?;
                     let page_size = size(args, "page_size", 100, MAX_PAGE)?;
+                    let hold_above = hold_above(args)?;
+                    let table = self.next_held_table();
                     let engine = self.engine(&id)?;
-                    let (result, sorted) = controlled(engine, control, || {
-                        engine.run_sorted_query_wire(sql, column, direction, max_rows)
+                    let held = controlled(engine, control, || {
+                        engine.hold_sorted_query(sql, column, direction, max_rows, &table)
                     })?;
                     // The page's `sql` is the statement that produced the order, for a backup diff.
-                    self.store(&id, revision, control, result, &sorted, page_size)
+                    match held {
+                        Some((held, sorted)) => self.store_held(&id, revision, control, held, table, &sorted, page_size, hold_above),
+                        None => {
+                            let engine = self.engine(&id)?;
+                            let (result, sorted) = controlled(engine, control, || {
+                                engine.run_sorted_query_wire(sql, column, direction, max_rows)
+                            })?;
+                            self.store(&id, revision, control, result, &sorted, page_size)
+                        }
+                    }
                 }
                 "runChartQuery" => {
                     let (id, revision) = self.read_session(args)?;
@@ -587,14 +704,33 @@ impl Lane for Tables {
                     };
                     let max_points = size(args, "max_points", 10_000, MAX_CHART_POINTS)?;
                     let page_size = size(args, "page_size", 100, MAX_PAGE)?;
+                    // G3: an optional zoomed x range, in the chart's own axis units.
+                    let range = match args.get("x_range") {
+                        None => None,
+                        Some(v) => Some(
+                            v.as_array()
+                                .filter(|a| a.len() == 2)
+                                .and_then(|a| Some((a[0].as_f64()?, a[1].as_f64()?)))
+                                .filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo <= hi)
+                                .ok_or_else(|| {
+                                    ErrorBody::new(
+                                        MALFORMED_VALUE,
+                                        "`x_range` must be two finite numbers, low first.",
+                                    )
+                                })?,
+                        ),
+                    };
                     let engine = self.engine(&id)?;
-                    let (result, axis, note) = controlled(engine, control, || {
-                        engine.run_chart_query_axis_wire(sql, x, &ys, max_points, axis)
+                    let (result, axis, note, reduced_from) = controlled(engine, control, || {
+                        engine.run_chart_view_wire(sql, x, &ys, max_points, axis, Some(ChartReduce { range }))
                     })?;
                     let page = self.store(&id, revision, control, result, sql, page_size)?;
                     let mut answer = json!({"x_axis_mode":match axis {XAxis::Time => "time", XAxis::Category => "category", XAxis::Value => "value"},"result":page});
                     if let Some(note) = note {
                         answer["note"] = json!(note);
+                    }
+                    if let Some(total) = reduced_from {
+                        answer["reduced_from"] = count_text(total);
                     }
                     Ok(answer)
                 }
@@ -668,16 +804,18 @@ impl Lane for Tables {
                 "buildDetectedTableQuery" => xlsx::read(self, method, args, control),
                 "runDetectedTableQuery" => xlsx::run(self, args, control),
                 "locateXlsxEdit" => xlsx::read(self, method, args, control),
+                "inspectXlsxFormula" => xlsx::read(self, method, args, control),
                 "retrySheetPreparation" => xlsx::read(self, method, args, control),
                 "checkEditableSelect" | "compareToBackup" | "diffQueryAgainstBackup" => {
                     safe_mode::read(self, method, args, control)
                 }
-                "createBackup" | "setSafeMode" | "updateCell" | "queryMutationOutcome" => {
+                "createBackup" | "setSafeMode" | "updateCell" | "insertComputedColumns"
+                | "queryMutationOutcome" => {
                     write_dispatch::call(self, method, args, control)
                 }
                 "readResource" => self.page(args),
                 "releaseResource" => {
-                    Ok(json!({"released":self.resources.release(text(args, "resource")?)}))
+                    Ok(json!({"released":self.release_handle(text(args, "resource")?)}))
                 }
                 _ => Err(ErrorBody::new(UNKNOWN_METHOD, "Unknown table operation.")),
             }
@@ -724,7 +862,7 @@ impl Lane for Tables {
                     &result
                 };
                 if let Some(handle) = page["resource"]["id"].as_str() {
-                    self.resources.release(handle);
+                    self.release_handle(handle);
                 }
             }
             _ => {}
@@ -1109,12 +1247,66 @@ mod tests {
             call(
                 &mut tables,
                 "runQuery",
-                json!({"session":id,"sql":"select * from rows","max_rows":100_001})
+                json!({"session":id,"sql":"select * from rows","max_rows":MAX_ROWS + 1})
             )
             .unwrap_err()
             .code,
             MALFORMED_VALUE
         );
+        assert_eq!(std::fs::read(&source.0).unwrap(), original);
+    }
+
+    #[test]
+    fn chart_x_range_is_refused_unless_two_finite_numbers_low_first() {
+        // G3: the zoom range is a trust boundary; a valid one narrows the exact rows.
+        let source = Source::csv();
+        let mut tables = Tables::default();
+        let id = open(&mut tables, &source);
+        let args = |range: Value| {
+            json!({"session":id,"sql":"select id, id * 2 as y from rows","x_column":"id","y_columns":["y"],"x_as_value":true,"x_range":range})
+        };
+        for bad in [json!([2]), json!([3, 1]), json!(["1", 2]), json!([1, 2, 3]), json!("1,2"), json!(null)] {
+            assert_eq!(
+                call(&mut tables, "runChartQuery", args(bad.clone())).unwrap_err().code,
+                MALFORMED_VALUE,
+                "{bad}"
+            );
+        }
+        let chart = call(&mut tables, "runChartQuery", args(json!([2, 3]))).unwrap();
+        assert_eq!(chart["result"]["rows"].as_array().unwrap().len(), 2);
+        assert!(chart.get("reduced_from").is_none());
+    }
+
+    #[test]
+    fn held_results_answer_exactly_like_the_in_memory_path_and_release() {
+        // G1: hold_above "0" forces the temp-table path; the answer must not change by a byte.
+        let source = Source::csv();
+        let mut tables = Tables::default();
+        let id = open(&mut tables, &source);
+        let original = std::fs::read(&source.0).unwrap();
+        let sql = "select id, name from rows order by id";
+        let inline = call(&mut tables, "runQuery", json!({"session":id,"sql":sql,"page_size":1})).unwrap();
+        let held = call(&mut tables, "runQuery", json!({"session":id,"sql":sql,"page_size":1,"hold_above":"0"})).unwrap();
+        for key in ["columns", "rows", "sql"] {
+            assert_eq!(held[key], inline[key], "{key}");
+        }
+        assert_eq!(held["page"], inline["page"]);
+        let (h, i) = (held["resource"]["id"].as_str().unwrap().to_owned(), inline["resource"]["id"].as_str().unwrap().to_owned());
+        let next = |tables: &mut Tables, r: &str| call(tables, "readResource", json!({"resource":r,"offset":"1","page_size":1000})).unwrap();
+        assert_eq!(next(&mut tables, &h)["rows"], next(&mut tables, &i)["rows"]);
+        assert_eq!(next(&mut tables, &h)["page"], next(&mut tables, &i)["page"]);
+        // Capped: same truncation flag and null total as before.
+        let capped = |tables: &mut Tables, hold: &str| call(tables, "runQuery", json!({"session":id,"sql":sql,"max_rows":1,"page_size":1,"hold_above":hold})).unwrap();
+        assert_eq!(capped(&mut tables, "0")["page"], capped(&mut tables, "5")["page"]);
+        assert_eq!(call(&mut tables, "releaseResource", json!({"resource":h})).unwrap()["released"], json!(true));
+        assert!(call(&mut tables, "readResource", json!({"resource":h})).is_err(), "a released handle reads nothing");
+        // A result a table cannot store (duplicate names) falls back to the in-memory path.
+        let dup = call(&mut tables, "runQuery", json!({"session":id,"sql":"select id, id from rows","hold_above":"0"})).unwrap();
+        assert_eq!(dup["columns"].as_array().unwrap().len(), 2);
+        let sorted = call(&mut tables, "runSortedQuery", json!({"session":id,"sql":sql,"column":"id","direction":"desc","page_size":1,"hold_above":"0"})).unwrap();
+        let sorted_inline = call(&mut tables, "runSortedQuery", json!({"session":id,"sql":sql,"column":"id","direction":"desc","page_size":1})).unwrap();
+        assert_eq!(sorted["rows"], sorted_inline["rows"]);
+        assert_eq!(sorted["sql"], sorted_inline["sql"]);
         assert_eq!(std::fs::read(&source.0).unwrap(), original);
     }
 

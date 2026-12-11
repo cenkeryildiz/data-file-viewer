@@ -289,6 +289,39 @@
       "final_archive": "1326files;PKGchecks;READMEonly differs from fullytestedcandidate;freshCSV/PDFinstalledsmoke passed",
       "workers": "allthreebyte-identical to0.1.0",
       "not_repeated": "nativecompile/30minsoak/physicaltrackpad; unchangednativeworkers/zoomimplementation"
+    },
+    "mixed_soak_0_2_0_candidate": {
+      "phase": "soak-measurement",
+      "seconds": 1800.0599480419999,
+      "counts": {
+        "cycles": 6024,
+        "edits": 1004,
+        "reopens": 1506,
+        "kills": {
+          "table": 7,
+          "pdf": 4,
+          "mat": 2
+        }
+      },
+      "samples": 2039,
+      "peakNativeMiB": 545.78125,
+      "driftMiB": {
+        "table": 0.59375,
+        "pdf": -22.4375,
+        "mat": -9.234375
+      },
+      "peakByClassMiB": {
+        "table": 301.421875,
+        "pdf": 196.25,
+        "mat": 109.796875
+      },
+      "scratchPeakBytes": 0,
+      "cycleMs": {
+        "p50": 171.32383299991488,
+        "p95": 1038.9437080000062
+      },
+      "distinctWorkersSeen": 2530,
+      "run": "2026-12-11/12 Europe/Madrid, 0.2.0 phase1b candidate workers (VSIX sha256 962baa5134c97705e06b246e6f8d79b9aa367c4e1255aa4eb23837a5bc385fd8): table f44f5e6e…, mat 2bcfacbc…, pdf 94fd0b3e… (pin b5bb7e6); node test passed, exit 0"
     }
   },
   "limits": [

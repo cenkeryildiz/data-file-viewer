@@ -1,69 +1,73 @@
 # Data File Viewer
 
 A VS Code extension for opening, querying, plotting and safely editing data
-files, with a native PDF editor alongside. Everything runs locally in bundled
-Rust workers: installing it needs no Python, Conda, Cargo, Node DuckDB binding,
-MATLAB or Office.
+files, with a read-only MATLAB browser and a native PDF editor alongside.
+Everything runs locally in bundled Rust workers: using the installed extension
+needs no Python, Conda, Cargo, MATLAB, Office, database server or TeX system.
+The table interface is based on
+[vs-duckdb-viewer](https://github.com/caioricciuti/vs-duckdb-viewer).
 
 - **Data files:** `.duckdb`, `.parquet`, `.csv`, `.dta` (Stata),
   `.arrow`/`.arrows`/`.feather` (Arrow IPC), `.xlsx`, `.xlsb`, `.ods`, `.xls`,
-  `.db`/`.sqlite` (SQLite), kdb+ tables and `.mat` (MATLAB, including v7.3).
-  A sidebar lists the tables, a SQL box queries them, and a grid shows the
-  result with sorting, filters, column statistics, charts and cell editing.
-- **PDF files:** read, search, annotate, draw comments, edit text and
-  paragraphs, insert and edit formulas, manage bookmarks, links, headers,
-  footers and watermarks, count words, anonymise and redact, and reorganise
-  pages. Every change is written to a new, verified copy; the original PDF is
-  never modified.
+  password-protected `.xlsx`/`.xlsb`, `.db`/`.sqlite` (SQLite), kdb+ tables and
+  `.mat` (MATLAB Level-5 and v7.3). A sidebar lists the tables, a SQL box
+  queries them, and a grid shows the result with sorting, filters, column
+  statistics, calculated columns, charts and cell editing.
+- **PDF files:** read, search, navigate by headings, mark text and add notes,
+  edit text and paragraphs, and rotate, reorder or delete pages. Every change
+  is written to a new, verified copy; the original PDF is never modified.
+
+This is version **0.2.0**.
 
 ## Platforms and installation
 
 | Platform | Status |
 | --- | --- |
 | macOS Apple silicon (arm64) | Supported |
-| Windows x64 | Supported |
-| macOS Intel, Linux, Windows arm64 | Unqualified: no package is published |
+| Windows, Linux, macOS Intel | Unqualified: no package is published |
 
 Download the VSIX for your platform from the
 [latest release](https://github.com/cenkeryildiz/data-file-viewer/releases/latest),
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-<version>-<platform>.vsix
+code --install-extension data-file-viewer-0.2.0-darwin-arm64.vsix
 ```
 
-Each release binds the VSIX checksum to its exact source commit. Data files
-and existing `dataFileViewer` settings are kept across upgrades. Opening data
-requires Workspace Trust.
+Data files and existing `dataFileViewer` settings are kept across upgrades.
+Opening data requires Workspace Trust.
 
 ## Opening files
 
-| Format | Opens on double-click | Editable |
-| --- | --- | --- |
-| `.duckdb` | Yes | Yes |
-| `.parquet` | Yes | Yes |
-| `.csv` | Yes | Yes |
-| `.arrow` / `.arrows` / `.feather` | Yes | Yes |
-| `.xlsx` | Yes | Yes, one cell at a time |
-| `.xlsb`, `.ods`, `.xls` | Yes | No (read-only) |
-| `.sqlite` | Yes | Yes |
-| `.db` | No: use **Open With… → Data File Viewer (SQLite)** | Yes |
-| `.dta` (Stata) | Yes | No (read-only) |
-| kdb+ table files (inside a `…_kdb/` folder) | Yes, inside VS Code | No (read-only) |
-| `.mat` (MATLAB) | Yes | No (read-only) |
-| `.pdf` | No: use **Open With… → PDF editor** | Into a new copy |
+| Format | Opens on double-click | Cell editing | Saving calculated columns |
+| --- | --- | --- | --- |
+| `.parquet`, `.csv` | Yes | Yes | Yes |
+| `.arrow`, `.arrows`, `.feather` | Yes | Yes | Yes |
+| `.duckdb`, `.sqlite` | Yes | Yes | No |
+| `.db` | No: use **Open With… → Data File Viewer (SQLite)** | Yes | No |
+| `.xlsx` | Yes | Yes, one cell at a time | No |
+| `.xlsb`, `.ods`, `.xls`, encrypted `.xlsx`/`.xlsb` | Yes | No (read-only) | No |
+| `.dta` (Stata) | Yes | No (read-only) | No |
+| kdb+ table files (inside a `…_kdb/` folder) | Yes, inside VS Code | No (read-only) | No |
+| `.mat` (MATLAB) | Yes, in **MAT Viewer** | No (read-only) | No |
+| `.pdf` | No: use **Open With… → PDF Viewer (Data File Viewer)** | Into a new copy | No |
 
 `.db` is deliberately not claimed automatically, because many unrelated
 formats use that extension. The PDF editor is registered as an optional
 editor, so it never replaces your default PDF viewer unless you raise its
-priority. Right-click any supported file and choose **Open in Data File
-Viewer** to open it explicitly.
+priority. If another editor opens a supported file, right-click it and choose
+**Open With… → Data File Viewer**. For extensionless kdb+ files use **Open in
+Data File Viewer** in the Explorer context menu.
 
 Single-table formats (`.parquet`, `.csv`, `.dta`, Arrow) appear as one sidebar
 entry named after the file. The first table is previewed as soon as a file
 opens (`SELECT * FROM "<table>" LIMIT 100`); turn this off with
 `dataFileViewer.previewFirstTableOnOpen` if very large files should open
 without running a query.
+
+`.duckdb` files are read by the bundled DuckDB 1.5 engine. A file in a newer
+storage format, such as the DuckDB 2.0 default, is refused with a message; write
+it with `ATTACH '…' (STORAGE_VERSION 'v1.5.0')` to open it here.
 
 ### Arrow IPC: `.arrow`, `.arrows` and `.feather`
 
@@ -104,8 +108,8 @@ row (or none) to correct detection without writing to the workbook.
 **Named ranges and Excel tables.** Static defined names (workbook- or
 sheet-scoped absolute rectangles) and the workbook's declared tables
 (`xl/tables`) are listed as SQL targets. Names keep every row of their range
-with no header inferred. Dynamic, relative, external, union, invalid or
-over-budget names are listed as unavailable with the reason.
+with no header inferred. Dynamic, relative, external, union, invalid,
+duplicate or over-budget names are reported as unavailable with the reason.
 
 **Error cells** such as `#DIV/0!`, `#N/A`, `#REF!` and `#VALUE!` never stop a
 sheet from opening. In detected tables they read as empty and the column keeps
@@ -129,32 +133,41 @@ replaced by the value you typed, and text is written as an inline string.
 
 - **Data validation:** if the edited cell has a validation rule, the rule's
   stored text is shown and the edit is saved only after you confirm that
-  edit. The confirmation is recorded (as a digest, never the value) in the
-  edit receipt. Malformed or extension rules whose coverage cannot be
-  determined block the edit.
-- **Protected sheets** refuse edits.
+  edit. Rules are not evaluated, so every applicable rule asks, even for a
+  valid value. Declining changes nothing. The confirmation is recorded (as
+  digests of the rules, never their text or your value) in the edit receipt.
+  Malformed or extension rules whose coverage cannot be determined block the
+  edit.
+- **Protected sheets** refuse edits, including a sheet whose protection record
+  is present but disabled.
 
-**Formula inspector.** Double-click, Enter or F2 on a formula cell opens a
-read-only inspector: the stored formula text exactly, its cached result, and
+**Formula inspector.** On a raw worksheet, double-click, **Enter** or **F2** on
+a formula cell opens a read-only inspector (**Esc** closes it and returns to the
+cell): the stored formula text exactly, its cached result, and
 its precedents highlighted in colour (same-sheet cells, ranges, rows and
 columns; other sheets listed with a jump; static names resolved; structured
 references through the workbook's tables). Shared and array formulas show the
 master formula translated to the cell. External references, `INDIRECT`,
 `OFFSET` and other dynamic references are shown as text with the reason they
-cannot be traced. Nothing is recalculated and the workbook is never marked
-changed. On value cells, double-click still edits.
+cannot be traced; this-row (`[@Col]`) and multi-sheet references are listed but
+not highlighted. Nothing is recalculated and the workbook is never marked
+changed. The first inspection on a worksheet re-reads it. On value cells,
+double-click opens the ordinary cell inspector.
 
-**`.xlsb`, `.ods` and legacy `.xls`** open read-only (values), with an edit
-refusal naming the format. Upstream cell limits apply (1 million cells for
-`.xlsb` and `.ods`, 4 million for `.xls`); imports that would skip or repair
-values are refused rather than shown altered.
+**`.xlsb`, `.ods` and legacy `.xls`** open read-only (values), with
+no edit controls. Formulas show their saved results without recalculation,
+number formats are not applied (a date shows its underlying number), and
+columns are text named by their letters. Imports are limited to 1 million cells
+for `.xlsb` and `.ods` and 4 million for `.xls`; a file whose reader would have
+to skip or repair content is refused rather than shown altered.
 
 **Password-protected workbooks** open read-only after a password prompt. The
 password is used only to open the file and is never written to disk, logs,
 settings, drafts, receipts or recovery files. A wrong password is refused
-without revealing anything about the content. The prompt states when the
-encrypted package's integrity cannot be verified. Encrypted `.xls`/`.ods` and
-unsupported encryption schemes are refused by name.
+without revealing anything about the content, and cancelling opens nothing.
+**This reader does not verify the encrypted package's integrity**; the prompt
+says so, and encrypted files should be opened only from a source you trust.
+Encrypted `.xls`/`.ods` and unsupported encryption schemes are refused.
 
 **Archive safety.** Workbook packages are checked before parsing: 256 MiB
 compressed, 512 MiB inflated, 256 MiB per part, 10,000 entries and 10 million
@@ -177,11 +190,12 @@ onto VS Code works without setup.
 v7.3 (HDF5). Browse numeric and logical arrays, exact large integers, complex
 values, text, sparse coordinates, cells and structs. Dimension controls select
 an N-D slice, and catalogs and children are paged, so large variables are
-never fully densified. v7.3 metadata is read without decompressing whole
-datasets, decompression is capped, and corrupt chunks, cyclic or dangling
-references and index overflow are refused. MAT v4 and MATLAB object values are
-unsupported; recognised object classes appear as metadata marked unsupported.
-Refresh reopens the source and drops handles from the previous version.
+never fully densified. v7.3 variables are read slice by slice, decompression is
+capped, and corrupt chunks, cyclic or dangling references and index overflow
+are refused. A dense preview is limited to 10,000 cells. MAT v4 is unsupported;
+MATLAB objects, function handles and HDF5 objects without a MATLAB class appear
+as metadata marked unsupported. Refresh reopens the source and drops handles
+from the previous version. There are no Save or edit controls.
 
 ## Working with data
 
@@ -206,8 +220,9 @@ Refresh reopens the source and drops handles from the previous version.
 - **Cell inspector:** double-click a value cell to see its full value, with
   JSON highlighted. When the result is a plain `SELECT * FROM one_table`, the
   format is editable and Safe Mode is off, the same panel edits and saves the
-  cell. Rows are matched by every column's value, so fully duplicated rows
-  are updated together.
+  cell. Rows are matched by every column's value; if several rows are identical
+  in every column, the edit is refused because the row cannot be told apart.
+  Joins, aggregates and computed results are view-only.
 
 ### SQL queries
 
@@ -233,25 +248,59 @@ A year number is not a date boundary: for a DATE column write
 `WHERE CAST("Date" AS DATE) >= DATE '1990-01-01'`. Invalid date text remains an
 error rather than being silently dropped.
 
-**Limits.** Queries run in a separate reader process with a 30-second
-deadline, a 512 MB DuckDB memory limit and no disk spill. SQL text is limited
-to 256 KiB, a single value to 4 MiB and a result to 100,000 rows and 32 MiB.
-`dataFileViewer.maxResultRows` lowers the row cap; the footer reports
-truncation. **Cancel** stops the reader. At most four readers are kept, and
-idle ones are released when needed.
+**Limits.** Queries run in a separate reader process. A result of up to 100,000
+rows is sent to the grid whole. A larger result stays in the worker as a
+temporary table and the grid reads 1,000-row windows as you scroll, so a result
+of any size within the query memory limit (at most 100,000,000 rows) can be
+scrolled end to end, and header sorting runs over the whole result. On such a
+result automatic backup highlighting is skipped (**Diff anyway** still reads up
+to 100,000 rows), edits apply to loaded rows, range previews cover the first
+window, and Copy as LaTeX keeps its 500-row limit.
+
+- `maxResultRows` (default 50,000) caps every result and the footer says when
+  it did. Raise it, or set 0 for no cap, to scroll results above 100,000 rows.
+- `queryMemoryMB` (default 2048) is shared by up to four open data files: each
+  file's reader gets a quarter (512 MB by default). A query that needs more is
+  stopped with a message; nothing spills to disk.
+- `queryThreads` (default 0 = half the cores) and `queryTimeoutSeconds`
+  (default 90; 0 = no limit) set cores and the time limit.
+- These three settings apply to files opened after the change. While a query
+  runs, the button shows the elapsed seconds and **Cancel** stops it, whatever
+  the time limit.
+- SQL text is limited to 256 KiB, a single value to 4 MiB, and each window or
+  whole result to 32 MiB. At most four readers are kept, and idle ones are
+  released when needed.
 
 **Range previews** use one-based rectangles such as `A1:D929`; SQL-result
-ranges require an outer `ORDER BY`.
+ranges require an outer `ORDER BY`. A changed workbook clears stale selections.
 
 ### Calculated columns
 
-Click **ƒ+** on a result or worksheet column header, enter a new column name
-and a SQL expression (for example `price * quantity` or `ln(amount)`), review
-the generated SQL, then press **Run**. The computed column appears directly
-after the column you chose. It runs as a normal read-only query, so no file is
-changed; your previous SQL is kept and **Restore draft** brings it back.
-Duplicate or ambiguous names, stale results and anything other than a single
-read-only expression are refused.
+1. Run a query or open a worksheet, then click **ƒ+** on a column header.
+2. Enter a new column name and a SQL expression, such as `price * quantity`,
+   `ln(amount)` or `lag(amount) over (order by date)`. Quote names containing
+   spaces, for example `"Unit price" * quantity`.
+3. Review the generated SQL and press **Run**. The computed column appears
+   directly after the column you chose.
+
+Your previous SQL is kept and **Restore draft** brings it back (the view keeps
+eight displaced drafts). Duplicate or ambiguous names, stale results and
+anything other than a single read-only expression are refused. The controls are
+unavailable during Live refresh.
+
+**Safe Mode on:** the column exists only in the result. A warning says so when
+you run it, and a second one when running another query or closing the view
+deletes it.
+
+**Safe Mode off:** saving is offered when the columns were added to a whole
+table (`SELECT * FROM table`, with no filter, sort or limit) of a CSV, Parquet,
+Arrow or Feather file, so each result row is one file row. Choose **Save into
+file** in the prompt. The save uses the same verified backup, change-on-disk
+check and atomic replace as a cell edit, and adds only the new columns:
+existing values, CSV bytes and file settings stay as they were. It is refused
+if the row count would change or an existing column would differ. CSV files
+without a header row, and Excel, SQLite, DuckDB, kdb+ and Stata files, refuse
+saving and keep the columns result-only.
 
 ### Copy a result as a LaTeX table
 
@@ -285,9 +334,14 @@ numbers and every text cell parses.
 - At 3,000 visible points or fewer, markers and exact hover values appear;
   above that a crosshair remains for reading positions against the axes.
 - The chart plots exactly the query on screen, including its `WHERE`, joins
-  and `LIMIT`. Without a limit of its own, a query above
-  `dataFileViewer.chartMaxPoints` (200,000) is refused with the real count
-  rather than drawing a prefix.
+  and `LIMIT`. Up to `dataFileViewer.chartMaxPoints` (default and maximum
+  200,000) points are drawn exactly. Above that, a number or date axis is
+  reduced to 2,000 equal-width x buckets showing each bucket's mean with its
+  minimum and maximum, so single-point spikes stay visible; the heading states
+  the original count and that the view is reduced. Zooming re-reads the visible
+  range, and exact points return once it fits the cap. A category or row-number
+  axis above the cap is refused with the real count rather than drawing a
+  prefix. Reduced views never show exact hover values.
 - If the file's `sheet_metadata` table declares a frequency, axis and tooltip
   labels use it (`2020 Q1`, `2020 H2`, `Jan 2020`).
 - The chart is always on a white background, styled to match the companion R
@@ -301,8 +355,10 @@ backup and shows which tables changed. After a query, rows and cells changed
 since the backup are highlighted in the grid. Above
 `dataFileViewer.diffRowThreshold` rows (50,000) automatic highlighting is
 skipped and a **Diff anyway** button runs it on demand. SQL stays read-only in
-both modes; cell saves use a separate, host-controlled path that publishes a
-verified copy and records a receipt.
+both modes; cell and calculated-column saves use a separate, host-controlled
+path that refuses a file changed on disk, publishes a verified copy and records
+a receipt. Keep the backups you need; they stay beside the file, as does an empty
+hidden `.dfv-table-lock-…` file that keeps two windows from saving it at once.
 
 ### Live mode
 
@@ -327,113 +383,88 @@ updated on every poll beside a `*.duckdb` of finalised rows:
 
 ## PDF editor
 
-Open a PDF with **Open With… → PDF editor**. The toolbar has four workspaces:
-**Read**, **Annotate**, **Edit** and **Organize**, with **Export** at the top
-right. Every change goes through undo/redo history and is saved by exporting a
-new PDF, which is re-read to verify it; the original file is never written.
-Anything the editor cannot change correctly is refused with a message naming
-the construct, never applied with a visually wrong result.
+Open a PDF with **Open With… → PDF Viewer (Data File Viewer)**. The toolbar has
+four workspaces: **Read**, **Annotate**, **Edit** and **Organize**, with
+**Export** at the top right. Every change goes through undo/redo history and is
+saved by exporting a new PDF, which is re-read to verify it; the original file
+is never written. Anything the editor cannot change correctly is refused with a
+message naming the construct, never applied with a visually wrong result.
 
 ### Read
 
-Page navigation, zoom (buttons, percentage entry, trackpad), text selection and
-copying (Command-C on macOS, Ctrl-C on Windows).
+Page navigation, zoom (buttons, percentage entry, trackpad), page thumbnails,
+text selection and copying, and a list of the document's comments.
 
-**Find** (Command-F / Ctrl-F) matches across ligatures, hyphenated line breaks
-and canonically equivalent characters, with Turkish and Greek-sigma case
-folding, whole-word and case options. Search scopes include the detected
-headings and comments. Headings are detected from the document's typography
-and shown as an outline for navigation. The search index is kept within a
-fixed memory budget and pages are prefetched in the direction you are reading.
+**Outline.** Shows the PDF's own bookmarks, the detected contents page or
+headings inferred from the text. **Detect headings** analyses the text;
+uncertain candidates are marked for review and can be included or left out, and
+a filter narrows long outlines. Scanned pages without text need text
+recognition first. Detected headings are navigation aids, never edits to the
+PDF's bookmarks, and may miss or misread some headings.
 
-**Word count** for the whole document, a page range or the selection.
+**Search** (Command-F) can be limited to **Text** or **Comments**, with case-sensitive and
+whole-word options. A scope the document cannot provide is shown disabled;
+searching formula sources is unsupported.
 
 ### Annotate
 
-- **Text markup:** the marking menu applies Yellow, Green, Blue, Pink, Purple,
-  Underline or Strikethrough to the selection; the pen button keeps marking
-  each new selection until you click it again or press Escape. **Add note**
-  attaches a note to a selected passage.
-- **Drawing comments:** box, ellipse, line, arrow, ink, text box, callout and
-  stamp, drawn by dragging or placed from the keyboard. Selected comments can
-  be moved, resized and restyled, and have replies and a review state.
-  Comment text is ASCII; callouts on rotated pages are refused.
+The marking menu applies Yellow, Green, Blue, Pink, Purple, Underline or
+Strikethrough to the selected text. **Add note** attaches a note to a selected
+passage; notes can be edited and deleted.
 
 ### Edit
 
-- **Text and lines:** click outlined text, change a word or a whole line, then
-  **Apply**. pdfTeX (LaTeX) documents are supported line by line.
+- **Text and lines:** **Edit Text** outlines editable text; change a word or a
+  whole line, then apply. pdfTeX (LaTeX) documents are supported line by line.
+  Bold, italic and colour apply to selected text where the document's fonts
+  allow it.
 - **Paragraph refill:** edit a paragraph and its lines are re-wrapped in the
-  document's own font, with an on-page preview. A paragraph that would grow
-  taller asks for permission first. A named Inter Regular fallback font is
-  offered, and used only if you accept it, when the document's font lacks a
-  needed glyph.
-- **Formulas** (enable `dataFileViewer.formulaEditing`; off by default):
-  **Insert Formula** typesets LaTeX math at a chosen point, size and colour;
-  **Edit Formula** re-opens it, longer or shorter, with undo, redo and export.
-  The formula is drawn as vector paths with no added fonts or invisible text,
-  and its LaTeX source is stored with it so it can be edited again after
-  reopening. Malformed LaTeX is refused; chemistry (`\ce`, `\pu`) is not
-  available. Unsupported constructs are refused by name.
-- **Replacing an existing pdfTeX formula** (same setting): select a formula
-  written as text runs and replace it with your LaTeX, typeset to fit the
-  freed space or refused. Formulas built with rules or drawn paths
-  (fractions, radicals, strokes) are refused.
-- **Bookmarks:** add, rename, retarget, move and delete outline entries, and
-  promote detected headings to bookmarks, which happens only when you select
-  and confirm them. External bookmark actions are preserved, never run.
-- **Links:** add, edit and delete links to a page or a web or mail address.
-  Links are never followed while editing.
-- **Header, footer and page numbers**, and a removable **DRAFT/Preprint
-  watermark**, over a chosen page range. Text the bundled font cannot show
-  (including some Turkish characters in watermarks) is refused.
-
-### Anonymise and redact
-
-- **Anonymise** edits or clears the Info and XMP metadata and removes hidden
-  content (attachments, JavaScript, hidden layers, chosen comments) into a new
-  verified copy that lists what was removed.
-- **Redact** removes the text, image and vector content under each mark in a
-  new copy. It fails closed: where removal cannot be guaranteed (ExtGState
-  fonts, some CMaps, rotated text), the whole redaction is refused rather than
-  partly applied.
+  document's own font (greedy wrapping, not TeX hyphenation), with an on-page
+  preview. A paragraph that would grow taller asks for permission first. For
+  pdfTeX, uniform untransformed rows are supported. A named Inter Regular
+  fallback font is offered, and used only if you accept it, when the document's
+  font lacks a needed glyph.
+- Text with contextual or bidirectional shaping, unsupported fonts and
+  transforms, multi-line style changes, and text owned by Form XObjects or
+  marked content are refused. Not every paragraph can be edited.
 
 ### Organize
 
 - **Pages:** rotate, reorder and delete.
-- **Reduce file size** removes superseded revisions and unused objects in a
-  verified copy without lowering image quality; the size may stay the same.
+- **Reduce file size…** saves a separate verified copy without lowering image
+  quality; the size may stay the same.
 - **Recover drafts:** unsaved edits are kept in extension-owned storage and
-  restored after a restart or worker crash; individual drafts can be
+  offered again after a restart or worker crash; individual drafts can be
   discarded. Power-loss durability is not guaranteed.
-- **Clean recovery data** lists recovery entries left behind by editor
-  sessions that have ended, with their count, size, date and source, and
-  deletes them only after confirmation. Active, changed or unverifiable
-  entries are kept. This frees disk space; it does not shrink a PDF.
 
-### Not supported
+### Not in 0.2.0
 
-Page assembly (merging/splitting documents), forms, signing, OCR, PDF/A,
-version comparison, XFDF, Office export, print layouts, measurements and
-two-page reading. Text with contextual or bidirectional shaping, multi-line
-style changes, text owned by Form XObjects or marked content, and custom
-justification are refused.
+These PDF tools are not available in this version and are refused if requested:
+formula insert and replace, drawing comments (shapes, ink, callouts, stamps),
+bookmark editing, link editing, headers, footers and page numbers, watermarks,
+word count, anonymisation and redaction, and cleanup of old recovery data. The
+`formulaEditing` setting has no effect. Merging and splitting documents, forms,
+signing, OCR, PDF/A, version comparison, XFDF, Office export, print layouts,
+measurements and two-page reading are not supported.
 
 ## Settings
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `dataFileViewer.previewFirstTableOnOpen` | `true` | Preview the first table as soon as a file opens. |
-| `dataFileViewer.maxResultRows` | `50000` | Most rows a query result sends to the grid (the hard cap is 100,000). |
-| `dataFileViewer.chartMaxPoints` | `200000` | Most points a chart draws; above this it refuses and reports the count. |
+| `dataFileViewer.maxResultRows` | `50000` | Most rows a query result keeps; 0 = no cap (query memory still applies). |
+| `dataFileViewer.queryMemoryMB` | `2048` | Query memory shared by up to four open files. |
+| `dataFileViewer.queryThreads` | `0` | Cores per query; 0 = half the cores. |
+| `dataFileViewer.queryTimeoutSeconds` | `90` | Seconds a query may run; 0 = no limit. |
+| `dataFileViewer.chartMaxPoints` | `200000` | Most points drawn exactly; above it number and date axes are reduced. |
 | `dataFileViewer.diffRowThreshold` | `50000` | Above this many rows, automatic backup diff highlighting waits for **Diff anyway**. |
 | `dataFileViewer.sheetTables` | `grid` | Table detection inside worksheets: `grid` (blank rows and columns), `rows` (blank rows only) or `off`. |
-| `dataFileViewer.nullText` | `#VALUE!`, `#REF!`, `#DIV/0!`, `#NAME?`, `#NUM!`, `#NULL!`, `#N/A`, `N/A`, `NA` | Cell texts read as "no value". |
+| `dataFileViewer.nullText` | `#VALUE!`, `#REF!`, `#DIV/0!`, `#NAME?`, `#NUM!`, `#NULL!`, `#N/A`, `N/A`, `NA` | Cell texts read as "no value", only where every other value in the column is numeric; `[]` keeps them literal. The file is not rewritten. |
 | `dataFileViewer.numberLocale` | `auto` | Decimal convention for CSV files; `auto` samples the file and leaves ambiguous columns as text. |
 | `dataFileViewer.liveRefreshIntervalMs` | `2000` | Default Live refresh interval when the file gives no hint. |
 | `dataFileViewer.hotFilePatterns` | `{base}.sqlite`, `{base}_hot.sqlite` | File-name patterns for the hot half of a hot/cold pair. |
 | `dataFileViewer.debugLiveRefresh` | `false` | Log Live refresh internals to an output channel. |
-| `dataFileViewer.formulaEditing` | `false` | Enable inserting, editing and replacing PDF formulas. |
+| `dataFileViewer.formulaEditing` | `false` | PDF formula tools; no effect in 0.2.0. |
 
 ## Security and privacy
 
@@ -448,25 +479,38 @@ justification are refused.
   limits are resource bounds, not an operating-system sandbox, and native
   parser memory can exceed the DuckDB memory limit.
 
-## Local development
+## Development and packaging
+
+Use the pinned Rust toolchain and Node 22 or newer. Native workers and PDF
+assets must be available; the build verifies every PDF asset against
+`native/pdf-mvp-assets.json` and refuses missing or changed ones. An explicit
+`DFV_PDF_BUNDLE` must provide its own complete hash manifest.
 
 ```sh
-npm install
+npm ci
 npm run build           # esbuild -> dist/
 npm run watch           # rebuild on change
 npm run typecheck       # tsc --noEmit
-npm test                # unit tests (Node 22+)
+npm test                # unit tests
 npm run test:security   # SQL containment, message boundary, trust, edit integrity
 npm run test:browser    # webview DOM in Chrome (Playwright)
-npm run test:pdf-ui     # PDF formula and drawing layers in the browser
+npm run test:pdf-ui     # PDF layers in the browser
 npm run test:host       # the packaged VSIX in an isolated VS Code host
 npm run test:resources  # deadlines, archive bombs, large results (slow)
 npm run test:fuzz -- --seed 12345 --runs 20000
 npm run test:package    # check the newest VSIX against its file inventory
 cargo test --manifest-path native/Cargo.toml --offline --locked --release --workspace
+DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
+scripts/stage-vsix.sh build-workers
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.2.0-darwin-arm64.vsix
 ```
 
-Tests use synthetic files, local listeners and throwaway profiles only.
+Tests use synthetic files, local listeners and throwaway profiles only; resource
+suites deliberately use significant CPU and memory, and independent readers
+(Conda `myproject`) are development dependencies only. The staging commands
+install and publish nothing. A package contains the table and MAT workers, the
+exact pinned PDF runtime and the licences, and excludes tests, source maps,
+private configuration, credentials, caches and build directories.
 
 ## License
 

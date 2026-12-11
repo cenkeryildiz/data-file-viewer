@@ -56,6 +56,7 @@ import { promisify } from 'node:util';
 import * as zlib from 'node:zlib';
 import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
 import { crc32, indexZip, readMember, rewriteZip, type ZipIndex } from './zipPatch';
+import type { XlsxValidationReview } from './backend/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -381,6 +382,8 @@ export interface PatchCellRequest {
   /** What the grid showed in this cell. The write is refused if the file disagrees. */
   expectedCurrent: unknown;
   newValue: unknown;
+  /** Trusted host callback; each planned edit requires its own confirmation. */
+  confirmValidation?: (review: XlsxValidationReview) => Promise<boolean>;
 }
 
 const INTEGER_TEXT = /^-?\d+$/;
@@ -456,6 +459,73 @@ interface PatchPlan {
   sourceIndex?: ZipIndex;
   /** Otherwise every source member, inflated. */
   sourceFiles?: Record<string, Uint8Array>;
+  validationRules: XlsxValidationReview['rules'];
+}
+
+/** shortcut: confirm every applicable rule, add evaluation only with a qualified spreadsheet evaluator. */
+function validationRules(xml: string, ref: string): XlsxValidationReview['rules'] {
+  const refuse = (): never => { throw new Error("This worksheet's validation rules cannot be reviewed safely. The workbook was not changed."); };
+  if (/<!DOCTYPE/i.test(xml)) refuse();
+  const point = (address: string): [number, number] => {
+    const match = /^\$?([A-Z]{1,3})\$?([0-9]+)$/.exec(address);
+    if (!match) return refuse();
+    const row = Number(match[2]), col = columnIndexOf(match[1]);
+    if (row < 1 || row > 1048576 || col < 0 || col > 16383) return refuse();
+    return [row, col];
+  };
+  const [row, col] = point(ref);
+  let markers = 0;
+  for (const _ of xml.matchAll(/<\s*(?:[^\s<>/]+:)?dataValidation[\s/>]/g)) if (++markers > 10000) refuse();
+  if (!markers) return [];
+  const rules: XlsxValidationReview['rules'] = [];
+  let parsed = 0, total = 0;
+  const pattern = /<((?:[^\s<>/]+:)?dataValidation)\b((?:[^<>"']|"[^"<]*"|'[^'<]*')*?)(?:\/>|>([\s\S]{0,32768}?)<\/\1\s*>)/g;
+  for (const match of xml.matchAll(pattern)) {
+    parsed++;
+    if (match[0].length > 32768 || match[2].includes('<')) refuse();
+    const attrs = new Map<string, string>();
+    let cursor = 0;
+    for (const attr of match[2].matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      if (match[2].slice(cursor, attr.index).trim() || attrs.has(attr[1])) refuse();
+      const value = unescapeXmlText(attr[2] ?? attr[3]);
+      if (value.length > 4096) refuse();
+      attrs.set(attr[1], value);
+      cursor = attr.index! + attr[0].length;
+    }
+    if (match[2].slice(cursor).trim()) refuse();
+    const sqref = attrs.get('sqref');
+    if (!sqref?.trim()) refuse();
+    let applies = false;
+    for (const area of sqref!.trim().split(/\s+/)) {
+      const ends = area.split(':');
+      if (ends.length > 2) refuse();
+      const [top, left] = point(ends[0]), [bottom, right] = point(ends[1] ?? ends[0]);
+      if (top > bottom || left > right) refuse();
+      applies ||= row >= top && row <= bottom && col >= left && col <= right;
+    }
+    const description = ['type', 'operator', 'allowBlank', 'sqref', 'errorTitle', 'error']
+      .filter(key => attrs.has(key)).map(key => `${key}: ${attrs.get(key)}`);
+    const body = match[3] ?? '';
+    cursor = 0;
+    for (const formula of body.matchAll(/<((?:[^\s<>/]+:)?(formula[12]))\b[^<>]*(?:\/>|>([\s\S]{0,16384}?)<\/\1\s*>)/g)) {
+      if (body.slice(cursor, formula.index).trim()) refuse();
+      let text = formula[3] ?? '';
+      if (text.startsWith('<![CDATA[') && text.endsWith(']]>')) text = text.slice(9, -3);
+      else { if (text.includes('<')) refuse(); text = unescapeXmlText(text); }
+      description.push(`${formula[2]}: ${text}`);
+      cursor = formula.index! + formula[0].length;
+    }
+    if (body.slice(cursor).trim()) refuse();
+    const text = description.join('; ');
+    if (text.length > 16384) refuse();
+    if (applies) {
+      total += text.length;
+      if (rules.length >= 128 || total > 65536) refuse();
+      rules.push({ id: sha256(Buffer.from(match[0])), description: text });
+    }
+  }
+  if (parsed !== markers) refuse();
+  return rules;
 }
 
 /** The text a cell built by buildCell(value, keepText) reads back as. */
@@ -491,6 +561,10 @@ function planPatch(original: Buffer, request: PatchCellRequest): PatchPlan {
   if (!part) throw new Error(`The workbook has no worksheet part at ${sheetPath}.`);
 
   const sheetXml = strFromU8(part);
+  // Keep the retained writer as conservative as the native protection guard.
+  if (/<\s*(?:[^\s<>/]+:)?sheetProtection[\s/>]/.test(sheetXml)) {
+    throw new Error('This worksheet has a protection record. Editing it is not supported; the workbook was not changed.');
+  }
   const rows = readRows(sheetXml).filter(isNonEmpty);
 
   const sharedStrings = readSharedStrings(files);
@@ -629,6 +703,7 @@ function planPatch(original: Buffer, request: PatchCellRequest): PatchPlan {
   // says it holds text, and an edit keeps that.
   const storedAsText = cell.type === 's' || cell.type === 'inlineStr' || cell.type === 'str';
   const patched = spliceCell(target.xml, ref, letters, value, storedAsText);
+  const rules = validationRules(sheetXml, ref);
 
   const updatedSheet = sheetXml.slice(0, target.start) + patched + sheetXml.slice(target.end);
   const sourceFiles = index ? undefined : { ...files };
@@ -646,6 +721,7 @@ function planPatch(original: Buffer, request: PatchCellRequest): PatchPlan {
     : Buffer.from(zipSync(files));
 
   return {
+    validationRules: rules,
     bytes,
     sheetPath,
     sheetXml,
@@ -705,6 +781,8 @@ export interface PatchCellReceipt {
   directorySync: 'synced' | 'unsupported' | 'failed';
   /** Debris of earlier interrupted saves that was cleaned up first. */
   recovered: RecoveredSave[];
+  /** Confirmation evidence contains no stored rule text or cell values. */
+  validationOverride?: { confirmed: true; ruleIds: string[] };
 }
 
 export interface RecoveredSave {
@@ -1304,6 +1382,12 @@ export async function patchCell(request: PatchCellRequest): Promise<PatchCellRec
         'not-published');
     }
     const plan = planPatch(original, request);
+    if (plan.validationRules.length) {
+      const review = { cell: plan.ref, rules: plan.validationRules.map(rule => ({ ...rule })) };
+      if (await request.confirmValidation?.(review) !== true) {
+        throw new XlsxPublishError('The validation rules were not confirmed. The workbook was not changed.', 'not-published');
+      }
+    }
     return await publish(filePath, plan, identity, sourceSha256, held, recovered);
   } catch (error) {
     if (error instanceof XlsxPublishError) throw error;
@@ -1324,6 +1408,7 @@ async function publish(
   const publishedSha256 = sha256(plan.bytes);
   const receipt = (reconciled: boolean, directorySync: PatchCellReceipt['directorySync']): PatchCellReceipt => ({
     outcome: 'published', cell: plan.ref, filePath, sourceSha256, publishedSha256, reconciled, directorySync, recovered,
+    ...(plan.validationRules.length ? { validationOverride: { confirmed: true as const, ruleIds: plan.validationRules.map(rule => rule.id) } } : {}),
   });
 
   // Written beside the file and moved into place, never over it: writing the

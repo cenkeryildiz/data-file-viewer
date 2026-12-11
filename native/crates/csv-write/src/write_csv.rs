@@ -255,14 +255,8 @@ fn encode(d: Dialect, new: NewValue, was_quoted: bool) -> Result<(Vec<u8>, Strin
     Ok((format!("{q}{body}{q}").into_bytes(), text))
 }
 
-/// Returns `src` with exactly one field replaced. Nothing is returned unless the result reads back as requested.
-pub fn plan_cell<'a>(
-    src: &'a [u8],
-    d: Dialect,
-    column: &str,
-    target: Target,
-    new: NewValue,
-) -> Result<Patch<'a>, WriteError> {
+/// The dialect and file checks every writer needs; the byte offset after a UTF-8 BOM.
+fn checked(src: &[u8], d: Dialect) -> Result<usize, WriteError> {
     if d.delimiter == d.quote
         || [d.delimiter, d.quote]
             .iter()
@@ -279,11 +273,22 @@ pub fn plan_cell<'a>(
         return Err(WriteError::ContainsNul);
     }
     std::str::from_utf8(src).map_err(|_| WriteError::NotUtf8)?;
-    let bom = if src.starts_with(&[0xEF, 0xBB, 0xBF]) {
+    Ok(if src.starts_with(&[0xEF, 0xBB, 0xBF]) {
         3
     } else {
         0
-    };
+    })
+}
+
+/// Returns `src` with exactly one field replaced. Nothing is returned unless the result reads back as requested.
+pub fn plan_cell<'a>(
+    src: &'a [u8],
+    d: Dialect,
+    column: &str,
+    target: Target,
+    new: NewValue,
+) -> Result<Patch<'a>, WriteError> {
+    let bom = checked(src, d)?;
     let mut records = Records::new(src, bom, d);
     let header = records.next().ok_or(WriteError::Empty)??;
     let names: Vec<String> = header.fields.iter().map(|&f| decode(src, d, f)).collect();
@@ -416,5 +421,109 @@ pub fn update_cell(
     out.extend_from_slice(patch.prefix);
     out.extend_from_slice(&patch.replacement);
     out.extend_from_slice(patch.suffix);
+    Ok(out)
+}
+
+/// B6: `src` with new columns. `layout` names each output field: `Ok(i)` copies the record's field `i`
+/// byte for byte (every `i` once), `Err(j)` writes new column `j`: `header[j]` in the header record and
+/// `values[j][row]` in each data row. Blank lines that are not rows and every record terminator are kept.
+/// The output is re-read before it is returned: same records, kept fields unchanged, new fields as asked.
+pub fn insert_columns(
+    src: &[u8],
+    d: Dialect,
+    layout: &[Result<usize, usize>],
+    header: &[&str],
+    values: &[Vec<NewValue>],
+) -> Result<Vec<u8>, WriteError> {
+    let bom = checked(src, d)?;
+    let records = Records::new(src, bom, d).collect::<Result<Vec<_>, _>>()?;
+    let width = records.first().ok_or(WriteError::Empty)?.fields.len();
+    let mut kept: Vec<usize> = layout.iter().filter_map(|p| p.ok()).collect();
+    kept.sort_unstable();
+    if kept != (0..width).collect::<Vec<_>>()
+        || header.len() != values.len()
+        || layout.len() != width + header.len()
+    {
+        return Err(WriteError::Verification(
+            "column layout does not match the file",
+        ));
+    }
+    let mut out = src[..bom].to_vec();
+    let mut expected: Vec<Option<Vec<String>>> = Vec::with_capacity(records.len());
+    let mut row = 0usize;
+    for (r, rec) in records.iter().enumerate() {
+        let next = records.get(r + 1).map_or(src.len(), |n| n.start);
+        if r > 0 && is_blank(rec) && width != 1 {
+            out.extend_from_slice(&src[rec.start..next]);
+            expected.push(None);
+            continue;
+        }
+        if rec.fields.len() != width {
+            return Err(WriteError::RaggedRow {
+                row,
+                fields: rec.fields.len(),
+                column: width,
+            });
+        }
+        let mut texts = Vec::with_capacity(layout.len());
+        for (k, pick) in layout.iter().enumerate() {
+            if k > 0 {
+                out.push(d.delimiter);
+            }
+            match *pick {
+                Ok(i) => {
+                    let f = rec.fields[i];
+                    out.extend_from_slice(&src[f.0..f.1]);
+                    texts.push(decode(src, d, f));
+                }
+                Err(j) => {
+                    let new = if r == 0 {
+                        NewValue::Text(
+                            header
+                                .get(j)
+                                .copied()
+                                .ok_or(WriteError::Verification("missing column name"))?,
+                        )
+                    } else {
+                        *values
+                            .get(j)
+                            .and_then(|v| v.get(row))
+                            .ok_or(WriteError::Verification("fewer values than rows"))?
+                    };
+                    let (bytes, text) = encode(d, new, false)?;
+                    out.extend_from_slice(&bytes);
+                    texts.push(text);
+                }
+            }
+        }
+        out.extend_from_slice(&src[rec.end..next]);
+        expected.push(Some(texts));
+        if r > 0 {
+            row += 1;
+        }
+    }
+    if values.iter().any(|v| v.len() != row) {
+        return Err(WriteError::Verification(
+            "value count differs from the row count",
+        ));
+    }
+    let reread = Records::new(&out, bom, d).collect::<Result<Vec<_>, _>>()?;
+    let same = reread.len() == expected.len()
+        && reread.iter().zip(&expected).all(|(rec, want)| match want {
+            None => is_blank(rec),
+            Some(texts) => {
+                rec.fields.len() == texts.len()
+                    && rec
+                        .fields
+                        .iter()
+                        .zip(texts)
+                        .all(|(&f, t)| decode(&out, d, f) == *t)
+            }
+        });
+    if !same {
+        return Err(WriteError::Verification(
+            "the new file does not read back as requested",
+        ));
+    }
     Ok(out)
 }

@@ -1,4 +1,4 @@
-use dfv_table_duckdb::query::{ChartAxis, XAxis};
+use dfv_table_duckdb::query::{CHART_BUCKETS, ChartAxis, ChartReduce, XAxis};
 use dfv_table_duckdb::{Engine, Error};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -225,4 +225,48 @@ fn value_axis_refuses_text_x_the_series_itself_and_an_empty_result() {
             .to_string()
             .contains("No row has both")
     );
+}
+
+#[test]
+fn over_cap_value_chart_is_bucketed_with_exact_extremes_and_zoom_returns_exact_rows() {
+    // G3: 10,000 points, one one-row spike; the cap of 100 forces bucket reduction.
+    let f = Fixture::new(
+        "select i::double as x, (i % 97)::double + case when i = 4321 then 1000 else 0 end as y \
+         from range(10000) as t(i)",
+    );
+    let before = std::fs::read(&f.0).unwrap();
+    let e = f.engine();
+    let table = e.list_tables().unwrap().remove(0);
+    let query = format!("select * from \"{table}\"");
+    let run = |range| {
+        e.run_chart_view_wire(&query, "x", &["y"], 100, ChartAxis::Values, Some(ChartReduce { range }))
+            .unwrap()
+    };
+    let num = |v: &serde_json::Value| v["v"].as_str().unwrap().parse::<f64>().unwrap();
+    let (r, axis, _, total) = run(None);
+    assert_eq!(axis, XAxis::Value);
+    assert_eq!(total, Some(10_000));
+    assert!(!r.rows.is_empty() && r.rows.len() <= CHART_BUCKETS, "{} buckets", r.rows.len());
+    let names: Vec<&str> = r.columns.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["x", "y", "_dfv_min_0", "_dfv_max_0"]);
+    let lo = r.rows.iter().map(|row| num(&row[2])).fold(f64::INFINITY, f64::min);
+    let hi = r.rows.iter().map(|row| num(&row[3])).fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!((lo, hi), (0.0, 1053.0), "bucket extremes equal SQL min/max");
+    let xs: Vec<f64> = r.rows.iter().map(|row| num(&row[0])).collect();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "buckets ordered by x");
+    // A zoom holding few enough points answers with the exact rows, not buckets.
+    let (z, _, _, total) = run(Some((4300.0, 4349.0)));
+    assert_eq!(total, None);
+    assert_eq!(z.rows.len(), 50);
+    for (k, row) in z.rows.iter().enumerate() {
+        let i = 4300 + k as i64;
+        assert_eq!(num(&row[0]), i as f64);
+        assert_eq!(num(&row[1]), (i % 97) as f64 + if i == 4321 { 1000.0 } else { 0.0 });
+    }
+    // Without reduction the over-cap read is still the capped, truncated prefix.
+    let (capped, _, _) = e
+        .run_chart_query_axis_wire(&query, "x", &["y"], 100, ChartAxis::Values)
+        .unwrap();
+    assert!(capped.truncated);
+    assert_eq!(std::fs::read(&f.0).unwrap(), before);
 }

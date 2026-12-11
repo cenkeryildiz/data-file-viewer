@@ -8,6 +8,9 @@ import { join } from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
 import { QueryWorker } from '../../src/queryWorker';
 import { ViewerFile } from '../../src/viewerFile';
+import { NativeDocument } from '../../src/backend/nativeDocument';
+import { queryDiagnostic } from '../../src/queryDiagnostics';
+import { queryLimitsFrom } from '../../src/queryPolicy';
 import { xlsxFile } from '../stress/generators/_write';
 
 // DOS-01–04 and PERF-01–04 of docs/sql-filtering-plan.md. Kept out of the
@@ -66,6 +69,37 @@ test('DOS-01: cartesian and unbounded recursive SQL are stopped by the parent de
     const reply = await worker.call<{ value: { rows: unknown[][] } }>('runQuery', ['select count(*) from rows100']);
     assert.equal(String(reply.value.rows[0][0]), '100');
   } finally { worker.dispose(); await rm(dir, { recursive: true, force: true }); }
+});
+
+const tableWorker = process.env.DFV_TABLE_WORKER;
+test('G2: configured limits reach the native worker locked, stop a query, and out-of-range values never start one', { skip: !tableWorker && 'name DFV_TABLE_WORKER' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dfv-g2-'));
+  const path = await csv(dir, 100);
+  const open = (queryLimits: { memoryMb: number; threads: number; deadlineMs: number }) =>
+    NativeDocument.open({ executable: tableWorker!, env: { ...process.env, DFV_TABLE_STATE_DIR: join(dir, 'state') } }, path, undefined, { queryLimits });
+  try {
+    // The worker reads threads and memory back after locking and refuses to open the file when they differ, so opening is the read-back.
+    for (const limits of [queryLimitsFrom({}, 8), queryLimitsFrom({ memoryMb: 256, threads: 2, timeoutSeconds: 1 }, 8), queryLimitsFrom({ memoryMb: 4000, threads: 1, timeoutSeconds: 0 }, 8)]) {
+      const doc = await open(limits);
+      try {
+        assert.equal((await doc.runQuery('select count(*) from rows100')).rows[0][0], '100');
+        for (const sql of ["set memory_limit = '1TB'", 'set threads = 64', 'set lock_configuration = false', "set temp_directory = '/tmp'"]) await assert.rejects(doc.runQuery(sql));
+        assert.equal((await doc.runQuery('select count(*) from rows100')).rows[0][0], '100');
+      } finally { await doc.close(); }
+    }
+    const slow = await open(queryLimitsFrom({ timeoutSeconds: 1 }, 8));
+    try {
+      const started = Date.now();
+      await assert.rejects(slow.runQuery('select count(*) from range(100000000000) t(i) where hash(i) % 7 = 0'), (e: any) => /queryTimeoutSeconds/.test(queryDiagnostic(e).message));
+      assert.ok(Date.now() - started < 5000, 'stopped near the configured second, not the default 90');
+    } finally { await slow.close(); }
+    const small = await open({ memoryMb: 64, threads: 1, deadlineMs: 60_000 });
+    try {
+      await assert.rejects(small.runQuery("select length(string_agg(rpad('', 1000, 'x') || i, '')) from range(1000000) t(i)"), (e: any) => e.code === 'resource_limit' && /queryMemoryMB/.test(queryDiagnostic(e).message));
+      assert.equal((await small.runQuery('select count(*) from rows100')).rows[0][0], '100', 'usable after the refusal');
+    } finally { await small.close(); }
+    for (const bad of [{ memoryMb: 1, threads: 1, deadlineMs: 90_000 }, { memoryMb: 512, threads: 0, deadlineMs: 90_000 }, { memoryMb: 512, threads: 1, deadlineMs: 0 }]) await assert.rejects(open(bad));
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test('DOS-02/03: zip bombs, huge declared dimensions and malformed parts are refused before extraction', async () => {

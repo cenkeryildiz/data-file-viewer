@@ -1,6 +1,9 @@
+import { derivedColumnSql, wholeTableOf } from './derivedColumn';
+import { resultToLatex } from './latexTable';
 import * as vscode from 'vscode';
 import { basename, dirname, extname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import * as os from 'node:os';
 import { open as fsOpen, readFile, stat, unlink } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import type { DescriptiveStats, DetectedTableFilter, DetectedTableSort, FileKind, QueryDiff, SheetTableMode, TopValuesStats } from './backend/types';
@@ -10,10 +13,11 @@ import { ChartPanel } from './chartPanel';
 import { pickPlotAxis, type AxisChoice } from './chartSpec';
 import { destructiveReason, hasMultipleStatements } from './sqlSafety';
 import { LiveRefreshController, LiveStatus } from './liveRefresh';
-import type { BackendFactory, DocumentFile, ManualSheetTable } from './backend/types';
+import type { BackendFactory, DocumentFile, ManualSheetTable, QueryLimits } from './backend/types';
+import type { ResultWindow } from './resultWindow';
 import { referenceBackend, referenceBackendFor } from './backend/reference';
 import { DatasetSession } from './backend/session';
-import { QUERY_LIMITS, QueryPolicyError } from './queryPolicy';
+import { QUERY_LIMITS, QueryPolicyError, queryLimitsFrom } from './queryPolicy';
 import { queryDiagnostic } from './queryDiagnostics';
 import { validateQueryMessage } from './queryMessages';
 import type { QueryTarget } from './queryCatalog';
@@ -54,6 +58,24 @@ function numberLocaleSetting(): 'auto' | 'en' | 'eu' {
   return value === 'en' || value === 'eu' ? value : 'auto';
 }
 
+/** G2 engine limits from the settings; read at each open, so a change applies to files opened after it. */
+function queryLimitsSetting(): QueryLimits {
+  const config = vscode.workspace.getConfiguration('dataFileViewer');
+  return queryLimitsFrom({
+    memoryMb: config.get('queryMemoryMB'), threads: config.get('queryThreads'), timeoutSeconds: config.get('queryTimeoutSeconds'),
+  }, os.availableParallelism());
+}
+
+async function requestWorkbookPassword(wrongPassword: boolean): Promise<string | undefined> {
+  return vscode.window.showInputBox({
+    title: wrongPassword ? 'Incorrect workbook password — try again' : 'Open encrypted workbook',
+    prompt: 'Open read-only. This reader does not verify encrypted package integrity. The password is used for this opening only.',
+    password: true,
+    ignoreFocusOut: true,
+    validateInput: value => Buffer.byteLength(value, 'utf8') > 1024 ? 'Use a password of at most 1024 UTF-8 bytes.' : undefined,
+  });
+}
+
 // Cell text that means "no value here" — Excel's error markers. Read per open
 // like the locale above, so setting it to [] and reopening shows the file's
 // literal text, which is what makes the interpretation reversible rather than
@@ -82,6 +104,25 @@ function sheetTablesSetting(): SheetTableMode {
 function getChartMaxPoints(): number {
   const value = vscode.workspace.getConfiguration('dataFileViewer').get<number>('chartMaxPoints', 200_000);
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 200_000;
+}
+
+type ChartRead = (range?: [number, number]) => ReturnType<DocumentFile['runChartQuery']>;
+
+/**
+ * G3: a reduced chart re-reads its zoomed range, so detail returns as the view narrows. `read` repeats
+ * the chart's own query with a range; it runs exclusively like every other read of the document.
+ */
+function chartRerun(panel: ChartPanel, reduced: boolean, exclusive: <T>(work: () => Promise<T>) => Promise<T>, read: ChartRead, xAsDate = false): void {
+  panel.rerun = reduced
+    ? async (range) => {
+        try {
+          const r = await exclusive(() => read(range));
+          return { command: 'chartRange', columns: r.columns, rows: r.rows, truncated: r.truncated === true, reducedFrom: r.reducedFrom };
+        } catch (err) {
+          return { command: 'chartRange', error: queryDiagnostic(err, false, xAsDate).message };
+        }
+      }
+    : undefined;
 }
 
 function getGlobalLiveRefreshIntervalMs(): number {
@@ -411,11 +452,21 @@ export class DuckDBDocument implements vscode.CustomDocument {
   readonly queryTargets = new Map<string, QueryTarget>();
   activeQueryRequest = 0;
   rangeSnapshot: { value: RangeSnapshot; stats: Map<string, FileStat> } | undefined;
+  /** G1: the grid's one windowed result, held in the worker that produced it. */
+  resident: { token: number; window: ResultWindow; file: DocumentFile } | undefined;
+  /** Replace (or clear) the held result; the previous handle is released in its own worker. */
+  holdResult(token?: number, window?: ResultWindow): void {
+    const previous = this.resident;
+    this.resident = token !== undefined && window ? { token, window, file: this.file } : undefined;
+    if (previous) void previous.file.releaseResultWindow?.(previous.window).catch(() => {});
+  }
   readonly manualSheetTables = new Map<string, { tables: ManualSheetTable[]; stats: Map<string, FileStat> }>();
   // name (e.g. "orders_combined") -> the synthesized SQL that entry runs.
   combinedQueryMap = new Map<string, string>();
 
   safeMode = true;
+  /** B6: ƒ+ columns not in the file; `ran` once their SQL produced the shown result. */
+  pendingDerived: { baseSql: string; sql: string; names: string[]; ran: boolean } | undefined;
   backupBeforeWrite = true;
   checkForChanges = true;
   hasBackup = false;
@@ -528,6 +579,16 @@ export class DuckDBDocument implements vscode.CustomDocument {
         if (vscode.workspace.isTrusted === false) throw new QueryPolicyError('Trust this workspace before opening datasets or running queries.');
       },
       onSaveNotice: notice => { void vscode.window.showWarningMessage(`${basename(this.uri.fsPath)}: ${notice}`); },
+      confirmXlsxValidation: async review => {
+        const canSave = () => !this.disposed && !this.safeMode && vscode.workspace.isTrusted !== false;
+        if (!canSave()) return false;
+        const answer = await vscode.window.showWarningMessage(`Cell ${review.cell} has data-validation rules. Save anyway?`, {
+          modal: true,
+          detail: 'This editor does not calculate validation rules. Confirm this edit after reviewing them. The rules will remain in the workbook.\n\n'
+            + review.rules.map(rule => rule.description).join('\n\n'),
+        }, 'Save anyway');
+        return answer === 'Save anyway' && canSave();
+      },
       onClosing: () => {
         this.worksheetSelection = undefined;
         this.lastSheetPreview = undefined;
@@ -584,6 +645,7 @@ export class DuckDBDocument implements vscode.CustomDocument {
 
   invalidateTablesCache(): void {
     this.rangeSnapshot = undefined;
+    this.holdResult();
     this.tablesCache = undefined;
     this.queryCatalogGeneration++;
     this.queryTargets.clear();
@@ -643,7 +705,7 @@ export class DuckDBDocument implements vscode.CustomDocument {
     return this.tablesCache;
   }
 
-  dispose(): void { this.rangeSnapshot = undefined; void this.session.close(); }
+  dispose(): void { this.rangeSnapshot = undefined; this.holdResult(); void this.session.close(); }
 
 }
 
@@ -666,17 +728,20 @@ async function reconnectDocument(document: DuckDBDocument, forceReadOnly: boolea
   }
   if (cleared) void vscode.window.showWarningMessage('The workbook changed. Manual table selections were cleared; select the ranges again.');
   await document.session.reopen(document.uri.fsPath, document.forceKind, forceReadOnly, () => ({
+    requestWorkbookPassword,
     siblingPath: document.getSiblingPath(),
     numberLocale: numberLocaleSetting(),
     nullText: nullTextSetting(),
     sheetTables: sheetTablesSetting(),
+    queryLimits: queryLimitsSetting(),
     sheetTableCorrections: Object.fromEntries([...document.manualSheetTables].map(([sheet, selection]) => [sheet, { manualTables: selection.tables }])),
   }), () => document.invalidateTablesCache());
   if (document.manualSheetTables.size && statsChanged(sourceStats, await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath())))) {
     document.manualSheetTables.clear();
     void vscode.window.showWarningMessage('The workbook changed while reopening. Manual table selections were cleared; select the ranges again.');
     await document.session.reopen(document.uri.fsPath, document.forceKind, forceReadOnly, () => ({
-      siblingPath: document.getSiblingPath(), numberLocale: numberLocaleSetting(), nullText: nullTextSetting(), sheetTables: sheetTablesSetting(),
+      requestWorkbookPassword,
+      siblingPath: document.getSiblingPath(), numberLocale: numberLocaleSetting(), nullText: nullTextSetting(), sheetTables: sheetTablesSetting(), queryLimits: queryLimitsSetting(),
     }), () => document.invalidateTablesCache());
   }
 }
@@ -765,6 +830,8 @@ async function runLiveTick(document: DuckDBDocument, webview: vscode.Webview, ge
   // The underlying data moved, so any cached column stats describe a result
   // that no longer exists.
   document.statsCache.clear();
+  // A changed tick replaces the grid with a full (capped) result; see G1 (e).
+  document.holdResult();
 
   webview.postMessage({
     command: 'liveTick',
@@ -807,11 +874,11 @@ async function reportRowTotal(
   document: DuckDBDocument,
   webview: vscode.Webview,
   sql: string,
-  result: { rows: unknown[][]; truncated?: boolean }
+  result: { rows: unknown[][]; truncated?: boolean; window?: ResultWindow }
 ): Promise<void> {
   const couldBeMore = result.truncated === true || hasTrailingLimit(sql);
   if (!couldBeMore) {
-    webview.postMessage({ command: 'rowTotal', sql, total: result.rows.length });
+    webview.postMessage({ command: 'rowTotal', sql, total: result.window?.rows ?? result.rows.length });
     return;
   }
   const total = await document.runExclusive(() => document.file.countMatchingRows(sql)).catch(() => undefined);
@@ -1020,10 +1087,12 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       const siblingPath = forceKind === 'kdb' ? undefined : resolveSiblingPath(uri.fsPath);
       if (vscode.workspace.isTrusted === false) throw new QueryPolicyError('Trust this workspace before opening datasets or running queries.');
       const file = await this.backend.open(uri.fsPath, forceKind, {
+        requestWorkbookPassword,
         siblingPath,
         numberLocale: numberLocaleSetting(),
         nullText: nullTextSetting(),
         sheetTables: sheetTablesSetting(),
+        queryLimits: queryLimitsSetting(),
       });
       // A format that opens read-only by design says why in its own open
       // warning below; "already open elsewhere" would be wrong about it.
@@ -1094,6 +1163,9 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       | { command: 'queryRange'; range: string; token: number; offset?: number }
       | { command: 'useRangeAsTable'; range: string; token: number; headerRow: number | null }
       | { command: 'invalidateRange' }
+      | { command: 'copyResultLatex'; token: number }
+      | { command: 'resultWindow'; token: number; offset: number }
+      | { command: 'deriveColumn'; token: number; after: number }
       | { command: 'saveSqlDraft'; sql: string }
       | { command: 'queryCatalog'; cursor?: number }
       | { command: 'queryTarget' | 'queryTargetSql'; targetId: string; generation: number }
@@ -1108,6 +1180,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       | { command: 'setLiveRefreshInterval'; intervalMs: number }
       | { command: 'runCombinedQuery'; table: string }
       | { command: 'retrySheetPreparation'; sheet: string }
+      | { command: 'inspectFormula'; row: number; column: string; seq: number }
       | { command: 'chartQuery'; xColumn: string; xIsText: boolean; xIsCategory?: boolean; xIsRow?: boolean; xDateColumn?: string; xIsValue?: boolean; refresh?: boolean; yColumns: string[] }
       | {
           command: 'sheetTableQuery';
@@ -1156,7 +1229,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       const webview = new Proxy(hostWebview, {
         get(target, property) {
           if (property === 'postMessage') return (payload: Record<string, unknown>) => {
-            const sensitive = ['queryResult', 'sortQueryResult', 'queryRangeResult', 'rowTotal', 'error', 'columnStatsResult', 'columnStatsError', 'cellUpdated', 'cellUpdateError'];
+            const sensitive = ['resultWindowRows', 'resultWindowError', 'queryResult', 'sortQueryResult', 'queryRangeResult', 'rowTotal', 'error', 'columnStatsResult', 'columnStatsError', 'cellUpdated', 'cellUpdateError'];
             if (document.disposed || (sensitive.includes(String(payload.command)) && owner !== document.activeQueryRequest)) return Promise.resolve(false);
             return target.postMessage({ ...payload, requestId: message?.requestId });
           };
@@ -1182,6 +1255,74 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         return;
       }
       if (message.command === 'invalidateRange') { document.rangeSnapshot = undefined; return; }
+      if (message.command === 'resultWindow') {
+        // G1: one window of the held result; a token that is not the held one is refused, never served.
+        try {
+          const rows = await document.runExclusive(async () => {
+            const held = document.resident;
+            if (!held || held.token !== message.token || held.file !== document.file || !document.file.readResultWindow) {
+              throw new QueryPolicyError('This result is no longer held. Run the query again.');
+            }
+            return document.file.readResultWindow(held.window, message.offset);
+          });
+          webview.postMessage({ command: 'resultWindowRows', token: message.token, offset: message.offset, rows });
+        } catch (err) {
+          webview.postMessage({ command: 'resultWindowError', token: message.token, offset: message.offset, message: queryDiagnostic(err).message });
+        }
+        return;
+      }
+      if (message.command === 'deriveColumn') {
+        const captured = document.rangeSnapshot;
+        if (!captured || captured.value.context.token !== message.token || document.liveRefreshEnabled) {
+          void vscode.window.showWarningMessage('Run the query again before adding a column.');
+          return;
+        }
+        const name = await vscode.window.showInputBox({ title: 'New calculated column', prompt: 'Column name', ignoreFocusOut: true });
+        if (name === undefined) return;
+        const expression = await vscode.window.showInputBox({ title: 'New calculated column', prompt: 'SQL expression, for example price * quantity or ln(amount)', ignoreFocusOut: true });
+        if (expression === undefined) return;
+        try {
+          const sql = await document.runExclusive(async () => {
+            if (document.rangeSnapshot !== captured || superseded() ||
+                statsChanged(captured.stats, await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()))))
+              throw new QueryPolicyError('This result or source has changed. Run the query again.');
+            await document.file.runQuery('SELECT 1', 1);
+            return derivedColumnSql(captured.value.originalSql ?? captured.value.sql,
+              (captured.value.resultForCopy ?? captured.value.result).columns, message.after, name, expression);
+          }, superseded);
+          webview.postMessage({ command: 'derivedColumnSql', sql, token: message.token });
+          const base = (captured.value.originalSql ?? captured.value.sql).trim();
+          const prior = document.pendingDerived?.sql.trim() === base ? document.pendingDerived : undefined;
+          if (!prior) discardDerived(document);
+          document.pendingDerived = { baseSql: prior?.baseSql ?? base, sql, names: [...(prior?.names ?? []), name.trim()], ran: false };
+          const refusal = derivedSaveRefusal(document);
+          if (refusal) void vscode.window.showWarningMessage(`"${name.trim()}" exists only in this result. ${refusal}`);
+        } catch (error) { void vscode.window.showWarningMessage(queryDiagnostic(error).message); }
+        return;
+      }
+      if (message.command === 'copyResultLatex') {
+        let copied = false;
+        try {
+          await document.runExclusive(async () => {
+            const captured = document.rangeSnapshot;
+            if (!captured || document.liveRefreshEnabled || captured.value.context.token !== message.token ||
+                statsChanged(captured.stats, await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()))))
+              throw new QueryPolicyError('This result or source has changed. Run the query again before copying.');
+            await document.file.runQuery('SELECT 1', 1);
+            const { columns, rows, columnStatsKind, truncated } = captured.value.resultForCopy ?? captured.value.result;
+            const text = resultToLatex(columns, rows, columnStatsKind, truncated);
+            if (superseded() || document.rangeSnapshot !== captured ||
+                statsChanged(captured.stats, await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()))))
+              throw new QueryPolicyError('This result or source has changed. Run the query again before copying.');
+            await vscode.env.clipboard.writeText(text);
+            copied = true;
+            void vscode.window.showInformationMessage(`Copied ${rows.length} rows × ${columns.length} columns as LaTeX`);
+          }, superseded);
+        } catch (error) {
+          void vscode.window.showWarningMessage(error instanceof RangeError ? error.message : queryDiagnostic(error).message);
+        } finally { webview.postMessage({ command: 'copyResultLatexResult', token: message.token, success: copied }); }
+        return;
+      }
       if (message.command === 'queryRange') {
         try {
           const result = await document.runExclusive(async () => {
@@ -1288,6 +1429,21 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         } catch (error) { webview.postMessage({ command: 'error', message: queryDiagnostic(error).message }); }
         return;
       }
+      if (message.command === 'inspectFormula') {
+        // B2: read-only. The sheet comes from the host's own record of the preview on screen, never the webview.
+        const sheet = document.lastSheetPreview;
+        if (!sheet || document.file.fileKind !== 'xlsx') {
+          webview.postMessage({ command: 'formulaInspection', seq: message.seq, inspection: { formula: null } });
+          return;
+        }
+        try {
+          const inspection = await document.runExclusive(() => document.file.inspectXlsxFormula(sheet, `${message.column}${message.row}`));
+          webview.postMessage({ command: 'formulaInspection', seq: message.seq, inspection });
+        } catch (error) {
+          webview.postMessage({ command: 'formulaInspection', seq: message.seq, error: queryDiagnostic(error).message });
+        }
+        return;
+      }
       if (message.command === 'retrySheetPreparation') {
         // SAFE-X1: an explicit, user-requested retry of one worksheet's table
         // discovery. Never automatic; the reply says what the fresh attempt found.
@@ -1387,6 +1543,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
           // built and already knows the shape of).
           document.lastEditableTable = undefined;
           document.lastEditableColumns = undefined;
+          document.holdResult();
 
           webview.postMessage({
             command: 'queryResult',
@@ -1514,9 +1671,11 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             }
             const executionSeq = ++document.executionSeq;
             const rangeStats = await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()));
-            let queryResult: Awaited<ReturnType<typeof document.file.runQuery>>;
+            let queryResult: Awaited<ReturnType<typeof document.file.runQuery>> & { window?: ResultWindow };
             try {
-              queryResult = await document.file.runQuery(sql, getMaxResultRows(), coordinatesFor());
+              queryResult = document.file.runQueryWindowed
+                ? await document.file.runQueryWindowed(sql, getMaxResultRows(), coordinatesFor())
+                : await document.file.runQuery(sql, getMaxResultRows(), coordinatesFor());
             } catch (error) {
               // The source can still change while this preview reads it. Live
               // then refreshes the current choice, not the previous one, whose
@@ -1528,17 +1687,19 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             // can never pair it with the previous sheet's coordinates.
             document.setLiveQuery(sql, coordinatesFor(), message.selectionSeq);
             document.statsCache.clear();
+            document.holdResult(executionSeq, queryResult.window);
             if (!destructive && !document.liveRefreshEnabled && !superseded() && !statsChanged(rangeStats, await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath())))) {
               document.rangeSnapshot = { stats: rangeStats, value: {
                 context: { token: executionSeq, label: document.lastSheetPreview ? `Worksheet ${document.lastSheetPreview}` : `SQL result ${executionSeq} (row 1 is the first data row)`, rows: queryResult.rows.length, columns: queryResult.columns.length },
-                sql, result: queryResult, worksheet: document.lastSheetPreview,
+                // A windowed result captured only its first window: copying it is refused as capped.
+                sql, originalSql: sql, result: queryResult, resultForCopy: queryResult.window ? { ...queryResult, truncated: true } : queryResult, worksheet: document.lastSheetPreview,
               } };
             }
 
             let fields: Partial<QueryDiff> = {};
             let skipped = false;
             if (!destructive && document.checkForChanges && document.hasBackup) {
-              if (queryResult.rows.length > getDiffRowThreshold()) {
+              if (queryResult.window || queryResult.rows.length > getDiffRowThreshold()) {
                 // An O(rows) comparison nobody explicitly asked for isn't worth
                 // paying for automatically on a huge result — offer it as an
                 // on-demand action instead (see the diffQuery handler below).
@@ -1575,11 +1736,14 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
           document.lastQueriedBaseTable =
             document.combinedQueryMap.get(sql) ?? (editability.editable ? editability.table : undefined);
 
+          // The native handle stays in the host; the webview gets the token and row count only.
+          const { window: heldWindow, ...shown } = result;
           webview.postMessage({
             command: 'queryResult',
-            ...result,
+            ...shown,
             ...diffFields,
             diffSkipped,
+            windowed: heldWindow ? { token: executionSeq, rows: heldWindow.rows } : undefined,
             hasLimit: hasTrailingLimit(sql),
             editable: editability.editable,
             editableTable: editability.editable ? editability.table : undefined,
@@ -1596,6 +1760,16 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             executionSeq,
             rangeContext: document.rangeSnapshot?.value.context,
           });
+
+          const pending = document.pendingDerived;
+          if (pending && pending.sql.trim() === sql.trim()) {
+            pending.ran = true;
+            const refusal = derivedSaveRefusal(document);
+            const names = pending.names.map(n => `"${n}"`).join(', ');
+            if (refusal) void vscode.window.showWarningMessage(`Calculated columns ${names} are only in this result. ${refusal}`);
+            else void vscode.window.showInformationMessage(`Save calculated columns ${names} into ${basename(document.uri.fsPath)}? Otherwise they are deleted when you run another query or close this view.`, 'Save into file')
+              .then(choice => { if (choice) void saveDerived(document, webview, pending); });
+          } else discardDerived(document);
 
           // Posted AFTER the result, so the rows the user asked for are never
           // waiting behind a sidebar refresh.
@@ -1637,6 +1811,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
               diff: await document.file.diffQueryAgainstBackup(baseSql, queryResult.columns, queryResult.rows),
             };
           });
+          document.holdResult();
           webview.postMessage({
             command: 'queryResult',
             ...result,
@@ -1727,6 +1902,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         const chartPanel = chartPanels.get(message.table) ?? new ChartPanel(this.context.extensionUri, basename(document.uri.fsPath));
         chartPanels.set(message.table, chartPanel);
         const label = `${message.table} — ${message.column}`;
+        let read: ChartRead | undefined;
         try {
           const result = await document.runExclusive(async () => {
             const sql = await document.file.buildDetectedTableQuery(
@@ -1749,7 +1925,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             }
             const x = pickPlotAxis(probe.columns, probe.columnStatsKind, choice);
             if (!x) throw new Error('This table cannot be plotted.');
-            return document.file.runChartQuery(
+            read = (range) => document.file.runChartQuery(
               sql,
               x.column,
               [message.column],
@@ -1758,9 +1934,12 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
               x.kind === 'category',
               x.kind === 'row',
               x.kind === 'date',
-              x.kind === 'value'
+              x.kind === 'value',
+              range
             );
+            return read();
           });
+          chartRerun(chartPanel, result.reducedFrom !== undefined, (work) => document.runExclusive(work), read!);
           chartPanel.reveal(label, {
             command: 'chart',
             frequency: null,
@@ -1772,6 +1951,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             note: result.note,
             truncated: result.truncated === true,
             maxPoints: cap,
+            reducedFrom: result.reducedFrom,
           });
         } catch (err) {
           chartPanel.reveal(label, { command: 'chartError', message: queryDiagnostic(err).message });
@@ -1819,20 +1999,24 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
           chartPanel = new ChartPanel(this.context.extensionUri, basename(document.uri.fsPath));
           chartPanels.set(chartKey, chartPanel);
         }
-        try {
-          const result = await document.runExclusive(() =>
-            document.file.runChartQuery(
-              document.lastSql!,
-              xAsDate ? message.xDateColumn! : message.xColumn,
-              message.yColumns,
-              message.xIsText === true,
-              cap,
-              message.xIsCategory === true,
-              message.xIsRow === true,
-              xAsDate,
-              message.xIsValue === true
-            )
+        // The SQL is captured now: a zoom re-reads the chart that is drawn, not a later query.
+        const chartSql = document.lastSql!;
+        const read: ChartRead = (range) =>
+          document.file.runChartQuery(
+            chartSql,
+            xAsDate ? message.xDateColumn! : message.xColumn,
+            message.yColumns,
+            message.xIsText === true,
+            cap,
+            message.xIsCategory === true,
+            message.xIsRow === true,
+            xAsDate,
+            message.xIsValue === true,
+            range
           );
+        try {
+          const result = await document.runExclusive(() => read());
+          chartRerun(chartPanel, result.reducedFrom !== undefined, (work) => document.runExclusive(work), read, xAsDate);
           // Read after the chart query, and never allowed to fail the chart:
           // a file with no sheet_metadata plots with plain dates, which is the
           // whole point of the frequency being optional. Not cached -- it is
@@ -1858,6 +2042,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             // the refusal instead of drawing a prefix of the series.
             truncated: result.truncated === true,
             maxPoints: cap,
+            reducedFrom: result.reducedFrom,
           });
         } catch (err) {
           // In the chart's own tab, not the grid's status line: the tab is
@@ -1879,18 +2064,18 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         if (!document.lastSql) return;
         const baseSql = document.lastSql;
         try {
-          const { result, diffFields, diffSkipped } = await document.runExclusive(async () => {
-            const sorted = await document.file.runSortedQuery(
-              baseSql,
-              message.column,
-              message.direction,
-              getMaxResultRows()
-            );
+          const { result, diffFields, diffSkipped, token } = await document.runExclusive(async () => {
+            const sorted: Awaited<ReturnType<typeof document.file.runSortedQuery>> & { window?: ResultWindow } = document.file.runSortedQueryWindowed
+              ? await document.file.runSortedQueryWindowed(baseSql, message.column, message.direction, getMaxResultRows())
+              : await document.file.runSortedQuery(baseSql, message.column, message.direction, getMaxResultRows());
+            // A fresh token per held result, from the same monotonic sequence as runs.
+            const token = ++document.executionSeq;
+            document.holdResult(token, sorted.window);
 
             let fields: Partial<QueryDiff> = {};
             let skipped = false;
             if (document.checkForChanges && document.hasBackup) {
-              if (sorted.rows.length > getDiffRowThreshold()) {
+              if (sorted.window || sorted.rows.length > getDiffRowThreshold()) {
                 skipped = true;
               } else {
                 try {
@@ -1909,14 +2094,16 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
                 }
               }
             }
-            return { result: sorted, diffFields: fields, diffSkipped: skipped };
+            return { result: sorted, diffFields: fields, diffSkipped: skipped, token };
           }, superseded);
 
+          const { window: heldWindow, ...shown } = result;
           webview.postMessage({
             command: 'sortQueryResult',
-            ...result,
+            ...shown,
             ...diffFields,
             diffSkipped,
+            windowed: heldWindow ? { token, rows: heldWindow.rows } : undefined,
             hasLimit: true,
             // DuckDB has already ordered these rows across the full data set.
             // Without this the webview re-sorts them client-side, which is both
@@ -2044,6 +2231,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
 
     webviewPanel.onDidDispose(() => {
       messageSub.dispose();
+      discardDerived(document);
       // The draft is already in memory; persist it now rather than after the
       // store's pause, so a window closing right after this tab keeps it.
       void this.sqlDrafts.flush();
@@ -2058,6 +2246,54 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       document.liveRefreshEnabled = false;
     });
   }
+}
+
+const DISCARDED = 'They will not be saved and are deleted when you run another query or close this view.';
+
+/** Why ƒ+ columns cannot be saved into this file now; undefined when saving can be offered. */
+function derivedSaveRefusal(document: DuckDBDocument): string | undefined {
+  if (document.safeMode) return `Editing is off (Safe Mode). ${DISCARDED} Uncheck Safe Mode to save calculated columns into the file.`;
+  if (document.file.isReadOnly()) return `This file is open read-only. ${DISCARDED}`;
+  if (!document.file.insertComputedColumns) return `This viewer's table engine cannot add columns to files yet. ${DISCARDED}`;
+  if (!['csv', 'parquet', 'arrow', 'feather'].includes(document.file.fileKind)) return `Calculated columns can be saved into CSV, Parquet, Arrow and Feather files only. ${DISCARDED}`;
+  if (!document.pendingDerived || !wholeTableOf(document.pendingDerived.baseSql)) {
+    return `Only a column added to a whole table (SELECT * FROM the table, with no filter, sort or limit) maps 1:1 to the file's rows. ${DISCARDED}`;
+  }
+  return undefined;
+}
+
+/** Warn once that unsaved ƒ+ columns are gone. */
+function discardDerived(document: DuckDBDocument): void {
+  const pending = document.pendingDerived;
+  document.pendingDerived = undefined;
+  if (pending?.ran) {
+    void vscode.window.showWarningMessage(`${basename(document.uri.fsPath)}: calculated columns ${pending.names.map(n => `"${n}"`).join(', ')} were not saved and have been deleted.`);
+  }
+}
+
+/** Save ƒ+ columns into the file through the backend's own staged write-back. */
+async function saveDerived(document: DuckDBDocument, webview: vscode.Webview, pending: NonNullable<DuckDBDocument['pendingDerived']>): Promise<void> {
+  const label = basename(document.uri.fsPath);
+  try {
+    await document.runExclusive(async () => {
+      const refusal = derivedSaveRefusal(document);
+      if (document.pendingDerived !== pending || refusal) throw new QueryPolicyError(refusal ?? 'The calculated columns changed. Run the query again.');
+      const { editable, table } = await document.file.checkEditableSelect(pending.baseSql);
+      if (!editable || !table || table.toLowerCase() !== wholeTableOf(pending.baseSql)!.toLowerCase()) {
+        throw new QueryPolicyError('This result is not a whole, editable table of the file.');
+      }
+      // Re-validated through the normal read-only query policy before the trusted write runs it.
+      await document.file.runQuery(pending.sql, 1);
+      await document.file.insertComputedColumns!(table, pending.sql,
+        (message) => webview.postMessage({ command: 'editStatus', message }));
+    });
+    document.pendingDerived = undefined;
+    document.invalidateTablesCache();
+    void vscode.window.showInformationMessage(`${label}: calculated columns ${pending.names.map(n => `"${n}"`).join(', ')} were saved into the file.`);
+  } catch (error) {
+    void vscode.window.showErrorMessage(`${label}: the calculated columns were not saved. ${queryDiagnostic(error).message}`);
+  }
+  for (const warning of document.file.takeLateWarnings()) void vscode.window.showWarningMessage(`${label}: ${warning}`);
 }
 
 function getHtml(webview: vscode.Webview, scriptUri: vscode.Uri, styleUri: vscode.Uri): string {

@@ -1,4 +1,4 @@
-// V13 adapter closure: every one of the 24 operations the viewer calls (22 reads + createBackup + updateCell) goes
+// V13 adapter closure: every one of the 26 operations the viewer calls (23 reads + createBackup + updateCell + insertComputedColumns) goes
 // through NativeDocument to the REAL Rust worker, returns a concrete result, and is refused with a typed error after
 // the source changes (stale_source) and after the document is closed (not_open). No scripted engine, no skips when
 // the worker is named; a missing DFV_TABLE_WORKER skips the file with the reason (the matrix test fails if the
@@ -70,6 +70,9 @@ const cases: Record<string, Case> = {
     assert.equal(r.target.rowOrdinal, 3); assert.equal(r.target.columnName, 'B'); assert.match(r.sha256, /^[0-9a-f]{64}$/);
   } },
   retrySheetPreparation: { fixture: 'xlsx', call: d => d.retrySheetPreparation('Data'), check: r => { assert.equal(r.state, 'ready'); assert.equal(r.sheet, 'Data'); } },
+  inspectXlsxFormula: { fixture: 'xlsx', call: d => d.inspectXlsxFormula('Data', 'B2'), check: r => { assert.equal(r.cell, 'B2'); assert.equal(r.formula, null); } },
+  // Saving needs editing on, which the adapter takes (with its backup) before the write.
+  insertComputedColumns: { fixture: 'csv', call: d => d.insertComputedColumns('rows', 'select *, id * 2 as twice from rows'), check: () => undefined },
   createBackup: { fixture: 'csv', call: d => d.createBackup(), check: r => { assert.equal(typeof r, 'string'); assert.equal(fs.readFileSync(r, 'utf8'), 'id,name\n1,alpha\n2,beta\n'); } },
   updateCell: { fixture: 'csv', call: d => d.updateCell('rows', 'name', 'changed', { id: 1, name: 'alpha' }), check: r => assert.equal(r, 1) },
   // The two backup reads need a backup and a changed live table, so their case builds its own document state.
@@ -97,7 +100,7 @@ before(async () => {
 });
 after(() => { if (root) fs.rmSync(root, { recursive: true, force: true }); });
 
-test('the adapter matrix names exactly the 24 operations the viewer calls', () => {
+test('the adapter matrix names exactly the 26 operations the viewer calls', () => {
   assert.deepEqual(Object.keys(cases).sort(), [...NATIVE_OPERATIONS].sort());
 });
 

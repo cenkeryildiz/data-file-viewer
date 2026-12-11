@@ -68,7 +68,7 @@ const { scan } = require('../browser/a11yScan.cjs');
       assert.ok(await tab.getAttribute('aria-label'));
       await tab.click();
       await frame.waitForFunction(mode=>PDFUI.workspace()===mode,mode);
-      for (const id of ['export-compact','recover-drafts']) {
+      for (const id of ['export-compact','recover-drafts','cleanup-recoveries']) {
         assert.equal(await frame.locator('#'+id).evaluate(el=>!!el.closest('#workspace-parking')),mode!=='organize');
       }
     }

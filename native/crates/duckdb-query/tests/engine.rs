@@ -99,7 +99,7 @@ fn relations(c: &Connection) -> (String, Vec<QueryRelation>) {
     (catalog, out)
 }
 fn lock(c: &Connection, paths: &[&str]) {
-    for statement in engine_restrictions(paths, reader_threads()) {
+    for statement in engine_restrictions(paths, reader_threads(), 512) {
         c.execute_batch(&statement).unwrap();
     }
 }
@@ -1908,4 +1908,24 @@ fn edit_eligibility_never_combines_same_named_tables_from_different_schemas() {
         Err(Error::Policy(_))
     ));
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// The main header DuckDB 2.0.0 writes by default (storage version 999), which this engine cannot read.
+#[test]
+fn newer_duckdb_storage_is_refused_by_name_and_left_unchanged() {
+    let mut bytes = vec![0u8; 12_288];
+    let parts: &[(usize, &[u8])] = &[
+        (0, b"ta\xb7;\xde,\xce\xcaDUCK\xe7\x03"),
+        (52, b"v2.0.0"),
+        (84, b"d54cbbe3df"),
+        (124, b"4\xfd\x1a\x9b@\x8fRf\xb1P\x8e\x15A;\x83p"),
+    ];
+    for (at, part) in parts {
+        bytes[*at..*at + part.len()].copy_from_slice(part);
+    }
+    let dir = Dir::new("newer");
+    let path = dir.file("newer.duckdb");
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(Engine::open(&path), Err(Error::NewerStorage)));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }

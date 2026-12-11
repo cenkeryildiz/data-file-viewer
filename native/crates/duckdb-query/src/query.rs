@@ -37,6 +37,13 @@ pub struct QueryResult {
     pub truncated: bool,
 }
 
+/// G1: a result held as a session temp table (see `Engine::hold_query`).
+#[derive(Debug, Clone, Copy)]
+pub struct Held {
+    pub rows: usize,
+    pub truncated: bool,
+}
+
 /// Query results for the exact native protocol, independent of the display JSON API.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WireQueryResult {
@@ -99,6 +106,48 @@ pub enum ChartAxis {
     Dates,
     /// A numeric column against another: x ascending, rows lacking either value left out and counted.
     Values,
+}
+
+/// G3: the viewer's chart read. A time or number axis over `max_points` is reduced to
+/// [`CHART_BUCKETS`] x buckets instead of refused; `range` (epoch ms for time, the number for values)
+/// narrows the read to a zoomed view, so detail returns once the view holds few enough points.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChartReduce {
+    pub range: Option<(f64, f64)>,
+}
+
+/// About one bucket per two pixels of a 4K-wide plot; each holds three values per series.
+pub const CHART_BUCKETS: usize = 2000;
+
+/// Equal-width buckets of `key` (a numeric expression on the x column `x`) over `sql`'s rows: per
+/// bucket the first x, then each series' mean, min and max, so a one-row spike stays visible.
+/// helpers_echarts.R `.bucket_reduce()` mirrors this formula; change both together.
+pub fn bucket_sql(sql: &str, x: &str, key: &str, y_columns: &[&str], buckets: usize) -> String {
+    let aggs = y_columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let y = format!("try_cast({} as double)", quote_ident(c));
+            format!(
+                "system.main.avg({y}) as {}, system.main.min({y}) as \"_dfv_min_{i}\", system.main.max({y}) as \"_dfv_max_{i}\"",
+                quote_ident(c)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "with _c as (select *, {key} as \"_dfv_k\" from ({sql}) as _s), \
+         _r as (select system.main.min(\"_dfv_k\") as _lo, system.main.max(\"_dfv_k\") as _hi from _c) \
+         select system.main.min({x}) as {x}, {aggs} from _c, _r \
+         group by case when _hi > _lo then system.main.least({last}, system.main.floor(cast(\"_dfv_k\" - _lo as double) * {buckets} / cast(_hi - _lo as double))) end \
+         order by 1 asc",
+        last = buckets - 1
+    )
+}
+
+/// The bucket key of a time axis, in the epoch milliseconds the chart view positions points by.
+fn time_key(x: &str) -> String {
+    format!("system.main.epoch_ms(cast({x} as timestamp))")
 }
 
 /// How many non-null values a chart samples before deciding a text column can be a time axis, and how
@@ -416,6 +465,98 @@ impl Engine {
         Ok((result, sorted))
     }
 
+    /// G1: run user SQL once into a session temp table, so a large result stays columnar inside DuckDB
+    /// (bounded by the engine memory limit; spill is off) and only the rows a window shows are converted.
+    /// `Ok(None)`: this statement cannot be held (an inspection statement, or a result DuckDB will not
+    /// store as a table, such as duplicate column names); the caller uses the in-memory path.
+    pub fn hold_query(&self, sql: &str, max_rows: usize, table: &str) -> Result<Option<Held>, Error> {
+        validate_sql_size(sql)?;
+        self.assert_read_sql(sql)?;
+        if inspection_sql(sql) != sql {
+            return Ok(None);
+        }
+        self.hold_authorised(sql, max_rows, table)
+    }
+
+    /// [`Self::hold_query`] of the whole result sorted by one column; returns the sorted SQL too.
+    pub fn hold_sorted_query(
+        &self,
+        base_sql: &str,
+        column: &str,
+        direction: Direction,
+        max_rows: usize,
+        table: &str,
+    ) -> Result<Option<(Held, String)>, Error> {
+        let sorted = self.sorted_sql(base_sql, column, direction)?;
+        Ok(self.hold_authorised(&sorted, max_rows, table)?.map(|held| (held, sorted)))
+    }
+
+    fn hold_authorised(&self, sql: &str, max_rows: usize, table: &str) -> Result<Option<Held>, Error> {
+        // One past the cap, as in read_query_once: it tells "exactly max_rows" from "there were more".
+        let limit = if max_rows > 0 {
+            let n = max_rows
+                .checked_add(1)
+                .ok_or_else(|| Error::Invalid("The row limit is too large.".into()))?;
+            format!(" limit {n}")
+        } else {
+            String::new()
+        };
+        let create = format!(
+            "create temp table {} as select * from {} as _held{limit}",
+            quote_ident(table),
+            wrap_as_subquery(&strip_trailing_semicolon(sql))
+        );
+        match self.guarded(|| self.conn.execute_batch(&create).map_err(Error::from)) {
+            Ok(()) => {}
+            Err(e @ (Error::Interrupted | Error::TimedOut | Error::SourceChanged | Error::Policy(_) | Error::MemoryLimit(_))) => {
+                self.drop_held(table);
+                return Err(e);
+            }
+            // A shape the table path cannot store; the in-memory path reports any real query error.
+            Err(_) => {
+                self.drop_held(table);
+                return Ok(None);
+            }
+        }
+        let stored = self
+            .conn
+            .query_row(&format!("select count(*) from temp.main.{}", quote_ident(table)), [], |r| r.get::<_, i64>(0))
+            .map_err(Error::from)
+            .and_then(|n| usize::try_from(n).map_err(|_| Error::Engine("Invalid row count.".into())));
+        let stored = match stored {
+            Ok(n) => n,
+            Err(e) => {
+                self.drop_held(table);
+                return Err(e);
+            }
+        };
+        let truncated = max_rows > 0 && stored > max_rows;
+        Ok(Some(Held {
+            rows: if truncated { max_rows } else { stored },
+            truncated,
+        }))
+    }
+
+    /// Rows `[offset, offset + len)` of a held result, in the order it was stored. A fresh CTAS table has
+    /// contiguous row ids in insertion order (insertion order is preserved), so `rowid` is the row number.
+    pub fn read_held(&self, table: &str, offset: usize, len: usize) -> Result<WireQueryResult, Error> {
+        let end = offset
+            .checked_add(len)
+            .ok_or_else(|| Error::Invalid("The page offset is too large.".into()))?;
+        let sql = format!(
+            "select * from temp.main.{} where rowid >= {offset} and rowid < {end} order by rowid",
+            quote_ident(table)
+        );
+        self.guarded(|| self.wire_once(&sql, 0))
+    }
+
+    /// Releasing twice is harmless; a closed session drops its temp tables with its connection.
+    pub fn drop_held(&self, table: &str) {
+        let _ = self
+            .conn
+            .execute_batch(&format!("drop table if exists temp.main.{}", quote_ident(table)));
+    }
+
     fn wire_once(&self, sql: &str, max_rows: usize) -> Result<WireQueryResult, Error> {
         let (result, columns) = self.read_query_once(sql, max_rows, true)?;
         Ok(WireQueryResult {
@@ -449,7 +590,7 @@ impl Engine {
             )?)
         }) {
             Ok(n) => Ok(Some(n)),
-            Err(Error::Engine(_)) => Ok(None),
+            Err(Error::Engine(_) | Error::MemoryLimit(_)) => Ok(None),
             Err(other) => Err(other),
         }
     }
@@ -724,7 +865,8 @@ impl Engine {
         ys: &str,
         y_columns: &[&str],
         max_points: usize,
-    ) -> Result<(WireQueryResult, XAxis, Option<String>), Error> {
+        reduce: Option<ChartReduce>,
+    ) -> Result<(WireQueryResult, XAxis, Option<String>, Option<i64>), Error> {
         let ty: String = self.conn.query_row(
             &format!("describe select {x} from {source} as _t"),
             [],
@@ -777,11 +919,50 @@ impl Engine {
                 if left_out == 1 { "" } else { "s" }
             )
         });
-        Ok((
-            self.guarded(|| self.wire_once(&sql, max_points))?,
-            XAxis::Value,
-            note,
-        ))
+        let key = format!("try_cast({x} as double)");
+        let (rows, total) = self.chart_rows(&sql, x, Some(&key), y_columns, max_points, reduce)?;
+        Ok((rows, XAxis::Value, note, total))
+    }
+
+    /// The chart's rows: exact when they fit `max_points`; otherwise, with `reduce` and a numeric
+    /// `key`, x buckets plus the number of points they stand for. Without either, the capped read as
+    /// before, which the viewer refuses rather than drawing a prefix.
+    fn chart_rows(
+        &self,
+        sql: &str,
+        x: &str,
+        key: Option<&str>,
+        y_columns: &[&str],
+        max_points: usize,
+        reduce: Option<ChartReduce>,
+    ) -> Result<(WireQueryResult, Option<i64>), Error> {
+        let (Some(view), Some(key)) = (reduce, key) else {
+            return Ok((self.guarded(|| self.wire_once(sql, max_points))?, None));
+        };
+        let sql = match view.range {
+            Some((lo, hi)) => format!(
+                "select * from ({sql}) as _view where {key} between {lo:e} and {hi:e} order by 1 asc"
+            ),
+            None => sql.to_owned(),
+        };
+        // shortcut: an over-cap view is read once exactly before it is reduced; count first if that
+        // first read shows up in profiles of million-point charts.
+        let exact = self.guarded(|| self.wire_once(&sql, max_points))?;
+        if !exact.truncated {
+            return Ok((exact, None));
+        }
+        self.guarded(|| {
+            let total: i64 = self.conn.query_row(
+                &format!("select system.main.count(*) from ({sql}) as _n"),
+                [],
+                |r| r.get(0),
+            )?;
+            let reduced = self.wire_once(
+                &bucket_sql(&sql, x, key, y_columns, CHART_BUCKETS),
+                CHART_BUCKETS,
+            )?;
+            Ok((reduced, Some(total)))
+        })
     }
 
     /// Explicit axes preserve the query's rows and limit; date interpretation checks every value.
@@ -793,10 +974,29 @@ impl Engine {
         max_points: usize,
         axis: ChartAxis,
     ) -> Result<(WireQueryResult, XAxis, Option<String>), Error> {
+        let (rows, axis, note, _) =
+            self.run_chart_view_wire(base_sql, x_column, y_columns, max_points, axis, None)?;
+        Ok((rows, axis, note))
+    }
+
+    /// [`Self::run_chart_query_axis_wire`] with G3 reduction: the fourth value is the number of points
+    /// a reduced result stands for, `None` when the rows are exact.
+    pub fn run_chart_view_wire(
+        &self,
+        base_sql: &str,
+        x_column: &str,
+        y_columns: &[&str],
+        max_points: usize,
+        axis: ChartAxis,
+        reduce: Option<ChartReduce>,
+    ) -> Result<(WireQueryResult, XAxis, Option<String>, Option<i64>), Error> {
         if let ChartAxis::Automatic { text, category } = axis {
-            let (rows, axis) = self
-                .run_chart_query_wire(base_sql, x_column, y_columns, text, max_points, category)?;
-            return Ok((rows, axis, None));
+            let (sql, axis) = self.chart_sql(base_sql, x_column, y_columns, text, category)?;
+            let x = quote_ident(x_column);
+            let key = (axis == XAxis::Time).then(|| time_key(&x));
+            let (rows, total) =
+                self.chart_rows(&sql, &x, key.as_deref(), y_columns, max_points, reduce)?;
+            return Ok((rows, axis, None, total));
         }
         validate_sql_size(base_sql)?;
         self.assert_read_sql(base_sql)?;
@@ -824,6 +1024,7 @@ impl Engine {
                 self.guarded(|| self.wire_once(&sql, max_points))?,
                 XAxis::Category,
                 None,
+                None,
             ));
         }
         if y_columns.contains(&x_column) {
@@ -835,7 +1036,7 @@ impl Engine {
         }
         let x = quote_ident(x_column);
         if matches!(axis, ChartAxis::Values) {
-            return self.value_axis_chart(&source, &x, &ys, y_columns, max_points);
+            return self.value_axis_chart(&source, &x, &ys, y_columns, max_points, reduce);
         }
         let ty: String = self.conn.query_row(
             &format!("describe select {x} from {source} as _t"),
@@ -918,10 +1119,13 @@ impl Engine {
         let sql = format!(
             "select {expr} as {x}, {ys} from {source} as _chart where {expr} is not null order by 1 asc"
         );
+        let key = time_key(&x);
+        let (rows, total) = self.chart_rows(&sql, &x, Some(&key), y_columns, max_points, reduce)?;
         Ok((
-            self.guarded(|| self.wire_once(&sql, max_points))?,
+            rows,
             XAxis::Time,
             if note.is_empty() { None } else { Some(note) },
+            total,
         ))
     }
 }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { DuckDbFile } from '../src/duckdbConnection';
-import { readerThreads, restrictQueryEngine, validateSqlSize, validateResultSize, QueryPolicyError, ReadSqlPolicy } from '../src/queryPolicy';
+import { NO_DEADLINE_MS, queryLimitsFrom, readerThreads, restrictQueryEngine, validateSqlSize, validateResultSize, QueryPolicyError, ReadSqlPolicy } from '../src/queryPolicy';
 
 test('SQL payload budget uses bytes and rejects invalid values before native access', () => {
   for (const value of [null, [], {}, '', ' ', 'é'.repeat(131073)]) assert.throws(() => validateSqlSize(value), QueryPolicyError);
@@ -165,4 +165,13 @@ test('persisted catalog macros cannot read an external sentinel during dataset s
     await file?.dispose();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('query limit settings: defaults keep the fixed values, memory splits four ways, 0 means no deadline', () => {
+  assert.deepEqual(queryLimitsFrom({}, 10), { memoryMb: 512, threads: 5, deadlineMs: 90_000 });
+  assert.deepEqual(queryLimitsFrom({ memoryMb: 8192, threads: 3, timeoutSeconds: 0 }, 10), { memoryMb: 2048, threads: 3, deadlineMs: NO_DEADLINE_MS });
+  // Out of range or hand-edited garbage: clamped to the bounds the worker accepts, never refused at open.
+  assert.deepEqual(queryLimitsFrom({ memoryMb: 1, threads: 64, timeoutSeconds: 0.2 }, 8), { memoryMb: 64, threads: 8, deadlineMs: 1_000 });
+  assert.deepEqual(queryLimitsFrom({ memoryMb: '4GB', threads: -1, timeoutSeconds: 'x' }, 1), { memoryMb: 512, threads: 1, deadlineMs: 90_000 });
+  assert.equal(queryLimitsFrom({ timeoutSeconds: 1e12 }, 4).deadlineMs, 2_147_000_000);
 });

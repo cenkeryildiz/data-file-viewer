@@ -26,8 +26,8 @@ export function inspectCoverage({ manifest, queryProtocol, nativeSource }) {
   const advertised = unique(names(capabilities[1], /^"([A-Za-z][A-Za-z0-9]*)"$/));
   const call = nativeSource.match(/\n    fn call\b([\s\S]*?)\n    fn discard\b/);
   assert.ok(call, 'Cannot locate native call dispatch');
-  // rustfmt fixes outer method-arm indentation; nested argument matches must not count as dispatch.
-  const arms = [...call[1].matchAll(/^ {12}("[A-Za-z][A-Za-z0-9]*"(?:\s*\|\s*"[A-Za-z][A-Za-z0-9]*")*)\s*=>/gm)];
+  // rustfmt fixes the method-arm indentation (inside call()'s result closure); nested argument matches must not count as dispatch.
+  const arms = [...call[1].matchAll(/^ {16}("[A-Za-z][A-Za-z0-9]*"(?:\s*\|\s*"[A-Za-z][A-Za-z0-9]*")*)\s*=>/gm)];
   const dispatch = unique(arms.flatMap(m => [...m[1].matchAll(/"([A-Za-z][A-Za-z0-9]*)"/g)].map(n => n[1])));
   assert.deepEqual(dispatch, advertised, 'Native capabilities and real outer dispatch arms differ');
   return { expectedReads: reads.length, coveredReads: reads.filter(name => advertised.includes(name)), missingReads: reads.filter(name => !advertised.includes(name)) };

@@ -29,6 +29,15 @@ pub struct Entry {
     pub data: Arc<[u8]>,
     session: String,
     query: Option<QueryIndex>,
+    held: Option<HeldEntry>,
+}
+
+/// G1: a result held as a session temp table; its rows live in DuckDB, under the engine memory limit.
+pub(crate) struct HeldEntry {
+    pub table: String,
+    pub rows: usize,
+    pub truncated: bool,
+    pub sql: String,
 }
 
 // Leave room for the page envelope in the 32 MiB protocol frame.
@@ -143,7 +152,12 @@ impl QueryIndex {
 
 impl Entry {
     fn held_bytes(&self) -> usize {
-        self.data.len() + self.query.as_ref().map_or(0, QueryIndex::held_bytes)
+        self.data.len()
+            + self.query.as_ref().map_or(0, QueryIndex::held_bytes)
+            + self.held.as_ref().map_or(0, |h| h.sql.len() + h.table.len())
+    }
+    pub(crate) fn held(&self) -> Option<&HeldEntry> {
+        self.held.as_ref()
     }
     pub(crate) fn query_page(&self, offset: usize, length: usize) -> Result<QueryPage, ErrorBody> {
         let invalid = || ErrorBody::new(WORKER_FAILED, "The result resource is invalid.");
@@ -207,7 +221,12 @@ impl Resources {
         revision: u64,
         data: Arc<[u8]>,
     ) -> Result<String, ErrorBody> {
-        self.insert(session, revision, data, None)
+        self.insert(session, revision, data, None, None)
+    }
+
+    /// Refuses (never evicts) when full, like every other handle.
+    pub(crate) fn add_held(&mut self, session: &str, revision: u64, held: HeldEntry) -> Result<String, ErrorBody> {
+        self.insert(session, revision, Arc::from(&[][..]), None, Some(held))
     }
 
     pub(crate) fn add_query(
@@ -229,7 +248,7 @@ impl Resources {
             .min(MAX_QUERY_BYTES);
         let (data, index) = QueryIndex::encode(result, sql, limit)?;
         check()?;
-        self.insert(session, revision, data, Some(index))
+        self.insert(session, revision, data, Some(index), None)
     }
 
     fn insert(
@@ -238,10 +257,12 @@ impl Resources {
         revision: u64,
         data: Arc<[u8]>,
         query: Option<QueryIndex>,
+        held: Option<HeldEntry>,
     ) -> Result<String, ErrorBody> {
         let bytes = data
             .len()
             .checked_add(query.as_ref().map_or(0, QueryIndex::held_bytes))
+            .and_then(|n| n.checked_add(held.as_ref().map_or(0, |h| h.sql.len() + h.table.len())))
             .ok_or_else(full)?;
         if self.entries.len() >= self.limits.max_count
             || bytes > self.limits.max_bytes.saturating_sub(self.held)
@@ -258,6 +279,7 @@ impl Resources {
                 data,
                 session: session.to_owned(),
                 query,
+                held,
             },
         );
         Ok(handle)

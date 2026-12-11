@@ -3,6 +3,14 @@ import test from 'node:test';
 import { QueryPolicyError } from '../src/queryPolicy';
 import { validateQueryMessage, validateTableFilters } from '../src/queryMessages';
 
+test('webview edits cannot carry validation consent or host callbacks', () => {
+  const edit = { command: 'updateCell', column: 'A', rowValues: { A: 1 }, newValue: 9 };
+  assert.doesNotThrow(() => validateQueryMessage(edit));
+  for (const field of ['validation_confirmation', 'validation_override', 'confirmed', 'confirmValidation']) {
+    assert.throws(() => validateQueryMessage({ ...edit, [field]: 'forged' }), QueryPolicyError);
+  }
+});
+
 test('message boundary refuses malformed, oversized and invalid enum values', () => {
   for (const message of [null, [], 'runQuery', {}, { command: 'unknown' },
     { command: 'runQuery', sql: {} }, { command: 'runQuery', sql: 'é'.repeat(140000) },

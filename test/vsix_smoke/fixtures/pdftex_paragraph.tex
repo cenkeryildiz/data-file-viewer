@@ -1,0 +1,10 @@
+% Synthetic justified paragraph with a first-line indent and a separate obstacle/footer.
+\documentclass{article}
+\usepackage[paperwidth=420pt,paperheight=500pt,margin=50pt]{geometry}
+\pagestyle{empty}
+\setlength{\parindent}{15pt}
+\begin{document}
+Typesetting systems justify every line by stretching the spaces between words, which is why a pdfTeX page is written as many short fragments with small adjustments between them. Waves, Tomatoes, AVAVA and Yellow Toys show the pair kerning that a naive text extractor sees as separate pieces of one word. The quick brown fox jumps over the lazy dog while a vexing wizard quickly judges five boxing marathons for the final prize.\par
+\vspace{80pt}
+\noindent A second short line stays untouched.
+\end{document}

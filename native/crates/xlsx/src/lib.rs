@@ -1,6 +1,7 @@
 //! D3.8 spreadsheet reads for the native table worker (standalone crate; not wired to a worker).
 pub mod budget;
 pub mod sheet_tables;
+pub mod validation;
 pub mod xlsx_read;
 
 use sheet_tables::{Cell, DetectOptions, SheetTable, detect_tables};

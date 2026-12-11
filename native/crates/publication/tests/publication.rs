@@ -684,20 +684,24 @@ fn stale_source_alias_hardlink_symlink_and_fifo_destinations_are_refused() {
     .unwrap();
     for t in [&alias, &protected] {
         let l = guarded.lock(t).unwrap();
-        assert_eq!(
-            guarded.publish(&l, NEW, None).err().unwrap().reason,
-            "protected_destination"
+        // macOS may canonicalise a hard link to its other name; that is refused first, also unwritten.
+        let reason = guarded.publish(&l, NEW, None).err().unwrap().reason;
+        assert!(
+            matches!(reason, "protected_destination" | "destination_alias_changed"),
+            "{reason}"
         );
     }
+    let single = out.join("single-name.bin");
+    fs::write(&single, OLD).unwrap();
     let by_path = Publisher::new(
         &dir.join("receipts"),
         Protection {
-            paths: vec![protected.clone()],
+            paths: vec![single.clone()],
             identities: vec![],
         },
     )
     .unwrap();
-    let l = by_path.lock(&protected).unwrap();
+    let l = by_path.lock(&single).unwrap();
     assert_eq!(
         by_path.publish(&l, NEW, None).err().unwrap().reason,
         "protected_destination"
@@ -706,9 +710,10 @@ fn stale_source_alias_hardlink_symlink_and_fifo_destinations_are_refused() {
     // A hardlinked destination that is not protected is still refused: rename would detach the other name.
     let unprotected = Publisher::new(&dir.join("receipts"), Protection::default()).unwrap();
     let l = unprotected.lock(&alias).unwrap();
-    assert_eq!(
-        unprotected.publish(&l, NEW, None).err().unwrap().reason,
-        "destination_hardlinked"
+    let reason = unprotected.publish(&l, NEW, None).err().unwrap().reason;
+    assert!(
+        matches!(reason, "destination_hardlinked" | "destination_alias_changed"),
+        "{reason}"
     );
     assert_eq!(fs::read(&protected).unwrap(), OLD);
 

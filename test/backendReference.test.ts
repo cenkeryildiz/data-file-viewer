@@ -13,10 +13,10 @@ import { READ_METHODS } from '../src/queryProtocol';
 import { ViewerFile } from '../src/viewerFile';
 
 // Compilation checks every old public member/signature in both directions.
-// The optional notice sink is the only deliberate addition to the raw shape.
+// The optional notice sink and the native-only windowed-result members (G1) are the only deliberate additions to the raw shape.
 type Assert<T extends true> = T;
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
-type PreservedMembers = Assert<Same<keyof Omit<DocumentFile, 'onSaveNotice'>, keyof DuckDbFile>>;
+type PreservedMembers = Assert<Same<keyof Omit<DocumentFile, 'onSaveNotice' | 'runQueryWindowed' | 'runSortedQueryWindowed' | 'readResultWindow' | 'releaseResultWindow'>, keyof DuckDbFile>>;
 type PublicReference = Pick<DuckDbFile, keyof DuckDbFile>;
 type PreservedToReference = Assert<DocumentFile extends PublicReference ? true : false>;
 type PreservedFromReference = Assert<PublicReference extends DocumentFile ? true : false>;
@@ -45,6 +45,17 @@ function latch() {
   const promise = new Promise<void>(resolve => { release = resolve; });
   return { promise, release };
 }
+
+test('reference backend refuses native-only workbooks before creating a database', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dfv-native-workbook-refusal-'));
+  try {
+    for (const extension of ['xlsb', 'ods', 'xls']) {
+      const file = join(dir, `sample.${extension}`);
+      await assert.rejects(rawReferenceBackend.open(file), /require the native data reader/);
+      await assert.rejects(readFile(file), (e: any) => e.code === 'ENOENT');
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 
 test('reference contract and adapter dependency graphs exclude host/PDF imports', async () => {
   const sourceRoot = resolve('src');
@@ -84,6 +95,10 @@ test('provider opens and reopens through captured production adapter with fresh 
   await writeFile(path, 'id,value\n1,10\n2,20\n');
   const original = await readFile(path);
   const originalOpen = referenceBackend.open;
+  const window = vscodeStub.window as any;
+  const originalInput = window.showInputBox;
+  let passwordPrompt: any;
+  window.showInputBox = async (options: unknown) => { passwordPrompt = options; return undefined; };
   const calls: Parameters<BackendFactory['open']>[] = [];
   referenceBackend.open = (...args) => { calls.push(args); return originalOpen(...args); };
   let document: DuckDBDocument | undefined;
@@ -92,6 +107,10 @@ test('provider opens and reopens through captured production adapter with fresh 
     const provider = new DuckDBEditorProvider({ extensionUri: vscodeStub.Uri.file(process.cwd()) } as any);
     document = await provider.openCustomDocument(vscodeStub.Uri.file(path) as any);
     assert.equal(calls.length, 1);
+    assert.equal(await calls[0][2]?.requestWorkbookPassword?.(false), undefined);
+    assert.equal(passwordPrompt.password, true);
+    assert.match(passwordPrompt.prompt, /does not verify encrypted package integrity/);
+    assert.equal(passwordPrompt.validateInput('ü'.repeat(513)) !== undefined, true);
     assert.equal(document.backend, referenceBackend);
     assert.ok(document.file instanceof ViewerFile, 'production still uses the restricted worker/trusted writer wrapper');
     for (const method of READ_METHODS) assert.equal(typeof document.file[method], 'function', method);
@@ -117,6 +136,8 @@ test('provider opens and reopens through captured production adapter with fresh 
     assert.deepEqual(await readFile(path), original);
   } finally {
     referenceBackend.open = originalOpen;
+    if (originalInput === undefined) delete window.showInputBox;
+    else window.showInputBox = originalInput;
     document?.dispose();
     settings.clear();
     await rm(dir, { recursive: true, force: true });

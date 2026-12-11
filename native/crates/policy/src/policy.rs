@@ -101,7 +101,62 @@ pub fn validate_sql_value(sql: &Value) -> Result<&str, PolicyError> {
 /// Half the cores, never fewer than one: a runaway query can take at most half the machine until the
 /// parent's deadline stops it. Computed per machine, not fixed.
 pub fn reader_threads() -> usize {
-    reader_threads_for(std::thread::available_parallelism().map_or(1, usize::from))
+    engine_limits().threads
+}
+fn machine_cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// "No deadline" (the setting's 0): the longest timer the host can arm, about 24.8 days.
+pub const NO_DEADLINE_MS: u64 = 2_147_000_000;
+
+/// One worker's engine limits (G2), chosen by the host when it starts the worker from the user's
+/// settings and fixed for the process; webview messages never reach them. Unset = the defaults below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineLimits {
+    /// DuckDB `memory_limit` of every engine in this worker, in MB (10^6 bytes, DuckDB's `MB`).
+    pub memory_mb: u32,
+    pub threads: usize,
+    /// Longest request deadline, also the engine's interrupt timer.
+    pub deadline_ms: u64,
+}
+impl EngineLimits {
+    pub fn defaults() -> Self {
+        Self {
+            memory_mb: 512,
+            threads: reader_threads_for(machine_cores()),
+            deadline_ms: QUERY_LIMITS.deadline_ms,
+        }
+    }
+    /// Bounds the host must stay within; anything else is refused at start, not clamped silently.
+    pub fn validate(self) -> Result<Self, String> {
+        if !(64..=1_048_576).contains(&self.memory_mb) {
+            return Err("memory must be between 64 and 1048576 MB".into());
+        }
+        if !(1..=machine_cores()).contains(&self.threads) {
+            return Err(format!("threads must be between 1 and {}", machine_cores()));
+        }
+        if !(1_000..=NO_DEADLINE_MS).contains(&self.deadline_ms) {
+            return Err(format!(
+                "deadline must be between 1000 and {NO_DEADLINE_MS} ms"
+            ));
+        }
+        Ok(self)
+    }
+}
+static ENGINE_LIMITS: std::sync::OnceLock<EngineLimits> = std::sync::OnceLock::new();
+/// Set once, at worker start, before any engine opens; a second call is refused.
+pub fn set_engine_limits(limits: EngineLimits) -> Result<(), String> {
+    ENGINE_LIMITS
+        .set(limits.validate()?)
+        .map_err(|_| "engine limits are already set".to_owned())
+}
+pub fn engine_limits() -> EngineLimits {
+    *ENGINE_LIMITS.get_or_init(EngineLimits::defaults)
+}
+/// `memory_limit` / `Config::max_memory` text for [`engine_limits`].
+pub fn reader_memory() -> String {
+    format!("{}MB", engine_limits().memory_mb)
 }
 pub fn reader_threads_for(cores: usize) -> usize {
     (cores / 2).max(1)
@@ -112,7 +167,7 @@ pub fn reader_threads_for(cores: usize) -> usize {
 /// `lock_configuration` is last so none of the earlier settings can be reopened. This is an engine
 /// capability restriction, not a sandbox for native-code exploits. With the native DuckDB API the same
 /// names may instead be applied through `Config` before open; the resulting settings must be identical.
-pub fn engine_restrictions(paths: &[&str], threads: usize) -> Vec<String> {
+pub fn engine_restrictions(paths: &[&str], threads: usize, memory_mb: u32) -> Vec<String> {
     let literals = paths
         .iter()
         .map(|p| format!("'{}'", p.replace('\'', "''")))
@@ -124,7 +179,7 @@ pub fn engine_restrictions(paths: &[&str], threads: usize) -> Vec<String> {
         "set autoload_known_extensions = false".into(),
         "set allow_persistent_secrets = false".into(),
         "set enable_external_access = false".into(),
-        "set memory_limit = '512MB'".into(),
+        format!("set memory_limit = '{memory_mb}MB'"),
         format!("set threads = {threads}"),
         "set max_temp_directory_size = '0B'".into(),
         "set enable_logging = false".into(),
@@ -132,17 +187,19 @@ pub fn engine_restrictions(paths: &[&str], threads: usize) -> Vec<String> {
     ]
 }
 /// Settings the engine must read back from `duckdb_settings()` after the lock-down (name, value).
-/// `threads` is `reader_threads()` and is checked separately.
+/// `threads` and `memory_limit` depend on [`engine_limits`] and are checked separately.
 pub const LOCKED_SETTING_READBACK: [(&str, &str); 2] = [
     ("enable_external_access", "false"),
     ("max_temp_directory_size", "0 bytes"),
 ];
 /// Statements that must fail once locked; the engine should self-test them at startup.
-pub const MUST_FAIL_AFTER_LOCK: [&str; 4] = [
+pub const MUST_FAIL_AFTER_LOCK: [&str; 6] = [
     "set enable_external_access=true",
     "set lock_configuration=false",
     "set autoload_known_extensions=true",
     "set allowed_paths=['/']",
+    "set memory_limit='1TB'",
+    "set threads=1",
 ];
 
 fn js_str(v: Option<&Value>) -> String {
@@ -884,18 +941,21 @@ mod tests {
 
     #[test]
     fn engine_policy_locks_capabilities_bounds_memory_and_disables_spill() {
-        let sql = engine_restrictions(&["/data/a.csv", "/data/o'brien.csv"], 5);
+        let sql = engine_restrictions(&["/data/a.csv", "/data/o'brien.csv"], 5, 300);
         assert_eq!(
             sql[0],
             "set allowed_paths = ['/data/a.csv','/data/o''brien.csv']"
         );
-        assert_eq!(engine_restrictions(&[], 1)[0], "set allowed_paths = []");
+        assert_eq!(
+            engine_restrictions(&[], 1, 512)[0],
+            "set allowed_paths = []"
+        );
         for needed in [
             "set autoinstall_known_extensions = false",
             "set autoload_known_extensions = false",
             "set allow_persistent_secrets = false",
             "set enable_external_access = false",
-            "set memory_limit = '512MB'",
+            "set memory_limit = '300MB'",
             "set threads = 5",
             "set max_temp_directory_size = '0B'",
             "set enable_logging = false",
@@ -934,6 +994,44 @@ mod tests {
             [1, 1, 1, 5, 5]
         );
         assert!(reader_threads() >= 1);
+    }
+
+    #[test]
+    fn engine_limits_default_to_the_fixed_values_and_refuse_out_of_range_settings() {
+        let d = EngineLimits::defaults();
+        assert_eq!(
+            (d.memory_mb, d.deadline_ms),
+            (512, QUERY_LIMITS.deadline_ms)
+        );
+        assert_eq!(d.threads, reader_threads_for(machine_cores()));
+        assert!(d.validate().is_ok());
+        for bad in [
+            EngineLimits { memory_mb: 63, ..d },
+            EngineLimits { threads: 0, ..d },
+            EngineLimits {
+                threads: machine_cores() + 1,
+                ..d
+            },
+            EngineLimits {
+                deadline_ms: 999,
+                ..d
+            },
+            EngineLimits {
+                deadline_ms: NO_DEADLINE_MS + 1,
+                ..d
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert!(
+            EngineLimits {
+                deadline_ms: NO_DEADLINE_MS,
+                memory_mb: 64,
+                threads: 1
+            }
+            .validate()
+            .is_ok()
+        );
     }
 
     #[test]

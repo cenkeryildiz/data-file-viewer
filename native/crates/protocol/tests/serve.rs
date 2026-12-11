@@ -276,6 +276,8 @@ fn error_codes_match_the_draft_schema_enum() {
         "already_open",
         "policy_refused",
         "read_only",
+        "password_required",
+        "wrong_password",
         "stale_source",
         "queue_full",
         "runtime_busy",

@@ -34,6 +34,37 @@ async function openHost(path: string) {
 
 const byCommand = (posted: Posted[], command: string) => posted.filter(m => m.command === command);
 
+test('validation confirmation uses the trusted modal and rechecks Safe Mode, trust and disposal', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dfv-validation-host-'));
+  const host = await openHost(await workbook(dir));
+  const window = vscodeStub.window as any, workspace = vscodeStub.workspace as any;
+  const originalWarning = window.showWarningMessage, originalTrust = workspace.isTrusted;
+  const review = { cell: 'A2', rules: [{ id: 'a'.repeat(64), description: 'type: whole; formula1: 1; formula2: 5' }] };
+  let prompts = 0;
+  try {
+    host.document.safeMode = false; workspace.isTrusted = true;
+    window.showWarningMessage = async (_title: string, options: any, action: string) => {
+      prompts++; assert.equal(options.modal, true); assert.match(options.detail, /formula2: 5/); return action;
+    };
+    const confirm = host.document.file.confirmXlsxValidation!;
+    assert.equal(await confirm(review), true);
+    host.document.safeMode = true;
+    assert.equal(await confirm(review), false);
+    host.document.safeMode = false; workspace.isTrusted = false;
+    assert.equal(await confirm(review), false);
+    assert.equal(prompts, 1);
+    workspace.isTrusted = true;
+    let answer!: (value: string) => void;
+    window.showWarningMessage = () => new Promise<string>(resolve => { answer = resolve; });
+    const pending = confirm(review);
+    host.document.dispose(); answer('Save anyway');
+    assert.equal(await pending, false);
+  } finally {
+    window.showWarningMessage = originalWarning; workspace.isTrusted = originalTrust;
+    host.document.dispose(); await rm(dir, { recursive: true, force: true });
+  }
+});
+
 async function workbook(dir: string, name = 'book.xlsx', marker = 'A') {
   return xlsxFile(join(dir, name), [
     { name: 'Data', rows: [['id', 'value'], ...Array.from({ length: 50 }, (_, i) => [i, `${marker}${i}`])] },

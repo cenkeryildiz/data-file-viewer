@@ -198,7 +198,9 @@ test('the webview shim blocks formula tools and any edit kind the engine does no
     let caps: (v: any) => any = v => v;
     const win: any = { addEventListener: (n: string, f: any) => (listeners[n] ??= []).push(f), toast: (m: string) => toasts.push(m) };
     win.globalThis = win;
-    win.document = { querySelectorAll: (sel: string) => els[sel] ?? [] };
+    const tools: any[] = [];
+    win.PDFUI = { addTool: (id: string) => tools.push(id) };
+    win.document = { querySelectorAll: (sel: string) => els[sel] ?? [], createElement: () => ({ ...el(), append() {} }), getElementById: () => ({ append() {} }) };
     win.acquireVsCodeApi = () => ({ postMessage: async (m: any) => {
       const r = (await t.send(m.op, m.params)) as any;
       const value = m.op === 'get_capabilities' ? caps(r.value) : r.value;

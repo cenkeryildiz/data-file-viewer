@@ -2,6 +2,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor/gridcraft"]
 
 [workspace.package]
 version = "0.0.0"

@@ -53,7 +53,7 @@ import {
   type SqlitePlan,
 } from './sqliteTypes';
 
-import type { PreparationMetrics, SheetPreparationState, SheetPreparationStatus, StatsKind, QueryResult, DetectedSheetTable, DetectedTableFilterOperator, DetectedTableFilter, DetectedTableSort, DetectedTableQueryResult, QueryDiff, EditabilityInfo, TopValuesStats, DescriptiveStats, FileKind, DuckDbFileOpenOptions, SheetTableMode, NumberLocaleReport, TextDecisionCache } from './backend/types';
+import type { PreparationMetrics, SheetPreparationState, SheetPreparationStatus, StatsKind, QueryResult, DetectedSheetTable, DetectedTableFilterOperator, DetectedTableFilter, DetectedTableSort, DetectedTableQueryResult, QueryDiff, EditabilityInfo, TopValuesStats, DescriptiveStats, FileKind, DuckDbFileOpenOptions, SheetTableMode, NumberLocaleReport, TextDecisionCache, FormulaInspection } from './backend/types';
 export type { PreparationMetrics, PreparationPhase, SheetPreparationState, SheetPreparationStatus, StatsKind, QueryResult, DetectedSheetTable, DetectedTableFilterOperator, DetectedTableFilter, DetectedTableSort, DetectedTableQueryResult, QueryDiff, EditabilityInfo, TopValuesStats, DescriptiveStats, FileKind, DuckDbFileOpenOptions, SheetTableMode, NumberLocaleReport, TextDecisionCache } from './backend/types';
 
 /** Corrections exactly as the detector takes them; anything malformed is dropped, not guessed at. */
@@ -1338,6 +1338,7 @@ function classifyForStats(typeId: DuckDBTypeId): StatsKind {
 }
 
 export class DuckDbFile {
+  confirmXlsxValidation?: import('./backend/types').DocumentFile['confirmXlsxValidation'];
   private readPolicy?: ReadSqlPolicy;
   private discardAfterWrite = false;
   private openedSha256?: string;
@@ -1466,6 +1467,9 @@ export class DuckDbFile {
   }
 
   static async open(path: string, forceKind?: FileKind, options?: DuckDbFileOpenOptions): Promise<DuckDbFile> {
+    if (['xlsb', 'ods', 'xls'].includes(forceKind ?? extname(path).slice(1).toLowerCase())) {
+      throw new Error('These workbook formats require the native data reader.');
+    }
     let sheetCatalogMs: number | undefined;
     // kdb+ files are extensionless (see kdbParser.ts) so they can't be
     // sniffed by suffix like every other kind below -- the caller (the
@@ -4351,6 +4355,11 @@ export class DuckDbFile {
    * reads still has that hash, so the located row is known to be the row of
    * the bytes being patched. No SQL is taken from the caller.
    */
+  /** B2 is native-only: the reference backend has no formula parser and says so rather than guessing. */
+  async inspectXlsxFormula(_sheet: string, _cell: string): Promise<FormulaInspection> {
+    throw new Error('The formula inspector needs the native workbook reader.');
+  }
+
   async locateXlsxEdit(
     table: string,
     column: string,
@@ -4395,6 +4404,7 @@ export class DuckDbFile {
       expectedCurrent: rowValues[column],
       newValue,
       verbatim: true,
+      confirmValidation: this.confirmXlsxValidation,
     });
     // An uncached sheet is `read_xlsx(...)`, re-read on every query, so the
     // next one already sees the file as it now is. A cached one is a table,
@@ -4432,6 +4442,45 @@ export class DuckDbFile {
       }
     }
     return 1;
+  }
+
+  /**
+   * B6: replace a flat file's table with `sql` -- that whole table plus calculated
+   * columns -- and save it through the same staged write-back as a cell edit.
+   * Only a flat file can take a new column this way: its save rewrites the whole
+   * file from the table. A workbook, SQLite or DuckDB file is refused unchanged.
+   */
+  async insertComputedColumns(table: string, sql: string, onStatus?: (message: string) => void): Promise<void> {
+    if (this.isReadOnly()) throw new Error(`"${basename(this.path)}" is open read-only, so it cannot be edited.`);
+    if (!this.isFlatFileKind() || table !== this.mainObjectName) {
+      throw new QueryPolicyError(`Calculated columns can be saved into CSV, Parquet, Arrow and Feather files only. "${basename(this.path)}" was not changed.`);
+    }
+    if (!this.materialized) onStatus?.('Preparing file for editing…');
+    await this.materializeIfNeeded();
+    const target = quoteIdent(table);
+    const staged = quoteIdent(`${table}__dfv_columns`);
+    await this.connection.run('begin transaction');
+    try {
+      await this.connection.run(`create table ${staged} as ${stripTrailingSemicolon(sql)}`);
+      const counts = (await this.connection.runAndReadAll(
+        `select (select count(*) from ${target}), (select count(*) from ${staged})`)).getRows()[0].map(Number);
+      // A set-returning expression (unnest) would add rows that belong to no row of the file.
+      if (counts[0] !== counts[1]) throw new QueryPolicyError(`The calculated columns gave ${counts[1]} rows for ${counts[0]} rows in the file, so nothing was saved.`);
+      await this.connection.run(`drop table ${target}`);
+      await this.connection.run(`alter table ${staged} rename to ${target}`);
+      onStatus?.('Saving…');
+      await this.writeBackFlatFile();
+    } catch (err) {
+      await this.connection.run('rollback').catch(() => undefined);
+      throw err;
+    }
+    try {
+      await this.connection.run('commit');
+    } catch {
+      await this.connection.run('rollback').catch(() => undefined);
+      this.editsBlocked = true;
+      this.lateWarnings.push(`The columns were saved to the file, but "${table}" could not be updated to match — further editing is disabled until you reopen the file.`);
+    }
   }
 
   /**

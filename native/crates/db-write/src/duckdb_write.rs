@@ -1,7 +1,7 @@
 //! A DuckDB edit commits in a private snapshot, then publishes back to the original dataset path.
 //! A descriptor-owned source lock and read-only connection stay alive through publication and receipt.
 use dfv_table_duckdb::duckdb::quote_ident;
-use dfv_table_policy::{engine_restrictions, reader_threads};
+use dfv_table_policy::{engine_limits, engine_restrictions, reader_memory};
 use dfv_table_publication::{
     Identity, PublishError, Publisher, Receipt, SourceState, WriterLock, digest_reader,
 };
@@ -116,11 +116,11 @@ pub enum Outcome {
 }
 
 fn open(path: &Path, access: AccessMode) -> Result<Connection, Error> {
-    let threads = reader_threads();
+    let limits = engine_limits();
     let config = Config::default()
         .access_mode(access)?
-        .threads(threads as i64)?
-        .max_memory("512MB")?
+        .threads(limits.threads as i64)?
+        .max_memory(&reader_memory())?
         .enable_external_access(false)?
         .enable_autoload_extension(false)?
         .with("autoinstall_known_extensions", "false")?
@@ -131,7 +131,10 @@ fn open(path: &Path, access: AccessMode) -> Result<Connection, Error> {
         .ok_or_else(|| Error::Invalid("The database path is not UTF-8.".into()))?;
     // No external readers are needed: leave allowed_paths empty and apply every other restriction.
     // DuckDB forbids changing allowed_paths once external access has already been disabled at open.
-    for statement in engine_restrictions(&[text], threads).into_iter().skip(1) {
+    for statement in engine_restrictions(&[text], limits.threads, limits.memory_mb)
+        .into_iter()
+        .skip(1)
+    {
         connection.execute_batch(&statement)?;
     }
     Ok(connection)
@@ -330,6 +333,61 @@ fn parameter(value: &Value) -> Result<(String, Value), Error> {
         }
         _ => Ok(("?".into(), value.clone())),
     }
+}
+/// The host sends what the grid shows: wide integers, decimals, dates and times as text, and a whole-number
+/// DOUBLE as an integer. Gives each such value its column's own type, only when nothing is lost either way;
+/// [`update_cell`] itself never coerces.
+pub fn from_display(plan: &Plan, mut edit: CellEdit) -> Result<CellEdit, Error> {
+    let table = plan
+        .tables
+        .iter()
+        .find(|t| t.schema == edit.schema && t.name == edit.table)
+        .ok_or(Error::SchemaChanged)?;
+    let connection = Connection::open_in_memory()?;
+    let convert = |name: &str, value: &Value| match table.columns.iter().find(|c| c.name == name) {
+        Some(column) => typed(&connection, &column.data_type, value),
+        None => Ok(value.clone()), // refused by update_cell
+    };
+    edit.value = convert(&edit.column, &edit.value)?;
+    for (name, value) in &mut edit.row {
+        *value = convert(name, value)?;
+    }
+    Ok(edit)
+}
+fn typed(connection: &Connection, data_type: &str, value: &Value) -> Result<Value, Error> {
+    const EXACT: i128 = 1 << 53;
+    Ok(match (value, data_type) {
+        (Value::HugeInt(n), "DOUBLE") if n.abs() <= EXACT => Value::Double(*n as f64),
+        (Value::HugeInt(n), "FLOAT") if *n as f32 as i128 == *n => Value::Float(*n as f32),
+        (Value::Double(n), "FLOAT") if f64::from(*n as f32) == *n => Value::Float(*n as f32),
+        (
+            Value::Text(_),
+            "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT"
+            | "UINTEGER" | "UBIGINT" | "UHUGEINT" | "FLOAT" | "DOUBLE" | "DATE" | "TIME"
+            | "TIMESTAMP" | "TIMESTAMP_S" | "TIMESTAMP_MS" | "TIMESTAMP_NS",
+        ) => cast(connection, data_type, value)?,
+        (Value::Text(_), decimal) if decimal.starts_with("DECIMAL(") => {
+            cast(connection, data_type, value)?
+        }
+        _ => value.clone(),
+    })
+}
+/// `data_type` is DuckDB's own name for a stored column's type, never caller text.
+fn cast(connection: &Connection, data_type: &str, value: &Value) -> Result<Value, Error> {
+    let mut row = rows(
+        connection,
+        &format!(
+            "select try_cast(?1 as {data_type}), try_cast(?1 as {data_type})::varchar is not distinct from ?1"
+        ),
+        std::slice::from_ref(value),
+        2,
+    )?
+    .pop()
+    .ok_or(Error::InexactValue)?;
+    if row.pop() != Some(Value::Boolean(true)) {
+        return Err(Error::InexactValue);
+    }
+    row.pop().ok_or(Error::InexactValue)
 }
 fn scalar(value: &Value) -> bool {
     matches!(

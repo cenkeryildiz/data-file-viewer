@@ -20,6 +20,11 @@ export class ChartPanel {
   private ready = false;
   /** Held until the view says it is listening -- see reveal(). */
   private pending: unknown;
+  /**
+   * G3: re-reads a reduced chart for a zoomed x range (undefined = the whole axis) and returns the
+   * `chartRange` message to post. Set by whoever drew the chart; undefined when its rows are exact.
+   */
+  rerun: ((range: [number, number] | undefined) => Promise<object>) | undefined;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -96,7 +101,16 @@ export class ChartPanel {
 </body>
 </html>`;
 
-    const sub = panel.webview.onDidReceiveMessage((m: { command?: string }) => {
+    const sub = panel.webview.onDidReceiveMessage((m: { command?: string; seq?: unknown; range?: unknown }) => {
+      if (m?.command === 'chartZoom') {
+        // From the webview, so checked: a sequence number to echo, and a finite low..high range or none.
+        const rerun = this.rerun;
+        const r = m.range;
+        const range = Array.isArray(r) && r.length === 2 && r.every(Number.isFinite) && r[0] <= r[1] ? [r[0], r[1]] as [number, number] : undefined;
+        if (!rerun || !Number.isSafeInteger(m.seq) || (r != null && !range)) return;
+        void rerun(range).then(reply => this.panel === panel && panel.webview.postMessage({ ...reply, seq: m.seq })).catch(() => undefined);
+        return;
+      }
       if (m?.command !== 'ready') return;
       this.ready = true;
       if (this.pending !== undefined) {

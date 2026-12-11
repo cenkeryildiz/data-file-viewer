@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://data-file-viewer.invalid/schema/table/v1/latex-table.v1.schema.json",
+  "x-dfv-version": 1,
+  "title": "Captured SQL result clipboard request and completion",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "token"
+      ],
+      "properties": {
+        "command": {
+          "const": "copyResultLatex"
+        },
+        "token": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "requestId": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "token",
+        "success"
+      ],
+      "properties": {
+        "command": {
+          "const": "copyResultLatexResult"
+        },
+        "token": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "requestId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "success": {
+          "type": "boolean"
+        }
+      }
+    }
+  ]
+}

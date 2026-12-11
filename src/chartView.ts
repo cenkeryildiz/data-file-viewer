@@ -24,7 +24,7 @@ import {
 // registers every chart type and component and took a bundle from 468 KB to
 // 1.5 MB. This registers the line chart and the components actually used
 // below, and nothing else.
-import { DETAIL_POINT_LIMIT, countVisiblePoints, zoomBounds, detailStyle, type ZoomRange } from './chartDetail';
+import { DETAIL_POINT_LIMIT, countVisiblePoints, zoomBounds, detailStyle, seriesColumns, type ZoomRange } from './chartDetail';
 import * as echarts from 'echarts/core';
 import { LineChart, ScatterChart } from 'echarts/charts';
 import {
@@ -73,8 +73,13 @@ type ChartMessage =
       frequency?: SeriesFrequency | null;
       truncated: boolean;
       maxPoints: number;
+      // G3: set when the rows are x buckets (x, then mean/min/max per series) standing for this many points.
+      reducedFrom?: number;
     }
+  // G3: the host's answer to a chartZoom, matched to it by `seq`.
+  | { command: 'chartRange'; seq: number; columns?: string[]; rows?: unknown[][]; truncated?: boolean; reducedFrom?: number; error?: string }
   | { command: 'chartError'; message: string };
+type RangeMessage = Extract<ChartMessage, { command: 'chartRange' }>;
 
 // Series colours are scales::hue_pal()(n), exactly as the R scripts assign them
 // (build_hue_color_map): see huePalette() in chartSpec.ts. The palette depends
@@ -188,6 +193,13 @@ canvasEl.addEventListener('dblclick', (event) => {
 
 let chart: echarts.ECharts | undefined;
 
+// G3: a reduced chart re-reads its zoomed range. Every zoom and every new chart takes a new sequence
+// number, so a reply to anything older is dropped rather than drawn over the current view.
+let zoomSeq = 0;
+let zoomTimer: ReturnType<typeof setTimeout> | undefined;
+let applyRange: ((reply: RangeMessage) => void) | undefined;
+const ZOOM_SETTLE_MS = 250;
+
 /**
  * The mark the plot is drawn with. Deliberately NOT carried across plots --
  * render() puts it back to 'line', so clicking a column always starts from the
@@ -241,6 +253,8 @@ function resetZoom(): void {
 }
 
 function showMessage(text: string): void {
+  clearTimeout(zoomTimer);
+  applyRange = undefined;
   chart?.dispose();
   chart = undefined;
   buildSeries = undefined;
@@ -337,6 +351,9 @@ function escapeHtml(text: unknown): string {
 }
 
 function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
+  zoomSeq += 1;
+  clearTimeout(zoomTimer);
+  applyRange = undefined;
   if (message.truncated) {
     // Refused, not truncated. runChartQuery strips the preview's LIMIT so the
     // chart is of the whole series; drawing the first N here would put back
@@ -382,39 +399,65 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     previousLabel = label;
     return label;
   };
-  const xs = message.rows.map((row) => row[xIndex]);
-  const labels = isCategory ? toCategoryLabels(xs) : [];
+  const labels = isCategory ? toCategoryLabels(message.rows.map((row) => row[xIndex])) : [];
 
-  // Built once and reused for both marks: only the style fields seriesShape
+  // G3: x buckets stand in for a view with more points than the cap. A zoom re-reads the range, so
+  // detail returns as it narrows; only a reduced chart ever asks.
+  const zoomable = message.reducedFrom !== undefined;
+  let reducedFrom = message.reducedFrom;
+  // Built once per read and reused for both marks: only the style fields seriesShape
   // owns differ between a line and a scatter, and re-deriving the points on
   // every toggle would walk every row again for a change of stroke.
-  const data = message.yColumns.map((name) => {
-    const yIndex = message.columns.indexOf(name);
-    const ys = yIndex < 0 ? [] : message.rows.map((row) => row[yIndex]);
+  const read = (columns: readonly string[], rows: unknown[][], reduced: boolean) => {
+    const xs = rows.map((row) => row[xIndex]);
     // Gaps stay in the DATA as nulls -- dropping the point would move the
     // series in x, not just close a hole. Whether the line bridges them is a
     // rendering choice, and seriesShape() makes it (connectNulls, matching R).
-    return isCategory ? toCategoryValues(ys) : isValue ? toValuePoints(xs, ys) : toSeriesPoints(xs, ys);
-  });
+    const at = (index: number) => {
+      const ys = index < 0 ? [] : rows.map((row) => row[index]);
+      return isCategory ? toCategoryValues(ys) : isValue ? toValuePoints(xs, ys) : toSeriesPoints(xs, ys);
+    };
+    const where = seriesColumns(columns, message.yColumns, reduced);
+    return {
+      data: where.map((c) => at(c.mean)),
+      // A reduced series' band: each bucket's min and max, so a spike the mean hides is still drawn.
+      low: where.map((c) => (c.min < 0 ? [] : at(c.min))),
+      high: where.map((c) => (c.max < 0 ? [] : at(c.max))),
+    };
+  };
+  let { data, low, high } = read(message.columns, message.rows, zoomable);
 
-  const positions = data.map(points => points.flatMap((point, index) => {
+  const positionsOf = (series: typeof data) => series.map(points => points.flatMap((point, index) => {
     const x = Array.isArray(point) ? point[0] : index;
     const y = Array.isArray(point) ? point[1] : point;
     return y != null && Number.isFinite(y) ? [x] : [];
   }).sort((a, b) => a - b));
-  let detailShown = positions.reduce((n, xs) => n + xs.length, 0) <= DETAIL_POINT_LIMIT;
+  let positions = positionsOf(data);
+  // Bucket means are not stored values, so a reduced view never offers exact hover.
+  let detailShown = !zoomable && positions.reduce((n, xs) => n + xs.length, 0) <= DETAIL_POINT_LIMIT;
 
   const palette = huePalette(message.yColumns.length);
+  const band = (id: string, name: string, points: unknown[], forMode: ChartMode, colour: string) => {
+    const shape = seriesShape(forMode, colour) as { lineStyle?: object; itemStyle?: object };
+    return {
+      id, name, data: points, ...shape, ...detailStyle(forMode, false), silent: true,
+      lineStyle: { ...shape.lineStyle, opacity: 0.35 }, itemStyle: { ...shape.itemStyle, opacity: 0.35 },
+    };
+  };
   buildSeries = (forMode: ChartMode) =>
-    message.yColumns.map((name, i) => ({
-      id: `data-${i}`,
-      name,
-      data: data[i],
-      ...seriesShape(forMode, palette[i]),
-      // Dense scatter views use canvas batching; detail uses individual
-      // symbols for hover. Keep every observation without sampling.
-      ...detailStyle(forMode, detailShown),
-    }));
+    message.yColumns.flatMap((name, i) => [
+      {
+        id: `data-${i}`,
+        name,
+        data: data[i],
+        ...seriesShape(forMode, palette[i]),
+        // Dense scatter views use canvas batching; detail uses individual
+        // symbols for hover. Keep every observation without sampling.
+        ...detailStyle(forMode, detailShown),
+      },
+      // Same name, so the legend shows and toggles a series and its band together.
+      ...(low[i].length ? [band(`min-${i}`, name, low[i], forMode, palette[i]), band(`max-${i}`, name, high[i], forMode, palette[i])] : []),
+    ]);
 
   // A new plot is a new question, so the mark goes back to the line the R
   // scripts draw rather than inheriting the last chart's toggle.
@@ -430,16 +473,23 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
 
   canvasEl.textContent = '';
   readoutEl.hidden = true;
-  const points = `${drawn.toLocaleString()} point${drawn === 1 ? '' : 's'}`;
-  const heading =
-    message.yColumns.length === 1
-      ? `${message.yColumns[0]} by ${message.xColumn} — ${points}`
-      : `${message.yColumns.length} series by ${message.xColumn} — ${points}`;
-  titleEl.textContent = message.note ? `${heading} (${message.note})` : heading;
-  const hintEl = document.createElement('span');
-  hintEl.className = 'chart-hint';
-  hintEl.textContent = 'drag to zoom · scroll to zoom · double-click to reset';
-  titleEl.appendChild(hintEl);
+  // `count` is the points drawn, or for a reduced view the buckets drawn.
+  const setHeading = (count: number, problem?: string) => {
+    const points = reducedFrom !== undefined
+      ? `${reducedFrom.toLocaleString()} points, reduced to ${count.toLocaleString()} x buckets (min, max and mean); zoom in for exact values`
+      : `${count.toLocaleString()} point${count === 1 ? '' : 's'}${zoomable ? ' in view' : ''}`;
+    const heading =
+      message.yColumns.length === 1
+        ? `${message.yColumns[0]} by ${message.xColumn} — ${points}`
+        : `${message.yColumns.length} series by ${message.xColumn} — ${points}`;
+    const notes = [message.note, problem].filter(Boolean).join('; ');
+    titleEl.textContent = notes ? `${heading} (${notes})` : heading;
+    const hintEl = document.createElement('span');
+    hintEl.className = 'chart-hint';
+    hintEl.textContent = 'drag to zoom · scroll to zoom · double-click to reset';
+    titleEl.appendChild(hintEl);
+  };
+  setHeading(zoomable ? message.rows.length : drawn);
   toolsEl.hidden = false;
 
   chart?.dispose();
@@ -450,8 +500,9 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   // outermost ones sit just inside the ends of the axis.
   // From `data`, not from the series: the extents are a property of the points,
   // and toggling the mark must not move an axis.
+  // The band too: a reduced view's axis must reach the spikes, not only the means.
   const yExtent = finiteExtent(
-    data.flat().map((point) => (Array.isArray(point) ? point[1] : (point as number | null)))
+    [...data, ...low, ...high].flat().map((point) => (Array.isArray(point) ? point[1] : (point as number | null)))
   );
   const yRange = yExtent ? padValueRange(yExtent) : undefined;
   const yBreaks = yExtent ? evenBreaks(yExtent.lo, yExtent.hi, Y_TICKS) : undefined;
@@ -661,7 +712,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     if (!chart) return;
     const visible = positions.reduce((n, xs, i) =>
       n + (selected[message.yColumns[i]] === false ? 0 : countVisiblePoints(xs, visibleRange)), 0);
-    const want = visible <= DETAIL_POINT_LIMIT;
+    const want = reducedFrom === undefined && visible <= DETAIL_POINT_LIMIT;
     if (want === detailShown) return;
     detailShown = want;
     if (!want) { chart.dispatchAction({ type: 'hideTip' }); readoutEl.hidden = true; }
@@ -732,7 +783,30 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     visibleRange = zoomBounds(params as ZoomRange, fullRange, visibleRange, isCategory);
     corner = undefined;
     syncDetail();
+    if (!zoomable) return;
+    // Once the gesture settles: the whole axis again after a reset, otherwise the visible range.
+    clearTimeout(zoomTimer);
+    const seq = ++zoomSeq;
+    const range = visibleRange[0] <= fullRange[0] && visibleRange[1] >= fullRange[1] ? null : visibleRange;
+    zoomTimer = setTimeout(() => vscode.postMessage({ command: 'chartZoom', seq, range }), ZOOM_SETTLE_MS);
   });
+  applyRange = (reply) => {
+    if (reply.seq !== zoomSeq || !chart) return;
+    if (reply.error || reply.truncated || !reply.columns || !reply.rows) {
+      setHeading(reducedFrom !== undefined ? data[0]?.length ?? 0 : data.reduce((n, p) => n + p.length, 0),
+        `zoom not re-read: ${reply.error ?? 'too many points'}`);
+      return;
+    }
+    reducedFrom = reply.reducedFrom;
+    ({ data, low, high } = read(reply.columns, reply.rows, reducedFrom !== undefined));
+    positions = positionsOf(data);
+    corner = undefined;
+    // replaceMerge keeps the zoom, brush and legend selection, as the mark toggle does.
+    chart.setOption({ series: buildSeries!(mode) }, { replaceMerge: 'series' });
+    armBrush();
+    setHeading(reducedFrom !== undefined ? reply.rows.length : data.reduce((n, p) => n + p.length, 0));
+    syncDetail();
+  };
   chart.on('legendselectchanged', (params: unknown) => {
     selected = (params as { selected: Record<string, boolean> }).selected;
     corner = undefined;
@@ -745,6 +819,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
 window.addEventListener('message', (event: MessageEvent<ChartMessage>) => {
   const message = event.data;
   if (message.command === 'chart') render(message);
+  else if (message.command === 'chartRange') applyRange?.(message);
   else if (message.command === 'chartError') showMessage(message.message);
 });
 

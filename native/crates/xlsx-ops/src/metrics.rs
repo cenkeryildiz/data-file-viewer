@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 /// Accounted decoded payload retained as SQL tables, not DuckDB allocator usage or worker RSS.
-pub const CACHE_MAX_BYTES: u64 = 64 << 20;
+pub const CACHE_MAX_BYTES: u64 = 128 << 20;
 
 #[derive(Clone, Default)]
 struct Phase {

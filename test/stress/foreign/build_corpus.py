@@ -326,7 +326,8 @@ def build_duckdb_python() -> None:
     path = OUT / "duckdb-python.duckdb"
     if path.exists():
         path.unlink()
-    con = duckdb.connect(str(path))
+    # DuckDB 2.0 defaults to a storage format the viewer's 1.5 engine refuses; pin the readable one.
+    con = duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0"})
     con.execute(
         """
         create table data (id INTEGER, label VARCHAR, amount DOUBLE, day DATE, flag BOOLEAN)

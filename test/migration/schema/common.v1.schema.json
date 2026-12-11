@@ -756,6 +756,9 @@
         "arrow",
         "feather",
         "xlsx",
+        "xlsb",
+        "ods",
+        "xls",
         "kdb"
       ]
     },

@@ -32,6 +32,12 @@ export interface VirtualWindow {
   bottomSpacerPx: number;
 }
 
+/**
+ * G1: tallest scroll content the grid creates. Chromium caps an element near 33.5M px, which 25 px rows
+ * reach at about 1.3M rows; above this height the scrollbar maps proportionally onto the rows instead.
+ */
+export const MAX_SCROLL_PX = 8_000_000;
+
 export function computeVirtualWindow(options: {
   scrollTop: number;
   viewportHeight: number;
@@ -46,6 +52,7 @@ export function computeVirtualWindow(options: {
   // rendered row and a hidden or collapsed grid legitimately measures zero.
   const rowHeight = options.rowHeight > 0 ? options.rowHeight : 1;
   const viewportHeight = options.viewportHeight > 0 ? options.viewportHeight : 400;
+  if (rowCount * rowHeight > MAX_SCROLL_PX) return scaledWindow(scrollTop, viewportHeight, rowHeight, rowCount, overscan);
 
   const end = Math.min(rowCount, Math.ceil((scrollTop + viewportHeight) / rowHeight) + overscan);
   // `start` is clamped against `end`, not just against zero. Without the upper
@@ -66,4 +73,21 @@ export function computeVirtualWindow(options: {
     // full scroll height exactly -- which is what keeps the scrollbar honest.
     bottomSpacerPx: (rowCount - end) * rowHeight,
   };
+}
+
+/**
+ * Proportional mapping for results taller than MAX_SCROLL_PX: the scroll fraction picks the first visible
+ * row, which is drawn exactly at scrollTop, and the spacers keep the total height at MAX_SCROLL_PX.
+ */
+function scaledWindow(scrollTop: number, viewportHeight: number, rowHeight: number, rowCount: number, overscan: number): VirtualWindow {
+  const visible = Math.ceil(viewportHeight / rowHeight);
+  const top = Math.min(Math.max(0, scrollTop), MAX_SCROLL_PX - viewportHeight);
+  const fraction = top / Math.max(1, MAX_SCROLL_PX - viewportHeight);
+  const firstRow = Math.round(fraction * Math.max(0, rowCount - visible));
+  // Rows above the first visible one, limited so the top spacer is never negative.
+  const above = Math.min(overscan, firstRow, Math.floor(top / rowHeight));
+  const start = firstRow - above;
+  const end = Math.min(rowCount, firstRow + visible + overscan);
+  const topSpacerPx = top - above * rowHeight;
+  return { start, end, topSpacerPx, bottomSpacerPx: Math.max(0, MAX_SCROLL_PX - topSpacerPx - (end - start) * rowHeight) };
 }

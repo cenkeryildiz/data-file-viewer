@@ -21,11 +21,36 @@ const MAX_RESOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_PENDING_REQUESTS = 65; // Native scheduler: 64 queued plus one active request.
 const CONTROL_SLOTS = 4;
 const READ_WATCHDOG_MS = 30000 + 5000;
-const EDITS = new Set(['annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'page.rotate', 'page.delete', 'page.reorder', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker']);
+const EDITS = new Set(['annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review',
+  'page.header_footer', 'page.remove_header_footer', 'page.watermark', 'page.remove_watermark',
+  'privacy.metadata', 'privacy.remove_hidden', 'privacy.redact',
+  'link.add', 'link.set', 'link.delete',
+  'bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote',
+  'page.rotate', 'page.delete', 'page.reorder', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker', 'formula.insert', 'formula.replace', 'formula.replace_pdftex']);
 const MUTATIONS = new Set(['apply_edit', 'commit_edit', 'undo', 'redo', 'revert_to_saved', 'export_verified', 'create_backup']);
-const READS = new Set(['get_capabilities', 'get_state', 'get_document_info', 'get_navigation', 'get_page_links', 'get_page_text', 'get_page_lines', 'search_page', 'list_annotations', 'get_font', 'render_page', 'start_search', 'read_search', 'cancel_search', 'cancel_edit', 'prepare_edit', 'probe_text', 'get_block', 'analyze_formula', 'prepare_formula', 'mark_saved', 'list_recoveries', ...MUTATIONS]);
-const CONTROLS = new Set(['cancel_request', 'cancel_search', 'cancel_edit', 'release_resource', 'close_document', 'shutdown']);
+const READS = new Set(['get_capabilities', 'get_state', 'get_document_info', 'get_navigation', 'get_page_links', 'get_page_text', 'get_page_lines', 'search_page', 'list_annotations', 'get_font', 'render_page', 'start_search', 'read_search', 'cancel_search', 'start_outline_analysis', 'read_outline_analysis', 'cancel_outline_analysis', 'cancel_edit', 'prepare_edit', 'probe_text', 'get_block', 'list_formulas', 'analyze_formula', 'prepare_formula', 'mark_saved', 'list_recoveries', ...MUTATIONS]);
+const CONTROLS = new Set(['cancel_request', 'cancel_search', 'cancel_outline_analysis', 'cancel_edit', 'release_resource', 'close_document', 'shutdown']);
 const UNTIMED = new Set([...MUTATIONS, 'mark_saved', 'open_document', 'restore_backup', 'close_document', 'delete_backup', 'shutdown']);
+// R-GATE: each PDF tool group ships with its release stage (plan section 1: P1 0.3.0 … P5 0.7.0). Internal, not a user setting;
+// a stage release adds its number to RELEASED_STAGES and changes nothing else. Unreleased groups are refused here (also as raw
+// apply_edit) and dropped from get_capabilities; `tools` are the toolbar selectors pdfEditorProvider hides. Refill, notes/marks,
+// page operations, search, export and recovery shipped in 0.1.x and are not gated.
+export const RELEASED_STAGES = new Set<number>();
+export const TOOL_STAGES: Record<string, { stage: number; ops: string[]; tools: string }> = {
+  formula: { stage: 1, ops: ['formula.insert', 'formula.replace', 'formula.replace_pdftex', 'list_formulas', 'analyze_formula', 'prepare_formula'], tools: '#formula-insert,#formula-edit,#formula-toggle' },
+  drawing: { stage: 3, ops: ['annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review'], tools: '#drawing-tools,[data-drawing-tools]' },
+  bookmarks: { stage: 3, ops: ['bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote'], tools: '#bookmark-tools' },
+  links: { stage: 3, ops: ['link.add', 'link.set', 'link.delete'], tools: '#link-tools' },
+  header_footer: { stage: 4, ops: ['page.header_footer', 'page.remove_header_footer'], tools: '#page-mark-tools' },
+  watermark: { stage: 4, ops: ['page.watermark', 'page.remove_watermark'], tools: '#page-mark-tools' },
+  word_count: { stage: 4, ops: [], tools: '#word-count-tool' }, // counts in the webview from get_page_lines (0.1.x); hidden only
+  anonymise_redact: { stage: 5, ops: ['privacy.metadata', 'privacy.remove_hidden', 'privacy.redact'], tools: '#privacy-tools' },
+  recovery_cleanup: { stage: 5, ops: ['list_obsolete_recoveries', 'discard_obsolete_recoveries'], tools: '#cleanup-recoveries' },
+};
+const unreleasedGroups = () => Object.values(TOOL_STAGES).filter(g => !RELEASED_STAGES.has(g.stage));
+const unreleased = (op: unknown) => typeof op === 'string' && unreleasedGroups().some(g => g.ops.includes(op));
+/** Toolbar selectors of every unreleased group, for the webview's hiding style. */
+export const unreleasedTools = () => [...new Set(unreleasedGroups().map(g => g.tools))].join(',');
 const STATUSES: Record<string, number> = { SESSION_CLOSED: 409, STALE_REVISION: 409, STALE_GEOMETRY: 409, CANCELLED: 409, REFUSED: 422, INTEGRITY_FAILED: 422, HISTORY_LIMIT: 422, RECOVERY_FAILED: 500, PROTOCOL_ERROR: 400, NOT_FOUND: 404, INVALID_ARGUMENT: 400, UNAVAILABLE: 503, VERSION_GONE: 410, RESOURCE_LIMIT: 413, TIMEOUT: 504 };
 
 type Err = Error & { code?: string; reason?: string; status?: number; details?: any; engineCode?: string };
@@ -172,7 +197,7 @@ class Worker extends EventEmitter {
   }
 }
 
-export async function createPdfHost(context: vscode.ExtensionContext, sourceUri: vscode.Uri): Promise<PdfHost> {
+export async function createPdfHost(context: vscode.ExtensionContext, sourceUri: vscode.Uri, formulaEnabled: () => boolean = () => false): Promise<PdfHost> {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('The PDF editor currently supports macOS on Apple silicon (arm64) only.');
   const executable = path.join(context.extensionPath, 'media', 'pdf', 'bin', 'dfv-pdf');
   const source = sourceUri.fsPath;
@@ -226,6 +251,9 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
   function request(op: string, params: unknown = {}): Promise<unknown> {
     if (disposed) return Promise.reject(hostError('SESSION_CLOSED', 'The PDF host is closed.', { status: 409 }));
     const p = (params ?? {}) as Record<string, any>;
+    const gated = op === 'apply_edit' ? p.command?.kind : op;
+    if (unreleased(gated))
+      return Promise.reject(hostError('REFUSED', `${gated} is not available in this release of Data File Viewer.`, { reason: 'tool_not_released', status: 422 }));
     if (!EDITS.has(op) && !MUTATIONS.has(op) && op !== 'restore_recovery' && op !== 'mark_saved') return dispatch(op, p);
     if (needsRestart) return dispatch(op, p);
     let release: () => void;
@@ -245,6 +273,26 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
     if (needsRestart) {
       try { await recover(); } catch (e) { throw hostError('WORKER_UNAVAILABLE', `The PDF worker could not be restarted: ${(e as Error).message}`, { status: 503 }); }
       throw hostError('WORKER_RESTARTED', 'The PDF worker stopped and was restarted. The document was reopened from the original file; edits not exported or backed up are lost. Check recovered sessions before continuing.', { status: 503 });
+    }
+    if (op === 'list_obsolete_recoveries' || op === 'discard_obsolete_recoveries') {
+      const listed = await worker.request('list_recoveries', { params: { sweep: false } });
+      const records = listed.recoveries.filter((r: any) => Number.isSafeInteger(r.bytes) && r.bytes >= 0);
+      if (op === 'list_obsolete_recoveries') return { recoveries: records.map((r: any) => ({ backup_id: r.backup_id, source_name: r.source_name, created: r.created, bytes: r.bytes, fingerprint: r.fingerprint })) };
+      const approved = params.recoveries;
+      if (!Array.isArray(approved) || !approved.length || approved.length > 256
+        || new Set(approved.map(r => r?.backup_id)).size !== approved.length
+        || approved.some(r => !records.some((v: any) => v.backup_id === r?.backup_id && v.created === r.created && v.bytes === r.bytes && v.fingerprint === r.fingerprint)))
+        throw failure(hostError('STALE_REVISION', 'The recoverable sessions changed. Review the cleanup again.', { reason: 'recovery_changed' }));
+      let count = 0, bytes = 0;
+      try {
+        for (const r of approved) {
+          const removed = await worker.request('delete_backup', { params: { backup_id: r.backup_id, cleanup: { created: r.created, bytes: r.bytes, fingerprint: r.fingerprint } } });
+          if (removed.deleted) { count++; bytes += r.bytes; }
+        }
+      } catch {
+        throw failure(hostError('REFUSED', `Removed ${count} recovery session(s), freeing ${bytes} bytes. Cleanup stopped because a remaining record could not be safely removed.`, { reason: 'recovery_cleanup_incomplete' }));
+      }
+      return { count, bytes };
     }
     if (['list_drafts', 'checkpoint_draft', 'discard_draft'].includes(op)) {
       const info = await request('get_document_info') as any;
@@ -285,6 +333,8 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
     let method = op, args: Record<string, any> = { ...params };
     if (op === 'get_math_capabilities') return { available: false, reason: 'Native formula editing is not implemented.' };
     if (op === 'get_block') { method = 'read_block'; args.page_no = args.page; delete args.page; args.block_id = args.block; delete args.block; }
+    if ((op.startsWith('formula.') || op === 'list_formulas' || (op === 'apply_edit' && typeof args.command?.kind === 'string' && args.command.kind.startsWith('formula.'))) && !formulaEnabled())
+      throw failure(hostError('REFUSED', 'Enable Formula Editing in Data File Viewer settings to use formula tools.', { reason: 'formula_editing_disabled', status: 422 }));
     if (EDITS.has(op)) {
       // The viewer's `kind` is the mark type (Highlight/Underline/StrikeOut) and belongs in the engine's `mark`;
       // the command's own `kind` is the edit kind. Both revision spellings are frame fields, not command fields.
@@ -307,6 +357,11 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
     try {
       const result = await w.request(method, { sessionId, params: args, ...(MUTATIONS.has(method) ? { expectedRevision } : {}) });
       let value = result;
+      if (method === 'get_capabilities') {
+        const keep = (kind: string) => !unreleased(kind) && (formulaEnabled() || !kind.startsWith('formula.'));
+        value = { ...result, edit_kinds: (result.edit_kinds ?? []).filter(keep) };
+        for (const list of ['methods', 'operations']) if (Array.isArray(result[list])) value[list] = result[list].filter(keep);
+      }
       if (result?.resource) {
         const r = result.resource;
         if (!Number.isSafeInteger(r.length) || r.length < 0 || r.length > MAX_RESOURCE_BYTES) {

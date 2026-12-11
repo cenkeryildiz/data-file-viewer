@@ -8,6 +8,9 @@ export interface RangeSnapshot {
   context: ResultRangeContext;
   sql: string;
   result: QueryResult;
+  /** Original query capture; worksheet range expansion must not change what Copy as LaTeX exports. */
+  readonly resultForCopy?: QueryResult;
+  readonly originalSql?: string;
   worksheet?: string;
 }
 

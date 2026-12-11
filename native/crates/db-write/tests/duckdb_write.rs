@@ -29,6 +29,11 @@ impl Fixture {
         writer::update_cell(&publisher, &lock, &plan, edit, self.dir.path())
     }
 }
+impl Fixture {
+    fn display_edit(&self, edit: CellEdit) -> Result<Outcome, Error> {
+        self.edit(&writer::from_display(&writer::plan(&self.path)?, edit)?)
+    }
+}
 fn edit(column: &str, value: Value, row: Vec<(&str, Value)>) -> CellEdit {
     CellEdit {
         schema: "main".into(),
@@ -542,5 +547,68 @@ mod processes {
             .map(|id| publisher.status(&id))
             .collect();
         assert!(states.contains(&Status::Unconfirmed), "{states:?}");
+    }
+}
+
+/// The host sends grid values: wide integers, decimals, dates and times as text, whole DOUBLEs as integers.
+#[test]
+fn displayed_values_take_their_column_type_or_refuse() {
+    const SQL: &str = "create table t(id bigint,s varchar,x double,f float,d date,ts timestamp,m decimal(9,2),tm time,h hugeint);
+        insert into t values(1,'a',30.0,1.5,'2020-01-31','2020-01-31 10:00:00.25',12.50,'10:11:12',99999999999999999999)";
+    let text = |v: &str| Value::Text(v.into());
+    let row = || {
+        vec![
+            ("id", text("1")),
+            ("s", text("a")),
+            ("x", Value::HugeInt(30)),
+            ("f", Value::Double(1.5)),
+            ("d", text("2020-01-31")),
+            ("ts", text("2020-01-31 10:00:00.25")),
+            ("m", text("12.50")),
+            ("tm", text("10:11:12")),
+            ("h", text("99999999999999999999")),
+        ]
+    };
+    for (column, value, shown) in [
+        ("s", text("\u{130}x"), "\u{130}x"),
+        ("id", text("9223372036854775807"), "9223372036854775807"),
+        ("x", Value::HugeInt(22), "22.0"),
+        ("x", text("21.5"), "21.5"),
+        ("f", Value::Double(2.75), "2.75"),
+        ("d", text("2021-02-03"), "2021-02-03"),
+        ("ts", text("2021-02-03 01:02:03"), "2021-02-03 01:02:03"),
+        ("m", text("7.25"), "7.25"),
+        ("tm", text("01:02:03"), "01:02:03"),
+        ("h", text("-5"), "-5"),
+    ] {
+        let f = Fixture::new(SQL);
+        assert!(
+            matches!(
+                f.display_edit(edit(column, value, row())),
+                Ok(Outcome::Updated { .. })
+            ),
+            "{column}"
+        );
+        let code = format!("print(c.execute('select {column}::varchar from t').fetchone()[0])");
+        assert_eq!(python(&f.path, &code), format!("{shown}\n"), "{column}");
+    }
+    for (column, value) in [
+        ("id", text("12x")),
+        ("id", text("1.5")),
+        ("id", text("007")),
+        ("d", text("2021-02-31")),
+        ("m", text("7.255")),
+        ("f", Value::Double(0.1)),
+    ] {
+        let f = Fixture::new(SQL);
+        let before = std::fs::read(&f.path).unwrap();
+        assert!(
+            matches!(
+                f.display_edit(edit(column, value, row())),
+                Err(Error::InexactValue)
+            ),
+            "{column}"
+        );
+        assert_eq!(std::fs::read(&f.path).unwrap(), before);
     }
 }

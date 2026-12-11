@@ -16,7 +16,7 @@ use parquet::arrow::arrow_reader::{
 use parquet::arrow::arrow_writer::{ArrowWriter, ArrowWriterOptions};
 use parquet::basic::{Compression, Encoding};
 use parquet::file::metadata::ParquetMetaData;
-use parquet::file::properties::{EnabledStatistics, WriterProperties, WriterVersion};
+use parquet::file::properties::{EnabledStatistics, WriterPropertiesBuilder, WriterVersion};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
@@ -236,9 +236,9 @@ fn preflight(
     meta: &ParquetMetaData,
     end: u64,
     limits: &Limits,
-) -> Result<WriterProperties, Error> {
+) -> Result<WriterPropertiesBuilder, Error> {
     arrow_metadata(meta, limits)?;
-    let mut properties = WriterProperties::builder()
+    let mut properties = parquet::file::properties::WriterProperties::builder()
         .set_created_by("Data File Viewer parquet-rs 58.4.0".into())
         .set_writer_version(match meta.file_metadata().version() {
             1 => WriterVersion::PARQUET_1_0,
@@ -406,7 +406,7 @@ fn preflight(
             }
         }
     }
-    Ok(properties.build())
+    Ok(properties)
 }
 
 /// Validated private stage. It never aliases the source and disappears when dropped.
@@ -449,7 +449,7 @@ fn prepare(path: &Path, limits: &Limits, edit: &CellEdit<'_>) -> Result<Prepared
     )
     .map_err(bad)?;
     let meta = raw.metadata().clone();
-    let properties = preflight(snapshot.as_file_mut(), &meta, end, limits)?;
+    let properties = preflight(snapshot.as_file_mut(), &meta, end, limits)?.build();
     let reader_metadata =
         ArrowReaderMetadata::try_new(meta.clone(), ArrowReaderOptions::new()).map_err(bad)?;
     let schema = reader_metadata.schema().clone();
@@ -675,6 +675,168 @@ pub fn save_cell(
         &prepared.sha256,
         Some(&prepared.source),
     )?)
+}
+
+/// B6: the source with the `extra` columns (one row per source row, in order) laid out as `names` (see
+/// [`dfv_table_arrow_write::layout`]). Row-group boundaries, writer version, key/value metadata and each
+/// source column's codec and dictionary policy are kept; new columns take the first column's codec. The
+/// stage is re-parsed and every row group compared with the request before publication.
+pub fn save_columns(
+    publisher: &Publisher,
+    lock: &WriterLock,
+    limits: &Limits,
+    names: &[&str],
+    extra: &RecordBatch,
+) -> Result<Receipt, Error> {
+    let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        prepare_columns(lock.target(), limits, names, extra)
+    }))
+    .map_err(|_| bad("Parquet codec rejected this file"))??;
+    Ok(publisher.publish_reader(
+        lock,
+        prepared.reader()?,
+        prepared.length,
+        &prepared.sha256,
+        Some(&prepared.source),
+    )?)
+}
+fn prepare_columns(
+    path: &Path,
+    limits: &Limits,
+    names: &[&str],
+    extra: &RecordBatch,
+) -> Result<PreparedEdit, Error> {
+    let (mut snapshot, source) = snapshot_with_copy_hook(path, limits, |_| {})?;
+    let end = footer(snapshot.as_file_mut(), limits)?;
+    let meta = ParquetRecordBatchReaderBuilder::try_new_with_options(
+        snapshot.reopen().map_err(bad)?,
+        ArrowReaderOptions::new().with_skip_arrow_metadata(true),
+    )
+    .map_err(bad)?
+    .metadata()
+    .clone();
+    // The embedded Arrow schema describes the old columns; the writer embeds the new one.
+    let kv = meta.file_metadata().key_value_metadata().map(|kv| {
+        kv.iter()
+            .filter(|kv| kv.key != "ARROW:schema")
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    let mut properties =
+        preflight(snapshot.as_file_mut(), &meta, end, limits)?.set_key_value_metadata(kv);
+    if let Some(codec) = meta
+        .row_groups()
+        .first()
+        .and_then(|g| g.columns().first())
+        .map(|c| c.compression())
+    {
+        properties = properties.set_compression(codec);
+    }
+    let reader_metadata =
+        ArrowReaderMetadata::try_new(meta.clone(), ArrowReaderOptions::new()).map_err(bad)?;
+    let original = reader_metadata.schema().clone();
+    let picks = dfv_table_arrow_write::layout(&original, &extra.schema(), names)?;
+    let schema = std::sync::Arc::new(arrow_schema::Schema::new(
+        dfv_table_arrow_write::layout_fields(&original, &extra.schema(), &picks),
+    ));
+    if u64::try_from(meta.file_metadata().num_rows()).ok() != Some(extra.num_rows() as u64) {
+        return Err(unsupported(
+            "The new columns do not have one row per file row",
+        ));
+    }
+    let joined = |b: &RecordBatch, at: usize| {
+        dfv_table_arrow_write::joined(&schema, b, extra, &picks, at).map_err(Error::from)
+    };
+    let mut stage = NamedTempFile::new().map_err(bad)?;
+    {
+        let options = ArrowWriterOptions::new().with_properties(properties.build());
+        let mut writer =
+            ArrowWriter::try_new_with_options(stage.as_file_mut(), schema.clone(), options)
+                .map_err(bad)?;
+        let mut at = 0;
+        for gi in 0..meta.num_row_groups() {
+            for b in builder(snapshot.as_file(), &reader_metadata)?
+                .with_row_groups(vec![gi])
+                .with_batch_size(65536)
+                .build()
+                .map_err(bad)?
+            {
+                let b = b.map_err(bad)?;
+                writer.write(&joined(&b, at)?).map_err(bad)?;
+                at += b.num_rows();
+            }
+            writer.flush().map_err(bad)?;
+            if writer.bytes_written() as u64 > limits.file_bytes {
+                return Err(Error::TooLarge("Staged file budget".into()));
+            }
+        }
+        writer.finish().map_err(bad)?;
+    }
+    let output_end = footer(stage.as_file_mut(), limits)?;
+    let output_meta = ParquetRecordBatchReaderBuilder::try_new_with_options(
+        stage.reopen().map_err(bad)?,
+        ArrowReaderOptions::new().with_skip_arrow_metadata(true),
+    )
+    .map_err(bad)?
+    .metadata()
+    .clone();
+    // Validate the stage through a fresh parser and decoder before publication.
+    preflight(stage.as_file_mut(), &output_meta, output_end, limits)?;
+    let output_reader_metadata =
+        ArrowReaderMetadata::try_new(output_meta.clone(), ArrowReaderOptions::new())
+            .map_err(bad)?;
+    if output_meta.file_metadata().version() != meta.file_metadata().version()
+        || output_meta.num_row_groups() != meta.num_row_groups()
+    {
+        return Err(unsupported(
+            "Staged file did not preserve the source layout",
+        ));
+    }
+    let mut at = 0;
+    for gi in 0..meta.num_row_groups() {
+        if output_meta.row_group(gi).num_rows() != meta.row_group(gi).num_rows() {
+            return Err(bad("Row group boundaries changed"));
+        }
+        let mut original = builder(snapshot.as_file(), &reader_metadata)?
+            .with_row_groups(vec![gi])
+            .with_batch_size(65536)
+            .build()
+            .map_err(bad)?;
+        let mut output = builder(stage.as_file(), &output_reader_metadata)?
+            .with_row_groups(vec![gi])
+            .with_batch_size(65536)
+            .build()
+            .map_err(bad)?;
+        loop {
+            match (original.next(), output.next()) {
+                (None, None) => break,
+                (Some(a), Some(b)) => {
+                    let a = a.map_err(bad)?;
+                    let (expected, b) = (joined(&a, at)?, b.map_err(bad)?);
+                    let named = |r: &RecordBatch| {
+                        r.schema()
+                            .fields()
+                            .iter()
+                            .map(|f| f.name().clone())
+                            .collect::<Vec<_>>()
+                    };
+                    if expected.columns() != b.columns() || named(&expected) != named(&b) {
+                        return Err(bad("Staged values differ from the requested columns"));
+                    }
+                    at += a.num_rows();
+                }
+                _ => return Err(bad("Staged batch count mismatch")),
+            }
+        }
+    }
+    let length = stage.as_file().metadata().map_err(bad)?.len();
+    let sha256 = digest_reader(stage.reopen().map_err(bad)?, length)?;
+    Ok(PreparedEdit {
+        stage,
+        source,
+        length,
+        sha256,
+    })
 }
 
 #[cfg(test)]

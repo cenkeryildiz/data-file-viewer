@@ -161,6 +161,27 @@ const { duckdbFile, xlsxFile } = require('../../out-test/test/stress/generators/
       assert.equal(await view.page.locator('canvas').count(),0);
       stub.settings.delete('dataFileViewer.chartMaxPoints');
     });
+    await check('a time series above the cap draws reduced buckets with its spike, says so, and zoom re-reads exact points',async()=>{
+      stub.settings.set('dataFileViewer.chartMaxPoints',5000);
+      await run("SELECT TIMESTAMP '2020-01-01' + to_minutes(i::INTEGER) AS t, CASE WHEN i = 7777 THEN 5000 ELSE sin(i / 50.0) END AS y FROM range(20000) r(i) ORDER BY t;");
+      await page.selectOption('#plot-axis','auto').catch(()=>undefined);
+      const {view,message}=await plot('y');
+      assert.equal(message.command,'chart');assert.equal(message.truncated,false);assert.equal(message.reducedFrom,20000);
+      const title=()=>view.page.evaluate(()=>document.querySelector('.chart-root').textContent);
+      await view.page.waitForFunction(()=>/20,000 points, reduced to [\d,]+ x buckets/.test(document.querySelector('.chart-root').textContent));
+      const top=()=>view.page.evaluate(()=>Math.max(...nativeChart.inspectChart().getOption().series.flatMap(s=>(s.data??[]).map(p=>Array.isArray(p)?p[1]:p)).filter(v=>v!=null&&Number.isFinite(v))));
+      assert.equal(await top(),5000,'the spike is drawn');
+      const start=Date.parse('2020-01-01T00:00:00Z'), replies=()=>view.messages.filter(m=>m.command==='chartRange');
+      const zoom=async action=>{const n=replies().length;await view.page.evaluate(a=>nativeChart.inspectChart().dispatchAction({type:'dataZoom',...a}),action);
+        const deadline=Date.now()+10000;while(replies().length===n){assert.ok(Date.now()<deadline,'zoom re-read');await new Promise(r=>setTimeout(r,20));}return replies().at(-1);};
+      const near=await zoom({startValue:message.rows.length?Date.parse(String(message.rows[0][0]).replace(' ','T'))+7700*60000:start,endValue:Date.parse(String(message.rows[0][0]).replace(' ','T'))+7900*60000});
+      assert.equal(near.error,undefined);assert.equal(near.reducedFrom,undefined,'exact again');assert.ok(near.rows.length>=200&&near.rows.length<=202,String(near.rows.length));
+      await view.page.waitForFunction(()=>!/reduced to/.test(document.querySelector('.chart-root').textContent));
+      const whole=await zoom({start:0,end:100});assert.equal(whole.reducedFrom,20000,'reset reads the whole axis');
+      await view.page.waitForFunction(()=>/reduced to/.test(document.querySelector('.chart-root').textContent));
+      assert.equal(await top(),5000);assert.ok((await title()).includes('zoom in for exact values'));
+      stub.settings.delete('dataFileViewer.chartMaxPoints');
+    });
     await check('configured chart cap above 200k is refused explicitly without clamping',async()=>{
       stub.settings.set('dataFileViewer.chartMaxPoints',200001);
       await run('SELECT "Row" FROM nodate ORDER BY id;');

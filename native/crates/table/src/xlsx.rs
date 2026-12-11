@@ -144,9 +144,8 @@ fn open_error(e: OpsError, cancel: &dyn Fn() -> Result<(), Error>) -> Error {
     }
 }
 
-/// Open the workbook at `request.path`: every sheet becomes a raw table, every detected table a typed one.
-/// Raw tables remain materialized at open; selected-sheet discovery is explicit and cached.
-/// shortcut: eager raw decoding still contributes workbook-wide open cost; qualify under PERF-X1.
+/// Open a worksheet catalog; raw sheets and detected tables materialize only when requested.
+/// The workbook-scoped operations retain decoder options and share one bounded SQL payload cache.
 pub fn attach(
     request: &OpenRequest,
     cancel: &dyn Fn() -> Result<(), Error>,
@@ -284,7 +283,7 @@ fn detected_sql(
     })
 }
 
-/// `buildDetectedTableQuery`, `locateXlsxEdit` and `retrySheetPreparation`.
+/// `buildDetectedTableQuery`, `locateXlsxEdit`, `inspectXlsxFormula` and `retrySheetPreparation`.
 pub(crate) fn read(
     tables: &mut Tables,
     method: &str,
@@ -302,9 +301,33 @@ pub(crate) fn read(
                 .and_then(Value::as_object)
                 .ok_or_else(|| malformed("`row_values` must be an object."))?;
             with_ops(book, control, |ops, engine| {
-                ops.locate_xlsx_edit(engine.conn(), table, column, row)
+                let located = ops.locate_xlsx_edit(engine.conn(), table, column, row)?;
+                let mut result = located.to_json();
+                if let Some(value) = args.get("new_value") {
+                    result["validation_checked"] = json!(true);
+                    if let Some(target) = &located.target {
+                        let rules = ops.validation_rules(target)?;
+                        if !rules.is_empty() {
+                            let cell = format!("{}{}", target.column_name, target.row_ordinal);
+                            let ids: Vec<_> = rules.iter().map(|r| &r.id).collect();
+                            let binding = json!({"source":located.sha256,"sheet":target.sheet_path,"cell":cell,"value":value,"rules":ids});
+                            let bytes = serde_json::to_vec(&binding).map_err(|_| {
+                                OpsError::new(
+                                    ErrKind::Invalid,
+                                    "The validation review could not be bound to this edit.",
+                                )
+                            })?;
+                            result["validation"] = json!({"cell":cell,"token":dfv_table_publication::digest(&bytes),
+                                "rules":rules.iter().map(|r| json!({"id":r.id,"description":r.description})).collect::<Vec<_>>()});
+                        }
+                    }
+                }
+                Ok(result)
             })?
-            .to_json()
+        }
+        "inspectXlsxFormula" => {
+            let (sheet, cell) = (text(args, "sheet")?, text(args, "cell")?);
+            with_ops(book, control, |ops, _| ops.inspect_formula(sheet, cell))?
         }
         "retrySheetPreparation" => {
             let sheet = text(args, "sheet")?;

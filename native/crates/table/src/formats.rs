@@ -17,6 +17,8 @@ mod arrow;
 mod dta;
 #[path = "formats_kdb.rs"]
 mod kdb;
+#[path = "formats_workbook.rs"]
+mod workbook;
 
 /// An SQLite file is decoded into memory whole; beyond this the open is refused instead of risking the host.
 /// shortcut: whole-table row vectors, bounded by this cap; upgrade to a streaming cursor in the sqlite crate.
@@ -47,6 +49,9 @@ pub fn kind_named(word: &str) -> Option<Kind> {
         Kind::Arrow,
         Kind::Feather,
         Kind::Xlsx,
+        Kind::Xlsb,
+        Kind::Ods,
+        Kind::Xls,
         Kind::Dta,
         Kind::Kdb,
     ]
@@ -67,6 +72,9 @@ fn kind_from_extension(path: &Path) -> Result<Kind, Error> {
         Some("arrow" | "arrows" | "ipc") => Ok(Kind::Arrow),
         Some("feather") => Ok(Kind::Feather),
         Some("xlsx") => Ok(Kind::Xlsx),
+        Some("xlsb") => Ok(Kind::Xlsb),
+        Some("ods") => Ok(Kind::Ods),
+        Some("xls") => Ok(Kind::Xls),
         Some("dta") => Ok(Kind::Dta),
         _ if dfv_table_kdb::is_kdb_path(path) => Ok(Kind::Kdb),
         _ => Err(Error::Unsupported(
@@ -88,6 +96,15 @@ fn is_sqlite_name(path: &Path) -> bool {
 /// Open `request.path` as the kind it is. `cancel` is polled between rows of anything decoded here.
 pub fn open(
     request: &OpenRequest,
+    cancel: &dyn Fn() -> Result<(), Error>,
+) -> Result<Opened, Error> {
+    open_with_password(request, None, cancel)
+}
+
+/// The credential belongs to this call only; retained/reopen requests never contain it.
+pub fn open_with_password(
+    request: &OpenRequest,
+    password: Option<&str>,
     cancel: &dyn Fn() -> Result<(), Error>,
 ) -> Result<Opened, Error> {
     let kind = match request.force_kind {
@@ -126,7 +143,13 @@ pub fn open(
                 info: Info::default(),
             })
         }
+        Kind::Xlsx if workbook::encrypted_ooxml(&request.path)? => {
+            workbook::open(request, kind, password, cancel)?
+        }
         Kind::Xlsx => attach_xlsx(request, cancel)?,
+        Kind::Xlsb | Kind::Ods | Kind::Xls => {
+            workbook::open(request, kind, password, cancel)?
+        }
         Kind::Kdb => Box::new(Plain {
             engine: kdb::open(&request.path, cancel)?,
             info: Info::default(),
@@ -351,11 +374,11 @@ pub fn read_metadata(
     meta.insert("file_kind".into(), json!(kind));
     meta.insert(
         "read_only".into(),
-        json!(!crate::write_dispatch::writable(engine.kind)),
+        json!(!crate::write_dispatch::writable(engine.kind) || !engine.edit_blockers.is_empty()),
     );
     meta.insert(
         "read_only_by_format".into(),
-        json!(matches!(engine.kind, Kind::Dta | Kind::Kdb)),
+        json!(matches!(engine.kind, Kind::Dta | Kind::Kdb | Kind::Xlsb | Kind::Ods | Kind::Xls) || !engine.edit_blockers.is_empty()),
     );
     meta.insert("has_sibling".into(), json!(engine.sibling.is_some()));
     meta.insert("has_pending_sheets".into(), json!(info.has_pending_sheets));

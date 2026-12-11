@@ -67,7 +67,7 @@
     "mixed_soak": {
       "cwd": ".",
       "command": "DFV_NATIVE_RESOURCES=1 DFV_NATIVE_RESOURCE_PHASE=soak DFV_SOAK_SECONDS=1800 node --test out-test/test/nativeResources.test.js",
-      "state": "verified: full1800.35seconds,6052cycles,1008verifiededits,1513reopens,table7/PDF4/MAT2kills; plateau/integrity/noorphan pass"
+      "state": "verified 0.2.0 candidate 2026-12-12: full 1800.06 s, 6024 cycles, 1004 verified edits, 1506 reopens, table7/PDF4/MAT2 kills; peak native 545.8 MiB, drift table +0.6/PDF -22.4/MAT -9.2 MiB, scratch 0; plateau/integrity/no-orphan pass"
     },
     "package": {
       "cwd": ".",

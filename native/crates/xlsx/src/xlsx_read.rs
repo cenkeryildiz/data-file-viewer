@@ -98,6 +98,108 @@ pub struct DeclaredTable {
     pub columns: Vec<String>,
 }
 
+/// A defined name is offered only when it identifies one absolute worksheet rectangle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefinedRange {
+    pub name: String,
+    pub sheet: Option<String>,
+    pub range: Option<CellRange>,
+    pub unavailable: Option<&'static str>,
+}
+
+fn defined_range(
+    name: String,
+    scope: Option<&str>,
+    text: &str,
+    sheets: &[SheetRef],
+) -> DefinedRange {
+    let local_sheet = scope
+        .and_then(|id| id.parse::<usize>().ok())
+        .and_then(|i| sheets.get(i));
+    let sql_name = local_sheet.map_or_else(|| name.clone(), |s| format!("{} · {name}", s.name));
+    let mut out = DefinedRange {
+        name: sql_name,
+        sheet: None,
+        range: None,
+        unavailable: None,
+    };
+    let reason = "Only a single absolute cell rectangle on an existing worksheet is supported";
+    if scope.is_some() && local_sheet.is_none() {
+        out.unavailable = Some("The defined name has an invalid local worksheet scope");
+        return out;
+    }
+    let text = text.trim().strip_prefix('=').unwrap_or(text.trim());
+    let (sheet_name, address) = match text.rsplit_once('!') {
+        Some((sheet, address)) => {
+            let sheet = if sheet.starts_with('\'') && sheet.ends_with('\'') && sheet.len() >= 2 {
+                let inner = &sheet[1..sheet.len() - 1];
+                // Any apostrophe inside a quoted sheet name must be escaped as two apostrophes.
+                if inner.replace("''", "").contains('\'') {
+                    out.unavailable = Some(reason);
+                    return out;
+                }
+                inner.replace("''", "'")
+            } else if !sheet.contains(['\'', ' ', '[', ']']) {
+                sheet.to_owned()
+            } else {
+                out.unavailable = Some(reason);
+                return out;
+            };
+            (sheet, address)
+        }
+        None if local_sheet.is_some() => (local_sheet.unwrap().name.clone(), text),
+        _ => {
+            out.unavailable = Some(reason);
+            return out;
+        }
+    };
+    let point = |s: &str| {
+        let s = s.strip_prefix('$')?;
+        let (col, row) = s.split_once('$')?;
+        parse_cell_ref(&format!("{col}{row}"))
+    };
+    let (first, last) = address.split_once(':').unwrap_or((address, address));
+    if let (Some(sheet), Some((top, left)), Some((bottom, right))) = (
+        sheets
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(&sheet_name)),
+        point(first),
+        point(last),
+    ) && top <= bottom
+        && left <= right
+    {
+        out.sheet = Some(sheet.name.clone());
+        out.range = Some(CellRange {
+            top,
+            left,
+            bottom,
+            right,
+        });
+    } else {
+        out.unavailable = Some(reason);
+    }
+    out
+}
+
+fn defined_name_attributes(e: &BytesStart<'_>) -> Result<(String, Option<String>), Refusal> {
+    let (mut name, mut scope) = (None, None);
+    for attribute in e.attributes() {
+        let attribute = attribute.map_err(|_| bad("invalid defined name attributes"))?;
+        let value = attribute
+            .unescape_value()
+            .map_err(|_| bad("invalid defined name attribute text"))?;
+        match attribute.key.as_ref() {
+            b"name" => name = Some(value.into_owned()),
+            b"localSheetId" => scope = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    let name = name
+        .filter(|s| !s.is_empty() && s.len() <= 1024)
+        .ok_or_else(|| bad("invalid defined name"))?;
+    Ok((name, scope))
+}
+
 fn parse_range(r: &str) -> Option<CellRange> {
     let (a, b) = r.split_once(':').unwrap_or((r, r));
     let (top, left) = parse_cell_ref(a)?;
@@ -128,6 +230,10 @@ pub struct Formula {
     pub text: String,
     /// `si` of a shared formula; children of a shared formula carry an empty `text`.
     pub shared_index: Option<u32>,
+    /// The `<f t="…">` type (`shared`, `array`, `dataTable`) when declared; `None` is a normal formula.
+    pub kind: Option<String>,
+    /// The `<f ref="…">` range a shared or array master covers.
+    pub range: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -174,13 +280,13 @@ fn attr(e: &BytesStart<'_>, name: &str) -> Option<String> {
     })
 }
 
-fn text_of(t: &quick_xml::events::BytesText<'_>) -> String {
+pub(crate) fn text_of(t: &quick_xml::events::BytesText<'_>) -> String {
     // Entity references arrive as separate `GeneralRef` events, so text is never unescaped here.
     t.decode().map(|c| c.into_owned()).unwrap_or_default()
 }
 
 /// The character(s) an entity or character reference stands for.
-fn ref_text(r: &quick_xml::events::BytesRef<'_>) -> String {
+pub(crate) fn ref_text(r: &quick_xml::events::BytesRef<'_>) -> String {
     if let Ok(Some(ch)) = r.resolve_char_ref() {
         return ch.to_string();
     }
@@ -256,6 +362,72 @@ impl Package {
             ));
         }
         Ok(Some(out))
+    }
+
+    pub fn validation_rules(
+        &mut self,
+        sheet_path: &str,
+        cell: &str,
+    ) -> Result<Vec<crate::validation::Rule>, Refusal> {
+        let xml = self
+            .part(sheet_path)?
+            .ok_or_else(|| bad("worksheet part is missing"))?;
+        crate::validation::for_cell(&xml, cell)
+    }
+
+    /// Read workbook metadata only; worksheet values remain lazy and archive preflight bounds this part.
+    pub fn defined_ranges(&mut self, sheets: &[SheetRef]) -> Result<Vec<DefinedRange>, Refusal> {
+        let xml = self
+            .part("xl/workbook.xml")?
+            .ok_or_else(|| bad("workbook part is missing"))?;
+        let mut reader = Reader::from_reader(xml.as_slice());
+        let mut current: Option<(String, Option<String>, String)> = None;
+        let mut out = Vec::new();
+        loop {
+            match reader.read_event() {
+                Ok(Event::Empty(e)) if local(&e) == b"definedName" => {
+                    if current.is_some() || out.len() >= 10_000 {
+                        return Err(bad("nested or excessive defined names"));
+                    }
+                    let (name, scope) = defined_name_attributes(&e)?;
+                    out.push(defined_range(name, scope.as_deref(), "", sheets));
+                }
+                Ok(Event::Start(e)) if local(&e) == b"definedName" => {
+                    if current.is_some() || out.len() >= 10_000 {
+                        return Err(bad("nested or excessive defined names"));
+                    }
+                    let (name, scope) = defined_name_attributes(&e)?;
+                    current = Some((name, scope, String::new()));
+                }
+                Ok(Event::Start(_) | Event::Empty(_)) if current.is_some() => {
+                    return Err(bad("nested defined name content"));
+                }
+                Ok(Event::Text(t)) => {
+                    if let Some((_, _, text)) = &mut current {
+                        text.push_str(&text_of(&t));
+                    }
+                }
+                Ok(Event::GeneralRef(r)) => {
+                    if let Some((_, _, text)) = &mut current {
+                        text.push_str(&ref_text(&r));
+                    }
+                }
+                Ok(Event::CData(t)) => {
+                    if let Some((_, _, text)) = &mut current {
+                        text.push_str(&t.decode().map_err(|_| bad("invalid defined name text"))?);
+                    }
+                }
+                Ok(Event::End(e)) if e.local_name().as_ref() == b"definedName" => {
+                    let (name, scope, text) =
+                        current.take().ok_or_else(|| bad("invalid defined name"))?;
+                    out.push(defined_range(name, scope.as_deref(), &text, sheets));
+                }
+                Ok(Event::Eof) if current.is_none() => break,
+                Ok(Event::Eof) | Err(_) => return Err(bad("malformed defined names")),
+                _ => {}
+            }
+        }
+        Ok(out)
     }
 
     /// Read only this worksheet's table relationships; archive preflight already bounds every part.
@@ -766,6 +938,8 @@ impl Package {
                                 c.f = Some(Formula {
                                     text: String::new(),
                                     shared_index: attr(&e, "si").and_then(|s| s.parse().ok()),
+                                    kind: attr(&e, "t"),
+                                    range: attr(&e, "ref"),
                                 });
                                 if !empty {
                                     into = In::F;

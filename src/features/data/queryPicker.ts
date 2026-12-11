@@ -73,10 +73,15 @@ export class QueryPicker {
   acceptSqlDraft(message: { target: QueryTarget; requestId?: number }, editorText: string, selectionSeq: number): 'ignored' | 'full' | 'accepted' {
     if (message.requestId === undefined || message.requestId !== this.targetRequestId || selectionSeq !== this.targetSelectionSeq) return 'ignored';
     if (message.target.generation !== this.generation) return 'ignored';
-    if (this.drafts.length >= MAX_PICKER_DRAFTS) return 'full';
-    this.drafts.push(editorText);
+    if (!this.keepDraft(editorText)) return 'full';
     this.selected = message.target; this.targets.set(message.target.id, message.target);
     return 'accepted';
+  }
+
+  keepDraft(editorText: string): boolean {
+    if (this.drafts.length >= MAX_PICKER_DRAFTS) return false;
+    this.drafts.push(editorText);
+    return true;
   }
 
   /** The most recently displaced draft, if any. */

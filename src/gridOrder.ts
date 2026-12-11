@@ -27,6 +27,8 @@ export interface OrderableResult {
   columnStatsKind: StatsKind[];
   /** DuckDB already ordered these rows; see above. */
   serverSorted?: boolean;
+  /** G1: a sparse, host-held result is only ever sorted by the host. */
+  windowed?: unknown;
 }
 
 export interface SortState {
@@ -36,7 +38,7 @@ export interface SortState {
 
 export function computeDisplayOrder(result: OrderableResult, sortState: SortState | undefined): number[] {
   const n = result.rows.length;
-  if (!sortState || result.serverSorted) return Array.from({ length: n }, (_, i) => i);
+  if (!sortState || result.serverSorted || result.windowed) return Array.from({ length: n }, (_, i) => i);
   return computeSortOrder(
     result.rows,
     sortState.columnIndex,
@@ -50,7 +52,7 @@ export class DisplayOrderCache {
   private cached: { rows: unknown[][]; key: string; order: number[] } | undefined;
 
   order(result: OrderableResult, sortState: SortState | undefined): number[] {
-    const key = sortState && !result.serverSorted ? `${sortState.columnIndex}:${sortState.direction}` : '';
+    const key = sortState && !result.serverSorted && !result.windowed ? `${sortState.columnIndex}:${sortState.direction}` : '';
     if (this.cached && this.cached.rows === result.rows && this.cached.key === key) {
       return this.cached.order;
     }

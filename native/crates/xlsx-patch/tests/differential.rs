@@ -44,6 +44,7 @@ fn request(r: &Value) -> PatchRequest {
             .map(str::to_owned),
         expected_current: value(&r["expectedCurrent"]),
         new_value: value(&r["newValue"]),
+        validation_override: None,
     }
 }
 
