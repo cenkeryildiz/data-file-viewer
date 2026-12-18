@@ -29,7 +29,7 @@ fn main() -> ExitCode {
         }
         ["--help"] | ["-h"] => {
             println!(
-                "{USAGE}\n\nTable engine worker (NDJSON over stdio, protocol v1).\n  --stdio  speak the protocol on stdin/stdout (the only transport)\n  --memory-mb, --threads, --deadline-ms  engine limits for this worker (defaults: 512, half the cores, 90000)"
+                "{USAGE}\n\nTable engine worker (NDJSON over stdio, protocol v1).\n  --stdio  speak the protocol on stdin/stdout (the only transport)\n  --memory-mb, --threads, --deadline-ms  engine limits for this worker (defaults: unlimited memory, all cores, no deadline)"
             );
             return ExitCode::SUCCESS;
         }

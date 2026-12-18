@@ -11,7 +11,7 @@ const { chromium } = require('playwright');
 const esbuild = require('esbuild');
 const vscode = require('../../out-test/test/stress/stubs/vscode').default;
 const { DuckDBDocument, DuckDBEditorProvider } = require('../../out-test/src/duckdbEditorProvider');
-const { ViewerFile } = require('../../out-test/src/viewerFile');
+const { selectBackend } = require('../../out-test/src/backend/nativeSelect');
 const { DuckDbFile } = require('../../out-test/src/duckdbConnection');
 const { xlsxFile } = require('../../out-test/test/stress/generators/_write');
 
@@ -29,9 +29,10 @@ async function rawSheet(file) {
   try {
     const source = path.join(dir, 'repeated.xlsx');
     await xlsxFile(source, [{ name: 'Sheet', rows: [['Name', 'Value'], ['Alice', 1], [], ['Name', 'Value'], ['Bob', 2]] }]);
-    const file = await ViewerFile.open(source);
-    document = new DuckDBDocument(vscode.Uri.file(source), file);
-    const provider = new DuckDBEditorProvider({ extensionUri: vscode.Uri.file(process.cwd()) });
+    const backend = selectBackend(process.cwd(), { ...process.env, DFV_TABLE_STATE_DIR: path.join(dir, 'state') });
+    const file = await backend.open(source);
+    document = new DuckDBDocument(vscode.Uri.file(source), file, undefined, undefined, backend);
+    const provider = new DuckDBEditorProvider({ extensionUri: vscode.Uri.file(process.cwd()) }, backend);
     const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
     const errors = [], requests = [], responses = [], outbound = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -72,7 +73,8 @@ async function rawSheet(file) {
       const query = requests.filter(m => m.command === 'sheetTableQuery').at(-1);
       assert.equal(query.limit, 2, 'the overlay asked for one row per data slot');
       assert.equal(await cell(1, 1).textContent(), '2');
-      assert.equal(await cell(2, 0).textContent(), 'NULL', 'the blank separator still shows the raw sheet');
+      assert.equal(await cell(2, 0).textContent(), '', 'the blank separator still shows the raw sheet');
+      assert.equal(await cell(2, 0).getAttribute('title'), 'NULL (empty cell)');
       assert.equal(await cell(3, 0).textContent(), 'Name');
       assert.equal(await cell(3, 1).textContent(), 'Value');
       assert.equal(await cell(4, 0).textContent(), 'Alice');

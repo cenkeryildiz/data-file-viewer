@@ -32,7 +32,7 @@ use std::time::Duration;
 
 // G1: a large result is held as a DuckDB temp table and read by window, so the engine memory limit
 // (spill off) is the real bound; this cap only keeps counts and offsets sane.
-const MAX_ROWS: usize = 100_000_000;
+const MAX_ROWS: usize = u32::MAX as usize;
 const MAX_CHART_POINTS: usize = 200_000;
 const MAX_PAGE: usize = 1000;
 
@@ -328,11 +328,17 @@ impl Tables {
     ) -> Result<Value, ErrorBody> {
         if held.rows <= hold_above {
             let engine = self.engine(id)?;
-            let read = controlled(engine, control, || engine.read_held(&table, 0, held.rows));
-            engine.drop_held(&table);
-            let mut result = read?;
-            result.truncated = held.truncated;
-            return self.store(id, revision, control, result, sql, page_size);
+            let read = controlled(engine, control, || engine.read_held(&table, 0, held.rows, false));
+            let stored = read.and_then(|mut result| {
+                result.truncated = held.truncated;
+                self.store(id, revision, control, result, sql, page_size)
+            });
+            if !matches!(&stored, Err(e) if e.code == RESOURCE_LIMIT && hold_above != usize::MAX) {
+                self.engine(id)?.drop_held(&table);
+                return stored;
+            }
+            // A wide grid result can exceed one serialized frame even below the row threshold.
+            // Keep the table and let the existing window path fetch smaller pages.
         }
         let entry = resource::HeldEntry { table: table.clone(), rows: held.rows, truncated: held.truncated, sql: sql.to_owned() };
         let handle = match self.resources.add_held(id, revision, entry) {
@@ -369,14 +375,21 @@ impl Tables {
         if let Some(held) = entry.held() {
             let (table, rows, truncated, sql) = (held.table.clone(), held.rows, held.truncated, held.sql.clone());
             let start = offset.min(rows);
-            let end = start.saturating_add(length).min(rows);
+            let mut end = start.saturating_add(length).min(rows);
             let engine = self.engine(&id)?;
-            let window = engine.read_held(&table, start, end - start).map_err(failure)?;
+            let window = loop {
+                match engine.read_held(&table, start, end - start, true) {
+                    Err(Error::Policy(error)) if error.kind.code() == "result_size" && end - start > 1 => {
+                        end = start + (end - start) / 2;
+                    }
+                    result => break result.map_err(failure)?,
+                }
+            };
             if window.rows.len() != end - start {
                 return Err(ErrorBody::new(WORKER_FAILED, "The held result is incomplete."));
             }
             return Ok(json!({"resource":{"id":handle,"source_revision":revision.to_string()},
-                "columns":window.columns,"rows":window.rows,"sql":sql,
+                "columns":window.columns,"rows":window.rows,"sql":sql,"held":true,
                 "page":{"offset":offset.to_string(),"row_count":window.rows.len().to_string(),
                     "total_rows":if truncated {Value::Null} else {json!(rows.to_string())},
                     "next_offset":if end<rows{json!(end.to_string())}else{Value::Null},"truncated":truncated}}));
@@ -613,7 +626,7 @@ impl Lane for Tables {
                 "runQuery" => {
                     let (id, revision) = self.read_session(args)?;
                     let sql = text(args, "sql")?;
-                    let max_rows = size(args, "max_rows", 10_000, MAX_ROWS)?;
+                    let max_rows = if args.get("max_rows").and_then(Value::as_u64) == Some(0) { 0 } else { size(args, "max_rows", 10_000, MAX_ROWS)? };
                     let page_size = size(args, "page_size", 100, MAX_PAGE)?;
                     let hold_above = hold_above(args)?;
                     xlsx::prepare_selected(self, &id, args, control)?;
@@ -647,7 +660,7 @@ impl Lane for Tables {
                             ));
                         }
                     };
-                    let max_rows = size(args, "max_rows", 10_000, MAX_ROWS)?;
+                    let max_rows = if args.get("max_rows").and_then(Value::as_u64) == Some(0) { 0 } else { size(args, "max_rows", 10_000, MAX_ROWS)? };
                     let page_size = size(args, "page_size", 100, MAX_PAGE)?;
                     let hold_above = hold_above(args)?;
                     let table = self.next_held_table();

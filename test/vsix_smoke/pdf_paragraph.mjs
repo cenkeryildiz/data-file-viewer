@@ -66,7 +66,8 @@ async function main() {
     'workbench.startupEditor': 'none', 'security.workspace.trust.enabled': false, 'extensions.autoUpdate': false,
     'extensions.ignoreRecommendations': true, 'update.mode': 'none', 'telemetry.telemetryLevel': 'off',
     'files.simpleDialog.enable': true, 'window.dialogStyle': 'custom', 'window.confirmBeforeClose': 'never',
-    'files.hotExit': 'off', 'workbench.editorAssociations': { '*.pdf': 'dataFileViewer.pdf' },
+    'files.hotExit': 'off', 'workbench.colorTheme': 'Dark Modern',
+    'workbench.editorAssociations': { '*.pdf': 'dataFileViewer.pdf' },
   }));
   const profileArgs = ['--user-data-dir', user, '--extensions-dir', exts];
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;

@@ -14,10 +14,11 @@ The table interface is based on
   queries them, and a grid shows the result with sorting, filters, column
   statistics, calculated columns, charts and cell editing.
 - **PDF files:** read, search, navigate by headings, mark text and add notes,
-  edit text and paragraphs, and rotate, reorder or delete pages. Every change
-  is written to a new, verified copy; the original PDF is never modified.
+  edit text and paragraphs, insert and edit LaTeX formulas (opt-in), and
+  rotate, reorder or delete pages. Every change is written to a new, verified
+  copy; the original PDF is never modified.
 
-This is version **0.2.0**.
+This is version **0.3.0**.
 
 ## Platforms and installation
 
@@ -31,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-0.2.0-darwin-arm64.vsix
+code --install-extension data-file-viewer-0.3.0-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -61,7 +62,7 @@ Data File Viewer** in the Explorer context menu.
 
 Single-table formats (`.parquet`, `.csv`, `.dta`, Arrow) appear as one sidebar
 entry named after the file. The first table is previewed as soon as a file
-opens (`SELECT * FROM "<table>" LIMIT 100`); turn this off with
+opens. Its editable SQL contains `LIMIT 100` on a separate line. Remove that line and run the query to see the full table. Table navigation keeps an earlier SQL draft accessible through **Restore draft**. Turn auto-preview off with
 `dataFileViewer.previewFirstTableOnOpen` if very large files should open
 without running a query.
 
@@ -212,8 +213,7 @@ from the previous version. There are no Save or edit controls.
   numeric and date columns; NULL count, distinct count and the 20 most frequent
   values otherwise. Average and percentiles are shown to four decimal places;
   minimum and maximum are not rounded.
-- **NULLs** are shown dimmed and in italics, distinct from an empty string or
-  `0`.
+- **Empty cells** display blank. A tooltip distinguishes SQL NULL, an empty string, and whitespace-only text. Literal text and zero are displayed as entered; the underlying values and rows are preserved. Large results show **Loading rows…** while fetching the visible portion.
 - **Row counts:** the footer reads, for example, `146 of 146 rows shown`: rows
   visible and rows your query matches (ignoring a trailing `LIMIT`, respecting
   `WHERE`). The total fills in after the rows appear.
@@ -257,19 +257,13 @@ result automatic backup highlighting is skipped (**Diff anyway** still reads up
 to 100,000 rows), edits apply to loaded rows, range previews cover the first
 window, and Copy as LaTeX keeps its 500-row limit.
 
-- `maxResultRows` (default 50,000) caps every result and the footer says when
-  it did. Raise it, or set 0 for no cap, to scroll results above 100,000 rows.
-- `queryMemoryMB` (default 2048) is shared by up to four open data files: each
-  file's reader gets a quarter (512 MB by default). A query that needs more is
-  stopped with a message; nothing spills to disk.
-- `queryThreads` (default 0 = half the cores) and `queryTimeoutSeconds`
-  (default 90; 0 = no limit) set cores and the time limit.
+- `maxResultRows` defaults to 0 (unrestricted); positive values set an optional result cap.
+- `queryMemoryMB` defaults to 0 (unrestricted); a positive value sets an optional shared memory budget.
+- `queryThreads` defaults to 0 (all available cores), and `queryTimeoutSeconds` defaults to 0 (no deadline).
 - These three settings apply to files opened after the change. While a query
   runs, the button shows the elapsed seconds and **Cancel** stops it, whatever
   the time limit.
-- SQL text is limited to 256 KiB, a single value to 4 MiB, and each window or
-  whole result to 32 MiB. At most four readers are kept, and idle ones are
-  released when needed.
+- Grid queries page large results, including wide rows, through the native worker’s 32 MiB message protocol. A single row must fit one message. SQL text is limited to 256 KiB. At most four readers are kept, and idle ones are released when needed.
 
 **Range previews** use one-based rectangles such as `A1:D929`; SQL-result
 ranges require an outer `ORDER BY`. A changed workbook clears stale selections.
@@ -402,15 +396,18 @@ a filter narrows long outlines. Scanned pages without text need text
 recognition first. Detected headings are navigation aids, never edits to the
 PDF's bookmarks, and may miss or misread some headings.
 
-**Search** (Command-F) can be limited to **Text** or **Comments**, with case-sensitive and
-whole-word options. A scope the document cannot provide is shown disabled;
+**Search** (Command-F) can be limited to **Text**, **Headings** or **Comments**, with
+case-sensitive and whole-word options. Heading search uses the detected outline and
+jumps to the matching heading. A scope the document cannot provide is shown disabled;
 searching formula sources is unsupported.
 
 ### Annotate
 
 The marking menu applies Yellow, Green, Blue, Pink, Purple, Underline or
 Strikethrough to the selected text. **Add note** attaches a note to a selected
-passage; notes can be edited and deleted.
+passage; notes can be edited and deleted. Drawing comments include shapes, lines,
+arrows, freehand ink, text boxes, callouts and stamps. Existing drawing comments
+can be moved, resized, restyled, replied to and reviewed where supported.
 
 ### Edit
 
@@ -428,6 +425,39 @@ passage; notes can be edited and deleted.
   transforms, multi-line style changes, and text owned by Form XObjects or
   marked content are refused. Not every paragraph can be edited.
 
+- **Bookmarks and links:** manage page bookmarks and add selected detected headings
+  to the outline. Add or edit links to a page, a web address or an email address.
+- **Page text and watermarks:** add, replace or remove headers, footers, page
+  numbers and watermarks on selected pages. Unsupported fonts, characters and
+  page units are refused.
+- **Word count:** count text on the document, a page range or the selection.
+
+### Formulas
+
+Off by default. Turn on **Data File Viewer: Formula Editing**
+(`dataFileViewer.formulaEditing`) in Settings, then reopen the PDF; the **Insert
+Formula** and **Edit Formula** tools then appear in the **Edit** workspace.
+While the setting is off the tools are hidden and the editor refuses every
+formula request.
+
+- **Insert Formula:** click where the formula's baseline should start, type
+  LaTeX, choose display style and size in points, and apply. The formula is
+  placed as vector shapes in one isolated drawing object; no font or text is
+  added to the page, so a formula cannot be selected, copied or searched.
+- **Edit Formula:** click a formula inserted by this editor to change its
+  source, size or style, longer or shorter. Insert, edit, undo, redo and export
+  all go through the same history; the exported PDF can be reopened and the
+  formula edited again.
+- **Replace a pdfTeX formula:** use **Edit Formula** on a supported text-run
+  formula. Enter new LaTeX and choose a size that fits the original box. The
+  editor refuses mixed prose, unsupported graphics such as fraction rules,
+  and replacements that would change surrounding content.
+- **Refused by name, with the reason shown in the box and the source kept:**
+  malformed LaTeX (syntax error), notation the renderer does not support,
+  symbols missing from its math fonts, sources over 16 KiB, and output over
+  the drawing limit. Chemistry commands (`\ce`, `\pu`) are not supported.
+  Formula sources are not searchable.
+
 ### Organize
 
 - **Pages:** rotate, reorder and delete.
@@ -437,25 +467,30 @@ passage; notes can be edited and deleted.
   offered again after a restart or worker crash; individual drafts can be
   discarded. Power-loss durability is not guaranteed.
 
-### Not in 0.2.0
+### Privacy and storage
 
-These PDF tools are not available in this version and are refused if requested:
-formula insert and replace, drawing comments (shapes, ink, callouts, stamps),
-bookmark editing, link editing, headers, footers and page numbers, watermarks,
-word count, anonymisation and redaction, and cleanup of old recovery data. The
-`formulaEditing` setting has no effect. Merging and splitting documents, forms,
-signing, OCR, PDF/A, version comparison, XFDF, Office export, print layouts,
-measurements and two-page reading are not supported.
+- Remove metadata or selected hidden information such as attachments, scripts,
+  layers and comments. The editor prepares a fully rewritten working copy for
+  export.
+- Select an area to redact. The edit is refused when the editor cannot verify
+  removal of the underlying material, including some vector artwork. Export
+  the verified working copy to keep it.
+- In **Organize**, review and remove obsolete recovery data from ended sessions.
+  Active drafts remain available.
+
+Merging and splitting documents, forms, signing, OCR, PDF/A, version comparison,
+XFDF, Office export, print layouts, measurements and two-page reading are outside
+the current feature set.
 
 ## Settings
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `dataFileViewer.previewFirstTableOnOpen` | `true` | Preview the first table as soon as a file opens. |
-| `dataFileViewer.maxResultRows` | `50000` | Most rows a query result keeps; 0 = no cap (query memory still applies). |
-| `dataFileViewer.queryMemoryMB` | `2048` | Query memory shared by up to four open files. |
-| `dataFileViewer.queryThreads` | `0` | Cores per query; 0 = half the cores. |
-| `dataFileViewer.queryTimeoutSeconds` | `90` | Seconds a query may run; 0 = no limit. |
+| `dataFileViewer.maxResultRows` | `0` | Optional result row cap. |
+| `dataFileViewer.queryMemoryMB` | `0` | Optional memory budget shared by up to four open files. |
+| `dataFileViewer.queryThreads` | `0` | Cores per query; 0 = all available cores. |
+| `dataFileViewer.queryTimeoutSeconds` | `0` | Seconds a query may run; 0 = no limit. |
 | `dataFileViewer.chartMaxPoints` | `200000` | Most points drawn exactly; above it number and date axes are reduced. |
 | `dataFileViewer.diffRowThreshold` | `50000` | Above this many rows, automatic backup diff highlighting waits for **Diff anyway**. |
 | `dataFileViewer.sheetTables` | `grid` | Table detection inside worksheets: `grid` (blank rows and columns), `rows` (blank rows only) or `off`. |
@@ -464,7 +499,7 @@ measurements and two-page reading are not supported.
 | `dataFileViewer.liveRefreshIntervalMs` | `2000` | Default Live refresh interval when the file gives no hint. |
 | `dataFileViewer.hotFilePatterns` | `{base}.sqlite`, `{base}_hot.sqlite` | File-name patterns for the hot half of a hot/cold pair. |
 | `dataFileViewer.debugLiveRefresh` | `false` | Log Live refresh internals to an output channel. |
-| `dataFileViewer.formulaEditing` | `false` | PDF formula tools; no effect in 0.2.0. |
+| `dataFileViewer.formulaEditing` | `false` | Show the PDF Insert Formula and Edit Formula tools and accept formula requests; reopen a PDF after changing it. |
 
 ## Security and privacy
 
@@ -502,8 +537,15 @@ npm run test:package    # check the newest VSIX against its file inventory
 cargo test --manifest-path native/Cargo.toml --offline --locked --release --workspace
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.2.0-darwin-arm64.vsix
+scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.3.0-darwin-arm64.vsix
 ```
+
+The PDF engine is pinned in one place: `engine.commit` in
+`native/pdf-mvp-assets.json`. To move to another engine commit run
+`scripts/stage-vsix.sh build-pdf <commit> --repin`; it builds that commit,
+rewrites the worker's size and hash, the engine-built UI transport and licence
+files and the PDF notices, and leaves the viewer-owned `web/static` files alone.
 
 Tests use synthetic files, local listeners and throwaway profiles only; resource
 suites deliberately use significant CPU and memory, and independent readers

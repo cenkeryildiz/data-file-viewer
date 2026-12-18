@@ -37,11 +37,11 @@
   dialog.innerHTML = `<h2 id="drawing-title">Drawing comment</h2>
     <label id="drawing-action-label">Action <select id="drawing-action"><option value="move">Move</option><option value="resize">Resize</option>
       <option value="style">Restyle</option><option value="reply">Reply</option><option value="review">Review state</option></select></label>
-    <div id="drawing-coordinates" class="dfv-tool-fields"><label>Start / left X <input id="drawing-x0" type="number" step="0.1"></label>
-      <label>Start / top Y <input id="drawing-y0" type="number" step="0.1"></label><label>End / right X <input id="drawing-x1" type="number" step="0.1"></label>
-      <label>End / bottom Y <input id="drawing-y1" type="number" step="0.1"></label></div>
-    <div id="drawing-delta" class="dfv-tool-fields"><label>Move right (pt) <input id="drawing-dx" type="number" step="0.1" value="0"></label>
-      <label>Move down (pt) <input id="drawing-dy" type="number" step="0.1" value="0"></label></div>
+    <div id="drawing-coordinates" class="dfv-tool-fields"><label>Start / left X <input id="drawing-x0" type="number" step="any"></label>
+      <label>Start / top Y <input id="drawing-y0" type="number" step="any"></label><label>End / right X <input id="drawing-x1" type="number" step="any"></label>
+      <label>End / bottom Y <input id="drawing-y1" type="number" step="any"></label></div>
+    <div id="drawing-delta" class="dfv-tool-fields"><label>Move right (pt) <input id="drawing-dx" type="number" step="any" value="0"></label>
+      <label>Move down (pt) <input id="drawing-dy" type="number" step="any" value="0"></label></div>
     <div id="drawing-style" class="dfv-tool-fields"><label>Colour <input id="drawing-color" type="color" value="#2670c9"></label>
       <label>Opacity <input id="drawing-opacity" type="number" min="0" max="1" step="0.05" value="1"></label>
       <label>Line width (pt) <input id="drawing-width" type="number" min="0" max="100" step="0.5" value="1"></label>

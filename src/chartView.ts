@@ -572,7 +572,10 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
         // R snaps the crosshair to the nearest real row. Only while the detail
         // popup is on: a dense view deliberately leaves it following the cursor.
         snap: detailShown,
-        crossStyle: { color: '#000000', width: 1, type: 'solid' },
+        // Both crosshair lines in ECharts' own thin dashed grey (its default for the vertical one):
+        // a solid black horizontal read as a heavy rule across the plot.
+        lineStyle: { color: '#b7b9be', width: 1, type: 'dashed' },
+        crossStyle: { color: '#b7b9be', width: 1, type: 'dashed' },
         label: { show: false },
       },
     },

@@ -24,7 +24,7 @@ test('CSV cache creation already has the reader memory, spill and thread limits'
     file = await DuckDbFile.open(source, undefined, { restrictedReads: true });
     assert.ok(observed.length > 0, 'the eager cache was exercised');
     for (const settings of observed) {
-      assert.equal(settings[0], '488.2 MiB');
+      assert.match(String(settings[0]), /(?:PiB|EiB)$/);
       assert.equal(settings[1], '0 bytes');
       assert.equal(Number(settings[2]), readerThreads());
     }

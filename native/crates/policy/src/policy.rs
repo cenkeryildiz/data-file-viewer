@@ -25,7 +25,7 @@ pub const QUERY_LIMITS: Limits = Limits {
     filters: 100,
     filter_chars: 4000,
     queued_requests: 8,
-    deadline_ms: 90_000,
+    deadline_ms: 0,
 };
 
 /// Why a request was refused, before anything reached the engine.
@@ -98,8 +98,7 @@ pub fn validate_sql_value(sql: &Value) -> Result<&str, PolicyError> {
     Ok(text)
 }
 
-/// Half the cores, never fewer than one: a runaway query can take at most half the machine until the
-/// parent's deadline stops it. Computed per machine, not fixed.
+/// Available processors, unless the caller explicitly configures a smaller number.
 pub fn reader_threads() -> usize {
     engine_limits().threads
 }
@@ -107,8 +106,8 @@ fn machine_cores() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
 }
 
-/// "No deadline" (the setting's 0): the longest timer the host can arm, about 24.8 days.
-pub const NO_DEADLINE_MS: u64 = 2_147_000_000;
+/// Zero disables the deadline.
+pub const NO_DEADLINE_MS: u64 = 0;
 
 /// One worker's engine limits (G2), chosen by the host when it starts the worker from the user's
 /// settings and fixed for the process; webview messages never reach them. Unset = the defaults below.
@@ -123,22 +122,22 @@ pub struct EngineLimits {
 impl EngineLimits {
     pub fn defaults() -> Self {
         Self {
-            memory_mb: 512,
+            memory_mb: 0,
             threads: reader_threads_for(machine_cores()),
             deadline_ms: QUERY_LIMITS.deadline_ms,
         }
     }
     /// Bounds the host must stay within; anything else is refused at start, not clamped silently.
     pub fn validate(self) -> Result<Self, String> {
-        if !(64..=1_048_576).contains(&self.memory_mb) {
-            return Err("memory must be between 64 and 1048576 MB".into());
+        if self.memory_mb != 0 && !(64..=1_048_576).contains(&self.memory_mb) {
+            return Err("memory must be zero or between 64 and 1048576 MB".into());
         }
         if !(1..=machine_cores()).contains(&self.threads) {
             return Err(format!("threads must be between 1 and {}", machine_cores()));
         }
-        if !(1_000..=NO_DEADLINE_MS).contains(&self.deadline_ms) {
+        if self.deadline_ms != 0 && !(1_000..=2_147_000_000).contains(&self.deadline_ms) {
             return Err(format!(
-                "deadline must be between 1000 and {NO_DEADLINE_MS} ms"
+                "deadline must be zero or between 1000 and 2147000000 ms"
             ));
         }
         Ok(self)
@@ -156,10 +155,13 @@ pub fn engine_limits() -> EngineLimits {
 }
 /// `memory_limit` / `Config::max_memory` text for [`engine_limits`].
 pub fn reader_memory() -> String {
-    format!("{}MB", engine_limits().memory_mb)
+    memory_limit_text(engine_limits().memory_mb)
+}
+fn memory_limit_text(memory_mb: u32) -> String {
+    if memory_mb == 0 { "-1".into() } else { format!("{memory_mb}MB") }
 }
 pub fn reader_threads_for(cores: usize) -> usize {
-    (cores / 2).max(1)
+    cores.max(1)
 }
 
 /// Statements the engine must run, in order, after host-selected extension bootstrap and before
@@ -179,7 +181,7 @@ pub fn engine_restrictions(paths: &[&str], threads: usize, memory_mb: u32) -> Ve
         "set autoload_known_extensions = false".into(),
         "set allow_persistent_secrets = false".into(),
         "set enable_external_access = false".into(),
-        format!("set memory_limit = '{memory_mb}MB'"),
+        format!("set memory_limit = '{}'", memory_limit_text(memory_mb)),
         format!("set threads = {threads}"),
         "set max_temp_directory_size = '0B'".into(),
         "set enable_logging = false".into(),
@@ -231,6 +233,10 @@ impl std::io::Write for CountingWriter {
 
 /// Refuse large values explicitly; never present clipped text as complete data.
 pub fn validate_result_size(value: &Value) -> Result<(), PolicyError> {
+    validate_result_bytes(value, QUERY_LIMITS.cell_bytes, QUERY_LIMITS.result_bytes)
+}
+
+pub fn validate_result_bytes(value: &Value, cell_bytes: usize, result_bytes: usize) -> Result<(), PolicyError> {
     let too_big = || {
         PolicyError::new(
             Refusal::ResultSize,
@@ -242,14 +248,14 @@ pub fn validate_result_size(value: &Value) -> Result<(), PolicyError> {
     while let Some(item) = stack.pop() {
         match item {
             Value::String(s) => {
-                if s.len() > QUERY_LIMITS.cell_bytes {
+                if s.len() > cell_bytes {
                     return Err(PolicyError::new(
                         Refusal::CellSize,
                         "A result value exceeds 4 MiB. Select fewer columns or explicitly shorten that value in SQL.",
                     ));
                 }
                 string_bytes += s.len();
-                if string_bytes > QUERY_LIMITS.result_bytes {
+                if string_bytes > result_bytes {
                     return Err(too_big());
                 }
             }
@@ -261,7 +267,7 @@ pub fn validate_result_size(value: &Value) -> Result<(), PolicyError> {
     let mut counter = CountingWriter(0);
     serde_json::to_writer(&mut counter, value)
         .map_err(|e| PolicyError::new(Refusal::Engine, e.to_string()))?;
-    if counter.0 > QUERY_LIMITS.result_bytes {
+    if counter.0 > result_bytes {
         return Err(too_big());
     }
     Ok(())
@@ -982,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn reader_threads_is_half_the_cores_never_below_one() {
+    fn reader_threads_use_all_cores_never_below_one() {
         assert_eq!(
             [
                 reader_threads_for(0),
@@ -991,17 +997,17 @@ mod tests {
                 reader_threads_for(10),
                 reader_threads_for(11)
             ],
-            [1, 1, 1, 5, 5]
+            [1, 1, 2, 10, 11]
         );
         assert!(reader_threads() >= 1);
     }
 
     #[test]
-    fn engine_limits_default_to_the_fixed_values_and_refuse_out_of_range_settings() {
+    fn engine_limits_default_to_unrestricted_and_refuse_out_of_range_settings() {
         let d = EngineLimits::defaults();
         assert_eq!(
             (d.memory_mb, d.deadline_ms),
-            (512, QUERY_LIMITS.deadline_ms)
+            (0, QUERY_LIMITS.deadline_ms)
         );
         assert_eq!(d.threads, reader_threads_for(machine_cores()));
         assert!(d.validate().is_ok());
@@ -1017,7 +1023,7 @@ mod tests {
                 ..d
             },
             EngineLimits {
-                deadline_ms: NO_DEADLINE_MS + 1,
+                deadline_ms: 2_147_000_001,
                 ..d
             },
         ] {

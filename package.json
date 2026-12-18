@@ -3,7 +3,7 @@
   "displayName": "Data File Viewer",
   "description": "Browse and query DuckDB, Parquet, CSV, Arrow, SQLite, Excel (including .xlsb, .ods, .xls and password-protected workbooks, read-only), Stata and kdb+ data in VS Code. Scroll large results, inspect workbook formulas, plot and reduce large series, add calculated columns with SQL and save them into CSV, Parquet and Arrow files, copy results as LaTeX tables, and edit supported cells with Safe Mode backups. Includes a read-only MATLAB Level-5 and v7.3 browser and a PDF viewer with heading outline, scoped search, bounded text editing and verified-copy export. macOS Apple silicon.",
   "publisher": "cenker-local",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -131,9 +131,9 @@
         },
         "dataFileViewer.maxResultRows": {
           "type": "number",
-          "default": 50000,
+          "default": 0,
           "minimum": 0,
-          "description": "Maximum number of rows a query result keeps; the footer says when a result was capped. Results up to 100,000 rows are sent to the grid whole; larger ones stay in the worker and the grid reads them a window at a time as you scroll, so raise this or set 0 (no cap, up to the query memory limit) to scroll results beyond 100,000 rows. Sorting still runs across the whole result before the cap is applied, so the rows you see remain the true top N."
+          "description": "Maximum number of rows a query result keeps; the footer says when a result was capped. Results up to 100,000 rows are sent to the grid whole; larger ones stay in the worker and the grid reads them a window at a time as you scroll, so raise this or set 0 (no user-configured cap) to scroll results beyond 100,000 rows. Sorting still runs across the whole result before the cap is applied, so the rows you see remain the true top N."
         },
         "dataFileViewer.liveRefreshIntervalMs": {
           "type": "number",
@@ -175,20 +175,20 @@
         },
         "dataFileViewer.queryMemoryMB": {
           "type": "number",
-          "default": 2048,
-          "minimum": 256,
+          "default": 0,
+          "minimum": 0,
           "maximum": 4194304,
-          "description": "Memory all queries may use together, in MB. Each open data file gets a quarter of it, so up to four open files stay within this total. A query that needs more is stopped and says so; nothing is written to disk. Applies to files opened after the change."
+          "description": "Optional memory budget in MB. 0 allows unrestricted query memory. A positive budget is shared across four open files. Applies to files opened after the change."
         },
         "dataFileViewer.queryThreads": {
           "type": "number",
           "default": 0,
           "minimum": 0,
-          "description": "Processor cores one query may use. 0 uses half of this computer's cores. Larger values are reduced to the number of cores. Applies to files opened after the change."
+          "description": "Processor cores one query may use. 0 uses all available cores. Larger values are reduced to the number of cores. Applies to files opened after the change."
         },
         "dataFileViewer.queryTimeoutSeconds": {
           "type": "number",
-          "default": 90,
+          "default": 0,
           "minimum": 0,
           "maximum": 2147000,
           "description": "Seconds a query may run before it is stopped. 0 means no time limit; Cancel still stops a query at any time. Applies to files opened after the change."
@@ -234,7 +234,7 @@
         "dataFileViewer.formulaEditing": {
           "type": "boolean",
           "default": false,
-          "description": "Enable the Insert Formula and Edit Formula tools for PDFs. These tools are not part of release 0.2.0, so this setting has no effect in this version."
+          "description": "Show tools to insert or edit formulas and replace supported pdfTeX formulas. Off by default. Reopen a PDF after changing this setting."
         }
       }
     },

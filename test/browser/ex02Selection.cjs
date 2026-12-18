@@ -1,10 +1,8 @@
-// EX-02 regression: worksheet navigation must never replace or lose the
-// user-authored SQL draft, and the explicit worksheet selection must decide
-// what is painted. Real provider + query worker + the bundled webview in
+// EX-02 regression: worksheet navigation shows its actual preview SQL and
+// preserves displaced user-authored drafts. Explicit selection decides what is painted. Real provider + query worker + the bundled webview in
 // Chrome; only the VS Code transport is substituted.
 //
-// Reproduced defect (audit 16 October 2026): typed `SELECT 42 AS saved_draft;`
-// was replaced by `SELECT * FROM "ZOther" LIMIT 100;` when a sheet was clicked.
+// The preview LIMIT must be visible and removable, including after reopening a saved draft.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -105,6 +103,11 @@ class Memento {
     views.delete(view);
   }
   const editorText = view => view.page.evaluate(() => ex02.inspectEditor());
+  const assertPreview = async (view, sheet) => assert.equal(await editorText(view), `SELECT *\nFROM "${sheet}"\nLIMIT 100;`);
+  const restoreDraft = async (view, draft) => {
+    await view.page.locator('#query-restore').click();
+    assert.equal(await editorText(view), draft);
+  };
   const painted = view => view.page.evaluate(() => ex02.inspectPaintedSheet());
   const labels = view => view.page.locator('#query-target option').evaluateAll(o => o.map(x => x.textContent));
   const selectedItems = view => view.page.locator('.table-item[aria-selected="true"]').evaluateAll(e => e.map(x => x.dataset.table));
@@ -135,6 +138,17 @@ class Memento {
     await waitPainted(view, 'Raw_Data');
     await view.page.waitForFunction(() => document.querySelectorAll('.sheet-table-sql').length === 2);
 
+    await check('preview LIMIT is visible and removing it returns the complete worksheet', async () => {
+      await assertPreview(view, 'Raw_Data');
+      assert.equal(await view.page.evaluate(() => ex02.inspectResult().rows.length), 100);
+      await typeDraft(view, (await editorText(view)).replace(/\nLIMIT 100;/, ';'));
+      await view.page.locator('#run-btn').click();
+      await view.page.waitForFunction(() => ex02.inspectResult()?.rows.length > 100 && !document.querySelector('.run-btn-cancel'));
+      assert.equal(await view.page.evaluate(() => ex02.inspectResult().rows.length), 304);
+      await clickSheet(view, 'Raw_Data');
+      await waitPainted(view, 'Raw_Data');
+    });
+
     await check('delayed picker details and SQL drafts cannot restore an older worksheet choice', async () => {
       const waitHeld = async count => {
         const deadline = Date.now() + 10000;
@@ -156,7 +170,7 @@ class Memento {
       await release();
       assert.equal(await view.page.locator('#query-target').inputValue(), '');
       assert.equal(await view.page.locator('#query-use').isDisabled(), true);
-      assert.equal(await editorText(view), DRAFT);
+      await assertPreview(view, 'ZOther');
 
       await clickSheet(view, 'Raw_Data');
       await waitPainted(view, 'Raw_Data');
@@ -173,19 +187,20 @@ class Memento {
       await release();
       assert.equal(await view.page.locator('#query-target').inputValue(), '');
       assert.equal(await view.page.locator('#query-use').isDisabled(), true);
-      assert.equal(await view.page.locator('#query-restore').isHidden(), true);
-      assert.equal(await editorText(view), DRAFT);
+      await assertPreview(view, 'Raw_Data');
+      await restoreDraft(view, DRAFT);
       assert.equal(await view.page.locator('td[data-r][data-c]').evaluateAll(cells => cells.some(cell => cell.style.boxShadow.includes('inset'))), false);
     });
 
-    await check('sheet click keeps the exact SQL draft (reproduced loss)', async () => {
+    await check('sheet click displays its SQL and preserves the exact draft', async () => {
       await typeDraft(view, DRAFT);
       await clickSheet(view, 'ZOther');
       await waitPainted(view, 'ZOther');
-      assert.equal(await editorText(view), DRAFT);
+      await assertPreview(view, 'ZOther');
       await clickSheet(view, 'Raw_Data');
       await waitPainted(view, 'Raw_Data');
-      assert.equal(await editorText(view), DRAFT);
+      await assertPreview(view, 'Raw_Data');
+      await restoreDraft(view, DRAFT);
     });
 
     await check('selection is explicit and immediate, separate from the result', async () => {
@@ -207,7 +222,7 @@ class Memento {
       assert.equal(await painted(view), 'Raw_Data');
       assert.deepEqual(await selectedItems(view), ['Raw_Data']);
       await assertScoped(view, 'Raw_Data');
-      assert.equal(await editorText(view), DRAFT);
+      await assertPreview(view, 'Raw_Data');
     });
 
     await check('a delayed reply for an older selection is not painted', async () => {
@@ -220,7 +235,7 @@ class Memento {
       await view.page.waitForTimeout(200);
       assert.equal(await painted(view), 'Raw_Data');
       await assertScoped(view, 'Raw_Data');
-      assert.equal(await editorText(view), DRAFT);
+      await assertPreview(view, 'Raw_Data');
     });
 
     await check('generic SQL keeps the draft and has no worksheet association or coordinates', async () => {
@@ -238,7 +253,8 @@ class Memento {
       assert.equal(await editorText(view), generic);
       await clickSheet(view, 'ZOther');
       await waitPainted(view, 'ZOther');
-      assert.equal(await editorText(view), generic);
+      await assertPreview(view, 'ZOther');
+      await restoreDraft(view, generic);
     });
 
     await check('empty results keep selection scoped and the draft intact', async () => {
@@ -259,7 +275,8 @@ class Memento {
       assert.equal(await editorText(view), broken);
       await clickSheet(view, 'Raw_Data');
       await waitPainted(view, 'Raw_Data');
-      assert.equal(await editorText(view), broken);
+      await assertPreview(view, 'Raw_Data');
+      await restoreDraft(view, broken);
       await typeDraft(view, DRAFT);
     });
 
@@ -270,10 +287,11 @@ class Memento {
       await closeView(view);
       view = await openView(source);
       await waitPainted(view, 'Raw_Data');
-      assert.equal(await editorText(view), multiline);
+      await assertPreview(view, 'Raw_Data');
       await clickSheet(view, 'ZOther');
       await waitPainted(view, 'ZOther');
-      assert.equal(await editorText(view), multiline);
+      await assertPreview(view, 'ZOther');
+      await restoreDraft(view, multiline);
       await typeDraft(view, DRAFT);
     });
 
@@ -287,7 +305,8 @@ class Memento {
       view = await openView(source);
       await waitPainted(view, 'Raw_Data');
       assert.deepEqual(await selectedItems(view), ['Raw_Data']);
-      assert.equal(await editorText(view), quick);
+      await assertPreview(view, 'Raw_Data');
+      await restoreDraft(view, quick);
       await typeDraft(view, DRAFT);
     });
 
@@ -301,8 +320,10 @@ class Memento {
       await Promise.all([waitPainted(view, 'ZOther'), waitPainted(other, 'Raw_Data')]);
       await assertScoped(view, 'ZOther');
       await assertScoped(other, 'Raw_Data');
-      assert.equal(await editorText(view), DRAFT);
-      assert.equal(await editorText(other), 'SELECT 2 AS second_window;');
+      await assertPreview(view, 'ZOther');
+      await assertPreview(other, 'Raw_Data');
+      await restoreDraft(view, DRAFT);
+      await restoreDraft(other, 'SELECT 2 AS second_window;');
       assert.deepEqual(await badPaints(other), []);
       assert.deepEqual(other.errors, []);
       await closeView(other);
@@ -389,7 +410,7 @@ class Memento {
       assert.ok(!(await cells(live)).some(c => c.startsWith('Synthetic-')));
       assert.deepEqual(await selectedItems(live), ['ZOther']);
       await assertScoped(live, 'ZOther');
-      assert.equal(await editorText(live), DRAFT);
+      await assertPreview(live, 'ZOther');
     });
 
     await check('a replaced source without the selected sheet clears the selection and its coordinates', async () => {
@@ -415,10 +436,11 @@ class Memento {
       // from the old catalog meanwhile is refused by the host's generation check.)
       await live.page.waitForFunction(() => [...document.querySelectorAll('#query-target option')].length > 1 &&
         ![...document.querySelectorAll('#query-target option')].some(o => o.textContent.includes('ZOther')), undefined, { timeout: 20000 });
-      assert.equal(await editorText(live), DRAFT);
+      await assertPreview(live, 'ZOther');
       await clickSheet(live, 'Fresh');
       await waitCell(live, 'Fresh', 'fresh');
-      assert.equal(await editorText(live), DRAFT);
+      await assertPreview(live, 'Fresh');
+      await restoreDraft(live, DRAFT);
       await live.page.locator('#mode-static-radio').check();
       await live.page.waitForFunction(() => ex02.inspectLive() === false);
     });

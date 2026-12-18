@@ -1547,7 +1547,7 @@ export class DuckDbFile {
     // Eager CSV caching and format preparation happen before the final
     // capability lock. Bound their resources from instance creation as well.
     const readerOptions: Record<string, string> = options?.restrictedReads
-      ? { memory_limit: '512MB', threads: String(readerThreads()), max_temp_directory_size: '0B' }
+      ? { memory_limit: '-1', threads: String(readerThreads()), max_temp_directory_size: '0B' }
       : {};
 
     let instance: DuckDBInstance;
@@ -1591,6 +1591,7 @@ export class DuckDbFile {
       }
     }
     const connection = await instance.connect();
+    if (options?.restrictedReads) await connection.run("set memory_limit = '-1'");
 
     // Captured before any ATTACH/USE below moves the current database — a
     // catalog can't DETACH itself, so refreshInPlace() needs somewhere to

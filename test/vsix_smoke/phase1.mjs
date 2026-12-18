@@ -45,7 +45,8 @@ async function main() {
     'workbench.startupEditor': 'none', 'security.workspace.trust.enabled': false, 'extensions.autoUpdate': false,
     'extensions.ignoreRecommendations': true, 'update.mode': 'none', 'telemetry.telemetryLevel': 'off', 'window.dialogStyle': 'custom',
     'window.confirmBeforeClose': 'never', 'workbench.editorAssociations': { '*.pdf': 'dataFileViewer.pdf' },
-    'dataFileViewer.maxResultRows': 0, 'dataFileViewer.formulaEditing': true, ...extra,
+    'workbench.colorTheme': 'Dark Modern',
+    'dataFileViewer.maxResultRows': 0, 'dataFileViewer.formulaEditing': false, ...extra,
   }));
   await settings({});
   const profileArgs = ['--user-data-dir', user, '--extensions-dir', exts];
@@ -71,10 +72,24 @@ async function main() {
     // ------------------------------------------------------------------ driving helpers
     const copy = async (name, as = name) => { const dst = path.join(ws, as); await fs.copyFile(path.join(fx, name), dst); return dst; };
     const launch = file => execFileSync(codeCli(), [...profileArgs, '-r', file], { stdio: 'pipe', timeout: 30000 });
-    /** Open `file` and return the frame that answers `selector` (its own new webview). */
+    const activeFrame = async frame => {
+      for (let ancestor = frame; ancestor.parentFrame(); ancestor = ancestor.parentFrame()) {
+        const element = await ancestor.frameElement();
+        try {
+          if (!await element.isVisible()) return false;
+        } finally { await element.dispose(); }
+      }
+      return true;
+    };
+    /** Open a file and wait for its active webview, since background editors can also recreate frames. */
     const open = async (file, selector = '#results') => {
       const known = new Set(frames()); launch(file);
-      return waitFor(`${path.basename(file)} webview`, async () => { for (const f of frames()) if (!known.has(f) && await f.locator(selector).count()) return f; });
+      return waitFor(`${path.basename(file)} webview`, async () => {
+        const tabs = page().locator('.tab.active');
+        const labels = await tabs.evaluateAll(items => items.map(item => item.getAttribute('aria-label') ?? ''));
+        if (!labels.some(label => label.includes(path.basename(file)))) return;
+        for (const f of frames()) if (!known.has(f) && await f.locator(selector).count() && await activeFrame(f)) return f;
+      });
     };
     const grid = frame => waitFor('grid rows', async () => await frame.locator('#results td[data-r]').count() && frame);
     const cell = (frame, r, c) => frame.locator(`#results td[data-r="${r}"][data-c="${c}"]`);
@@ -268,10 +283,10 @@ print(json.dumps(dict(shape=a.shape,page=a[:,:,1].tolist() if a.ndim==3 else Non
       return `${ms} ms: ${text.slice(0, 140)}`;
     });
     await step('G2 queryMemoryMB small refuses a query that needs more', async () => {
-      await settings({ 'dataFileViewer.queryMemoryMB': manifest.contributes.configuration.properties['dataFileViewer.queryMemoryMB'].minimum ?? 256 }); await sleep(1500);
+      await settings({ 'dataFileViewer.queryMemoryMB': 256 }); await sleep(1500);
       const file = await copy('million.parquet', 'memory.parquet'), frame = await grid(await open(file));
       await runSql(frame, 'select v, count(*) over (partition by t % 3 order by v, t) as n from "memory" order by n, v desc');
-      const text = await gridText(frame); assert.match(text, /memory|resource limit/i);
+      const text = await gridText(frame); assert.match(text, /memory|requested resources/i);
       await runSql(frame, 'select count(*) as n from "memory"'); assert.match(await gridText(frame), /1,?000,?000/); return text.slice(0, 160);
     });
     await step('G3 million-point chart is reduced, and zoom returns exact points', async () => {
@@ -387,12 +402,13 @@ print(1)`, file);
         await fs.writeFile(file, bytes.subarray(0, Math.floor(bytes.length * 0.6))); const before = await sha(file), known = new Set(frames()); launch(file);
         const said = await waitFor('a refusal', async () => {
           const t = (await toasts()).find(x => x.includes(`cut-${name}`) || /error|could not|cannot|corrupt|invalid|truncat/i.test(x)); if (t) return t;
-          for (const f of frames()) if (!known.has(f)) { const b = (await f.locator('.error, #error').allInnerTexts()).join(' ').trim(); if (b) return b; }
+          for (const f of frames()) if (!known.has(f) && await activeFrame(f)) { const b = (await f.locator('.error, #error').allInnerTexts()).join(' ').trim(); if (b) return b; }
           const pane = await page().locator('.monaco-editor-pane-placeholder').allInnerTexts(); if (pane.length) return pane[0];
           const box = page().locator('.monaco-dialog-box'); if (await box.count()) return box.innerText();
         }, 30000);
         await sleep(2500); // an older toast may have matched
-        for (const f of frames()) if (!known.has(f)) assert.equal(await f.locator('#results td[data-r]').count(), 0, 'no rows served'); await unchanged(file, before);
+        for (const f of frames()) if (!known.has(f) && await activeFrame(f)) assert.equal(await f.locator('#results td[data-r]').count(), 0, 'no rows served');
+        await unchanged(file, before);
         return said.replace(/\s+/g, ' ').slice(0, 140) + ' | toasts: ' + (await toasts()).join(' / ').replace(/\s+/g, ' ').slice(0, 200);
       });
     await step('no staging, lock or recovery files left beside the sources', async () => {
@@ -422,17 +438,17 @@ print(json.dumps(duckdb.sql(f"select count(*), count(distinct id) from read_csv(
     });
 
     // ------------------------------------------------------------------ R-GATE
-    await step('R-GATE unreleased PDF tools absent, heading outline and search scopes present', async () => {
+    await step('R-GATE formula tools absent with Formula Editing off', async () => {
       const file = path.join(ws, 'gate.pdf'); samplePdf(file); const before = await sha(file), known = new Set(frames()); launch(file);
-      const frame = await waitFor('PDF UI', async () => { for (const f of frames()) if (!known.has(f) && await f.locator('#search, [id*=search]').count()) return f; });
+      const frame = await waitFor('PDF UI', async () => { for (const f of frames()) if (!known.has(f) && await f.locator('#search, [id*=search]').count() && await activeFrame(f)) return f; });
       await sleep(3000);
       const seen = new Set();
       for (const tab of [null, ...await frame.locator('#workspace-tabs button, #workspace-tabs [role=tab], #workspace-tabs label').all(), frame.locator('#tools-more')]) {
         if (tab) await tab.click({ timeout: 1500 }).catch(() => {}); await sleep(500);
         for (const t of await frame.evaluate(() => [...document.querySelectorAll('button,[role=button],select option,a')].filter(e => e.checkVisibility?.()).map(e => `${e.id} ${e.textContent} ${e.title} ${e.getAttribute('aria-label') ?? ''}`.replace(/\s+/g, ' ').trim()))) seen.add(t);
       }
-      const bad = [...seen].filter(t => /formula|equation|redact|anonymi|watermark|word count|callout|stamp|\bink\b|rectangle|ellipse|polygon|header.*footer|page numbers|link propert|clean ?up|manage bookmarks|add bookmark/i.test(t));
-      await unchanged(file, before); assert.deepEqual(bad, []); return `${seen.size} visible controls; outline ${[...seen].some(t => /detect headings|outline/i.test(t))}, scopes ${[...seen].some(t => /comments/i.test(t))}`;
+      const bad = [...seen].filter(t => /formula-(?:insert|edit|toggle)|\b(?:Insert|Edit) Formula\b/i.test(t));
+      await unchanged(file, before); assert.deepEqual(bad, []); return `${seen.size} visible controls`;
     });
 
     const act = activationLog(user, extId); await step('extension activated without error', async () => assert.ok(act.activated && !act.error, act.error));

@@ -93,7 +93,7 @@ function parseCapabilities(frame: any, ceiling: number, protocol: string): Worke
     throw new NativeError('protocol_violation', 'The first frame was not a valid capabilities frame.', { host: true });
   const l = frame.limits ?? {};
   const maxFrame = asNumber(l.max_frame_bytes, NaN), queued = asNumber(l.queued_requests, NaN), deadline = asNumber(l.deadline_ms, NaN);
-  if (![maxFrame, queued, deadline].every(Number.isSafeInteger) || maxFrame < 1 || queued < 0 || deadline < 1)
+  if (![maxFrame, queued, deadline].every(Number.isSafeInteger) || maxFrame < 1 || queued < 0 || deadline < 0)
     throw new NativeError('protocol_violation', 'The worker announced invalid resource limits.', { host: true });
   return {
     engine: frame.engine, methods: frame.methods, formats: frame.formats ?? [], value_tags: frame.value_tags ?? [], time_units: frame.time_units ?? [],
@@ -236,9 +236,9 @@ export class NativeWorker extends EventEmitter {
   private send(p: Pending) {
     p.sent = true;
     this.pending.set(p.id, p);
-    const hard = (p.deadlineMs ?? this.capabilities.limits.deadline_ms) + this.opts.graceMs;
+    const deadline = p.deadlineMs ?? this.capabilities.limits.deadline_ms;
     // The worker answers deadline_exceeded itself; this timer only catches a worker that cannot (hung).
-    p.timer = setTimeout(() => this.fail('worker_timeout', `The native worker did not answer ${p.method} within its deadline and was stopped.`), hard);
+    if (deadline > 0) p.timer = setTimeout(() => this.fail('worker_timeout', `The native worker did not answer ${p.method} within its deadline and was stopped.`), deadline + this.opts.graceMs);
     this.child.stdin!.write(p.frame);
   }
 
@@ -252,7 +252,7 @@ export class NativeWorker extends EventEmitter {
       return Promise.reject(new NativeError('malformed_value', 'The request deadline must be a positive, bounded integer.', { category: 'conversion', mutationOutcome: mutation ? 'not-published' : null }));
     const id = String(this.nextId++);
     const body: Record<string, unknown> = { protocol: this.opts.protocol, version: VERSION, kind: 'request', id, method, args };
-    if (o.deadlineMs !== undefined) body.deadline_ms = String(Math.max(1, Math.floor(o.deadlineMs)));
+    if (o.deadlineMs !== undefined) body.deadline_ms = String(o.deadlineMs);
     const frame = Buffer.from(JSON.stringify(body) + '\n', 'utf8');
     if (frame.length - 1 > this.limit()) return Promise.reject(hostError('frame_too_large', `The request of ${frame.length} bytes exceeds the ${this.limit()} byte frame limit.`, mutation, false, false));
     const cap = Math.max(1, this.capabilities.limits.queued_requests) * 4;

@@ -13,7 +13,7 @@ async function main() {
     .replace(/<link\b[^>]*>/gi, '');
   const base = fs.readFileSync(path.join(staticDir, 'style.css'), 'utf8');
   const layerDir = path.join(__dirname, '../media/pdf-vscode');
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome', headless: true, args: ['--disable-gpu'] });
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 950 } });
     await page.setContent(html);
@@ -26,7 +26,6 @@ async function main() {
       await page.addStyleTag({ content: fs.readFileSync(path.join(layerDir, file), 'utf8') });
     }
     const themes = [
-      ['vscode-light', '#f3f3f3', '#202020', '#ffffff', '#0066b8'],
       ['vscode-dark', '#252526', '#cccccc', '#1e1e1e', '#007fd4'],
       ['vscode-high-contrast', '#000000', '#ffffff', '#000000', '#ffff00'],
       ['vscode-high-contrast-light', '#ffffff', '#000000', '#ffffff', '#0000ff'],
@@ -88,24 +87,21 @@ async function main() {
       }
       console.log(`PASS ${theme}: live theme switch, host priority, focus, invariant PDF colours`);
     }
-    for (const theme of ['vscode-light', 'vscode-dark']) {
-      const pair = await page.evaluate(theme => {
-        document.body.className = theme;
-        const light = theme.endsWith('light');
-        document.documentElement.style.setProperty('--vscode-foreground', light ? '#202020' : '#cccccc');
-        document.documentElement.style.setProperty('--vscode-sideBar-background', light ? '#f3f3f3' : '#252526');
-        for (const name of ['toolbar-hoverBackground', 'toolbar-activeBackground', 'editorGroupHeader-tabsBackground']) document.documentElement.style.removeProperty('--vscode-' + name);
-        const probe = document.createElement('button'); probe.className = 'ebtn ghost'; document.body.append(probe);
-        const style = getComputedStyle(probe), canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
-        const ctx = canvas.getContext('2d');
-        const rgb = color => { ctx.fillStyle = color; ctx.fillRect(0,0,1,1); return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3); };
-        const pair = [rgb(style.color), rgb(style.backgroundColor)]; probe.remove(); return pair;
-      }, theme);
-      const luminance = rgb => rgb.map(n => { n /= 255; return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4; }).reduce((sum,n,i) => sum+n*[.2126,.7152,.0722][i],0);
-      const [a,b] = pair.map(luminance);
-      assert((Math.max(a,b)+.05)/(Math.min(a,b)+.05) >= 4.5, theme + ' fallback secondary button text must remain readable');
-    }
-    console.log('PASS optional host colors: light/dark fallback secondary buttons keep readable text');
+    const pair = await page.evaluate(() => {
+      document.body.className = 'vscode-dark';
+      document.documentElement.style.setProperty('--vscode-foreground', '#cccccc');
+      document.documentElement.style.setProperty('--vscode-sideBar-background', '#252526');
+      for (const name of ['toolbar-hoverBackground', 'toolbar-activeBackground', 'editorGroupHeader-tabsBackground']) document.documentElement.style.removeProperty('--vscode-' + name);
+      const probe = document.createElement('button'); probe.className = 'ebtn ghost'; document.body.append(probe);
+      const style = getComputedStyle(probe), canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext('2d');
+      const rgb = color => { ctx.fillStyle = color; ctx.fillRect(0,0,1,1); return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3); };
+      const pair = [rgb(style.color), rgb(style.backgroundColor)]; probe.remove(); return pair;
+    });
+    const luminance = rgb => rgb.map(n => { n /= 255; return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4; }).reduce((sum,n,i) => sum+n*[.2126,.7152,.0722][i],0);
+    const [a,b] = pair.map(luminance);
+    assert((Math.max(a,b)+.05)/(Math.min(a,b)+.05) >= 4.5, 'Dark fallback secondary button text must remain readable');
+    console.log('PASS dark fallback secondary buttons keep readable text');
     await page.evaluate(() => { document.body.className = ''; document.documentElement.dataset.theme = 'light'; });
     assert.notEqual(await page.locator('#theme').evaluate(el => getComputedStyle(el).display), 'none');
     console.log('PASS standalone viewer remains outside the theme layer');

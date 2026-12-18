@@ -1,6 +1,11 @@
 {
   "format": 1,
-  "scope": "0.2.0 local R1 candidate: paragraph refill, ENG search/outlines and opt-in native/source-text formulas; combined regression pending",
+  "scope": "0.3.0 candidate: integrated PDF engine (37 apply_edit kinds; stage P1 formula and paragraph tools released, P2-P5 gated in src/pdfHost.ts)",
+  "engine": {
+    "branch": "work/dfv-integration-20261125",
+    "commit": "bdd8846424cb18cde61146c5fd73d14fd885769f",
+    "update": "scripts/stage-vsix.sh build-pdf <commit> --repin (the one place the engine pin changes)"
+  },
   "provenance": {
     "artifact": "data-file-viewer-0.0.20-integrated-20261031-r4.vsix",
     "artifact_sha256": "281a8f573d07524db0ad8a15a911c3480a718e9cc448124adfba6e1ecb644a76",
@@ -45,13 +50,17 @@
       "native_pdf_source": "b5bb7e65074c6b432e9ffd837f82e98e35e500c0",
       "viewer_source": "03ba7bc4a06a1c53eadf3afa387fa4bbbbafdac2",
       "qualification": "Release compile only, 25 November 2026. D1 combined package regression pending; not installed or published. Existing pdfTeX replacement limited to isolated text-only source formulas; page paths refused."
+    },
+    "p1_integration": {
+      "native_pdf_source": "7584ebb49530d93cba351347863564e1c5eec2f6",
+      "qualification": "Release compile and viewer unit/gating checks only; Part D (D-P1) pending. Replacing an existing pdfTeX formula (A4) is limited and refuses fractions, radicals and strokes."
     }
   },
   "files": [
     {
       "path": "bin/dfv-pdf",
-      "bytes": 12305888,
-      "sha256": "94fd0b3e8b9255af581b3d27535990f23259b18bb3cc7b4ec175b19bfc0048ad"
+      "bytes": 13359760,
+      "sha256": "2be4705d44f147217d9f1b4c952b804da6101d2c851674f6bf397369180ee9fa"
     },
     {
       "path": "licenses/OFL-Inter.txt",
@@ -90,8 +99,8 @@
     },
     {
       "path": "web/static/viewer.js",
-      "bytes": 245186,
-      "sha256": "298f55f96a4c441c16c76e9c85401f438cf742ec62b0149c87f956f834e76db2"
+      "bytes": 246215,
+      "sha256": "1b646b99c3c70568381dff3b96896aae4c76203ebd4bf492cd1afe97b098b8bd"
     },
     {
       "path": "web/static/viewerDraftRecovery.js",
@@ -115,8 +124,8 @@
     },
     {
       "path": "web/static/viewerSearch.js",
-      "bytes": 20124,
-      "sha256": "df42505601f742320d6fe2c7b3133e361826f0b5370e278413c1bfd9da88e801"
+      "bytes": 20177,
+      "sha256": "693689b273aa12a31901580cefb9bc720b9f7995b5440a89e0feac60be6868dd"
     },
     {
       "path": "web/static/viewerSelectionActions.js",

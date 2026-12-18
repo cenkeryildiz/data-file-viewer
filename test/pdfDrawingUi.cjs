@@ -18,7 +18,7 @@ assert.equal(hit([big, small], 0, { x: 15, y: 15 }).xref, 1);
 assert.equal(hit([small], 1, { x: 15, y: 15 }), null);
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome', headless: true, args: ['--disable-gpu'] });
   const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
   page.on('dialog', dialog => dialog.accept());
   async function boot(supported = true) {

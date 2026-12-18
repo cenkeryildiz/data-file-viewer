@@ -1467,8 +1467,8 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         return;
       }
       if (message.command === 'ready') {
-        // Before the sidebar: the webview must hold the draft before anything
-        // can auto-preview, so nothing ever has a chance to replace it.
+        // Send the saved draft before the first preview so the webview can
+        // retain it for Restore draft when it displays the preview SQL.
         const draft = this.sqlDrafts.get(document.uri.toString());
         if (draft !== undefined) webview.postMessage({ command: 'sqlDraft', sql: draft });
         try {

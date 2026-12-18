@@ -351,6 +351,33 @@
         "test/vsix_smoke"
       ],
       "state": "verified: all package and installed gates, manual user check complete"
+    },
+    {
+      "id": "D-P1-0.3.0-candidate-20261216",
+      "requirement": "Packaged paragraph editing, formula insertion and reopening, and data and PDF regression checks on macOS arm64",
+      "groups": [
+        "package",
+        "native_host",
+        "packaged_workflows"
+      ],
+      "paths": [
+        "test/vsix_smoke/pdf_paragraph.mjs",
+        "test/vsix_smoke/pdf_formula.mjs",
+        "test/vsix_smoke/phase1.mjs",
+        "test/pdfHostFailure.test.ts"
+      ],
+      "state": "Candidate workflows verified after targeted retries. Public release and install pending. Two later-stage defects remain: link properties readback and stroke residue under redaction.",
+      "evidence": {
+        "runtime_source": "7dfebf8",
+        "pdf_engine": "0672098",
+        "vsix_sha256": "b02f43a1693c8abef7565a4e0ea747ffda3a832a012ff7a5ab266059c9520f6a",
+        "vsix_bytes": 28066927,
+        "rust_workspace": "212 passed; one ignored; one known P5 redaction failure reproduced and excluded from the retry.",
+        "extension": "1,303 tests: 1,250 passed initially, 42 skipped, 9 TODO, 2 failed. Worker lifecycle passed on targeted retry (9/9); the P3 link edit still refuses on property readback.",
+        "resources": "7/7 passed",
+        "data_vsix": "53/59 first pass. Five data cases passed using foreground frame selection and the default-off formula gate passed separately.",
+        "pdf_vsix": "Packaged paragraph, formula, export, recovery, offline and file-format checks passed. Formula reopen, re-edit and second independent export passed using keyboard toolbar activation. Formula kind and stage gates confirmed."
+      }
     }
   ],
   "manual_pending": [],

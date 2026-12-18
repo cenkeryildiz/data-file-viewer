@@ -181,11 +181,11 @@ async function main() {
     const listed = { doc: 'd1', revision: 3, layout: 'L', formulas: [{ page: 0, xref: 7, id: 'fa1', source: String.raw`\sqrt{x}`, display: true, size: 20, x: 40, y: 100, bbox: [0, -3, 30, 10], rect: [40, 90, 70, 103] }] };
     await tab.evaluate((listed) => { respond = async (op) => (op === 'list_formulas' ? listed : { revision: 4 }); }, listed);
     await tab.locator('#formula-edit').click();
-    await clickPage(20, 20); // empty page area
-    assert.equal(await tab.locator('#formula-box-title').textContent(), 'Replace pdfTeX formula');
-    assert.equal(await tab.locator('#formula-box-source').inputValue(), '');
-    await tab.locator('#formula-box-cancel').click();
-    await tab.locator('#formula-edit').click();
+    await clickPage(20, 20); // empty page area: formula.replace_pdftex is held back (A4), so the click is explained, not opened
+    await tab.waitForFunction(() => toasts.some(([m]) => /typeset by LaTeX is not available/.test(m)));
+    assert.equal(await tab.locator('#formula-box').evaluate((d) => d.open), false);
+    assert.equal((await calls('formula.replace_pdftex')).length, 0);
+    assert.equal(await tab.locator('#formula-edit').getAttribute('aria-pressed'), 'true', 'the tool stays armed after the explanation');
     await clickPage(100, 190); // x 50 pt, y 200-95 = 105 up: inside x 40..70, y 97..110
     assert.equal(await tab.locator('#formula-box-title').textContent(), 'Edit formula');
     assert.equal(await tab.locator('#formula-box-source').inputValue(), String.raw`\sqrt{x}`);

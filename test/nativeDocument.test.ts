@@ -640,3 +640,26 @@ test('real worker: default 200k chart cap supports row/date axes while ordinary 
     assert.equal(fs.readFileSync(source, 'utf8'), bytes);
   } finally { await doc.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// Default grid queries can use memory above the old 512 MB cap and page wide results.
+test('unrestricted native grid queries preserve all rows and wide results', real, async () => {
+  const dir = tmp(), source = path.join(dir, 'rows.csv');
+  fs.writeFileSync(source, 'id\n1\n');
+  const doc = await NativeDocument.open({ executable: worker }, source);
+  try {
+    const large = await doc.runQueryWindowed('select i from range(150001) t(i)');
+    assert.equal(large.window?.rows, 150001);
+    assert.deepEqual(await doc.readResultWindow(large.window!, 150000, 1), [['150000']]);
+    await doc.releaseResultWindow(large.window!);
+    const wide = await doc.runQueryWindowed("select rpad('', 1048576, 'x') as v from range(40)");
+    assert.equal(wide.window?.rows, 40);
+    assert.equal(wide.rows.length, 40);
+    assert.equal(String(wide.rows.at(-1)?.[0]).length, 1048576);
+    await doc.releaseResultWindow(wide.window!);
+    const bigCell = await doc.runQueryWindowed("select rpad('', 5242880, 'x') as v");
+    assert.equal(String(bigCell.rows[0][0]).length, 5242880);
+    if (bigCell.window) await doc.releaseResultWindow(bigCell.window);
+    const memory = await doc.runQuery("select length(string_agg(rpad('', 1000, 'x'), '')) from range(600000)");
+    assert.equal(String(memory.rows[0][0]), '600000000');
+  } finally { await doc.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

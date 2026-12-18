@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
-import { createPdfHost, PdfHost, unreleasedTools } from './pdfHost';
+import { createPdfHost, formulaTools, PdfHost, unreleasedTools } from './pdfHost';
 
 // Operations that change the document: each success marks the VS Code document dirty.
 const CHANGES = new Set(['commit_edit', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker',
@@ -257,7 +257,10 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
     const layerUri = (f: string) => webview.asWebviewUri(vscode.Uri.joinPath(this.layer, f)).toString();
     const links = layerFiles('.css').map((f) => `<link rel="stylesheet" href="${layerUri(f)}">`).join('\n');
     // R-GATE: tools of unreleased stages are absent from the toolbar (the host refuses them too).
-    const gated = unreleasedTools();
+    // The formula tools are released in 0.3.0 but stay hidden until dataFileViewer.formulaEditing is on (read when the PDF opens);
+    // the bundle's own #formula-toggle (draw a box) is never shown, Insert/Edit Formula replace it.
+    const formulaOn = vscode.workspace.getConfiguration('dataFileViewer').get<boolean>('formulaEditing', false);
+    const gated = [unreleasedTools(), formulaOn ? '#formula-toggle' : formulaTools()].filter(Boolean).join(',');
     const hide = gated ? `\n<style>${gated}{display:none!important}</style>` : '';
     const scripts = layerFiles('.js').map((f) => `<script nonce="${nonce}" src="${layerUri(f)}"></script>`).join('\n');
     const staticDir = vscode.Uri.joinPath(this.root, 'web', 'static').fsPath;

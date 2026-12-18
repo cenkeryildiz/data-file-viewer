@@ -5,7 +5,7 @@
   const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('und', { granularity: 'word' }) : null;
   const count = text => { let words = 0; for (const part of segmenter.segment(text)) if (part.isWordLike) words++; return words; };
   const button = document.createElement('button'); button.id = 'word-count-tool'; button.type = 'button'; button.className = 'tbtn wide'; button.textContent = 'Word count'; button.disabled = !segmenter;
-  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'view');
+  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'read');
   const dialog = document.createElement('dialog'); dialog.className = 'dfv-tool-dialog'; dialog.setAttribute('aria-labelledby', 'wc-title');
   dialog.innerHTML = `<h2 id="wc-title">Word count</h2><label>Scope <select id="wc-scope"><option value="document">Document</option><option value="range">Page range</option><option value="selection">Current text selection</option></select></label>
     <div id="wc-range" class="dfv-tool-fields"><label>First page <input id="wc-first" type="number" min="1" step="1" value="1"></label><label>Last page <input id="wc-last" type="number" min="1" step="1"></label></div>

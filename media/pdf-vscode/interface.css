@@ -1,154 +1,206 @@
-/* Layout only: the viewer still owns tools, panel state and the live draft. */
+/* Layout only: the viewer still owns tools, panel state and the live draft.
+   Native VS Code look: flat chrome, 2px corners, docked panes, theme tokens; no cards or decorative shadows. */
 body[class*="vscode-"] {
-  --control-h: 28px;
+  --control-h: 26px;
   --icon: 16px;
-  --text-ui: .8125rem;
-  --ui-edge: color-mix(in srgb, var(--ink) 12%, transparent);
-  --ui-shadow: 0 2px 6px color-mix(in srgb, var(--ink) 4%, transparent),
-    0 16px 40px color-mix(in srgb, var(--ink) 7%, transparent);
+  --radius: 2px;
+  --text-ui: 13px;
+  --text-meta: 12px;
+  --ui-edge: var(--vscode-panel-border, var(--vscode-widget-border, color-mix(in srgb, var(--ink) 18%, transparent)));
+  --ui-shadow: 0 2px 8px var(--vscode-widget-shadow, rgb(0 0 0 / .36));
+  --hover-bg: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--ink) 8%, transparent));
+  --list-hover: var(--vscode-list-hoverBackground, var(--hover-bg));
+  --btn2-bg: var(--vscode-button-secondaryBackground, var(--chrome-2));
+  --btn2-ink: var(--vscode-button-secondaryForeground, var(--ink));
+  --btn2-hover: var(--vscode-button-secondaryHoverBackground, var(--hover-bg));
+  /* Pressed tools use VS Code's input-option toggle (the find widget's Match Case look). */
+  --toggle-bg: var(--vscode-inputOption-activeBackground, color-mix(in srgb, var(--accent-line) 22%, transparent));
+  --toggle-edge: var(--vscode-inputOption-activeBorder, var(--accent-line));
+  --toggle-ink: var(--vscode-inputOption-activeForeground, var(--ink));
+  font-size: var(--text-ui);
 }
-body[class*="vscode-"] #titlebar {
-  min-height: 24px;
-  padding: 2px 10px;
-  border-bottom: 0;
-}
+
+/* Title and toolbar: one compact header like an editor title bar. */
+body[class*="vscode-"] #titlebar { min-height: 22px; padding: 2px 8px; border-bottom: 0; }
 body[class*="vscode-"] #titlebar .brand,
 body[class*="vscode-"] #titlebar .brandpad { display: none; }
-body[class*="vscode-"] #docname { text-align: start; font-size: var(--text-meta); }
+body[class*="vscode-"] #docname { text-align: start; font-size: var(--text-meta); color: var(--ink-dim); }
 
 body[class*="vscode-"] #toolbar {
   height: auto;
-  min-height: 40px;
+  min-height: 35px;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px 8px;
-  border-bottom-color: var(--ui-edge);
-}
-body[class*="vscode-"] #toolbar .tbtn { border-radius: 6px; }
-body[class*="vscode-"] #workspace-tabs {
-  padding: 2px;
+  align-items: center;
   gap: 2px;
-  border: 1px solid var(--ui-edge);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--chrome-2) 55%, var(--chrome));
+  padding: 2px 6px;
+  border-bottom: 1px solid var(--ui-edge);
+  background: var(--chrome);
 }
+body[class*="vscode-"] #toolbar .tbtn,
+body[class*="vscode-"] #workspace-tools .tbtn {
+  min-height: var(--control-h);
+  padding: 3px 6px;
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+  border-radius: var(--radius);
+  background: transparent;
+  box-shadow: none;
+}
+body[class*="vscode-"] #toolbar .tbtn:hover:not(:disabled) { background: var(--hover-bg); }
+body[class*="vscode-"] #toolbar .tbtn.on,
+body[class*="vscode-"] #toolbar .tbtn[aria-pressed="true"],
+body[class*="vscode-"] #workspace-tools .tbtn.on,
+body[class*="vscode-"] #workspace-tools .tbtn[aria-pressed="true"] { background: var(--toggle-bg); border-color: var(--toggle-edge); color: var(--toggle-ink); }
+body[class*="vscode-"] #toolbar .tbtn.primary,
+body[class*="vscode-"] #export {
+  padding-inline: 10px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+body[class*="vscode-"] #toolbar .tbtn.primary:hover,
+body[class*="vscode-"] #export:hover { background: var(--accent-dk); }
+body[class*="vscode-"] #workspace-tabs { padding: 0; gap: 0; border: 0; background: none; }
 body[class*="vscode-"] #workspace-tabs .wtab {
   min-height: var(--control-h);
   width: 28px;
   padding-inline: 5px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   box-shadow: none;
 }
 body[class*="vscode-"] #workspace-tabs .wtab[aria-pressed="true"] {
-  background: var(--chrome-2);
-  color: var(--ink);
-  border-color: var(--ui-edge);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 12%, transparent);
+  background: var(--toggle-bg);
+  border-color: var(--toggle-edge);
+  color: var(--toggle-ink);
+  box-shadow: none;
 }
-body[class*="vscode-"] #workspace-tools {
-  padding-top: 4px;
-  gap: 4px;
-}
-body[class*="vscode-"] #workspace-tools-bar { gap: 4px; }
+body[class*="vscode-"] #workspace-tools { padding: 2px 6px; gap: 2px; border-bottom: 1px solid var(--ui-edge); background: var(--chrome); }
+body[class*="vscode-"] #workspace-tools-bar { gap: 2px; }
 body[class*="vscode-"] #navigation { gap: 2px; order: 0; flex-basis: auto; justify-content: flex-start; }
-body[class*="vscode-"] #navigation label { white-space: nowrap; }
-body[class*="vscode-"] #document-actions { gap: 4px; }
-body[class*="vscode-"] #export { padding-inline: 10px; }
-#toolbar-heading { display: flex; flex: 1 0 100%; align-items: center; gap: 8px; min-width: 0; }
-#export-actions { margin-left: auto; }
+body[class*="vscode-"] #navigation label { white-space: nowrap; color: var(--ink-dim); }
+body[class*="vscode-"] #navigation input,
+body[class*="vscode-"] #toolbar input,
+body[class*="vscode-"] #toolbar select {
+  height: 22px;
+  padding: 1px 4px;
+  border: 1px solid var(--vscode-input-border, var(--control-line));
+  border-radius: var(--radius);
+  background: var(--field-paper);
+  color: var(--field-ink);
+}
+body[class*="vscode-"] #document-actions { gap: 2px; }
+/* One toolbar row: the heading's groups join the toolbar; Export ends it. */
+body[class*="vscode-"] #toolbar-heading { display: contents; }
+body[class*="vscode-"] #export-actions { order: 10; margin-left: 6px; }
+body[class*="vscode-"] #workspace-tabs { margin-right: 6px; padding-right: 6px; border-right: 1px solid var(--ui-edge); }
 #workspace-tabs .wtab svg { width: var(--icon); height: var(--icon); fill: none; }
+
+/* Menus follow VS Code's context menu. */
 #markup-menu {
   position: fixed; z-index: 1000; min-width: 160px; max-width: calc(100vw - 16px);
-  padding: 4px; border: 1px solid var(--line); border-radius: 8px;
-  background: var(--chrome); color: var(--ink); box-shadow: var(--ui-shadow);
+  padding: 4px 0; border: 1px solid var(--vscode-menu-border, var(--line)); border-radius: 4px;
+  background: var(--vscode-menu-background, var(--chrome)); color: var(--vscode-menu-foreground, var(--ink));
+  box-shadow: var(--ui-shadow);
 }
 #markup-menu button {
-  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 4px 8px;
-  border: 0; border-radius: 5px; background: transparent; color: inherit;
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 24px; padding: 2px 12px;
+  border: 0; border-radius: 0; background: transparent; color: inherit;
   font: inherit; text-align: left; cursor: pointer;
 }
-#markup-menu button:hover, #markup-menu button:focus-visible { background: var(--chrome-2); outline: 2px solid var(--focus); outline-offset: -2px; }
-#markup-menu button[aria-checked="true"] { font-weight: 600; background: var(--chrome-2); }
+#markup-menu button:hover, #markup-menu button:focus-visible {
+  background: var(--vscode-menu-selectionBackground, var(--accent-soft));
+  color: var(--vscode-menu-selectionForeground, var(--accent-strong));
+  outline: 1px solid var(--vscode-menu-selectionBorder, transparent); outline-offset: -1px;
+}
 #markup-menu button[aria-checked="true"]::after { content: '✓'; margin-left: auto; }
 #markup-menu svg, .mark-swatch { width: 16px; height: 16px; flex: 0 0 16px; }
 #markup-menu svg { fill: currentColor; }
 .mark-swatch { border-radius: 50%; border: 1px solid color-mix(in srgb, var(--ink) 25%, transparent); }
-#markup-menu hr { margin: 6px 8px; border: 0; border-top: 1px solid var(--line); }
-#markup-toggle[aria-pressed="true"] { background: var(--chrome-2); box-shadow: inset 0 0 0 1px var(--focus); }
+#markup-menu hr { margin: 4px 0; border: 0; border-top: 1px solid var(--vscode-menu-separatorBackground, var(--line)); }
+#markup-toggle[aria-pressed="true"] { background: var(--toggle-bg); border-color: var(--toggle-edge); color: var(--toggle-ink); box-shadow: none; }
 #markup-toggle svg { fill: none; }
-body[class*="vscode-"] #tools-more-list { border-radius: 16px; padding: 12px; box-shadow: var(--ui-shadow); }
-body[class*="vscode-"] .ebtn { min-height: var(--control-h); padding: 4px 8px; }
-body[class*="vscode-"] .sidebar-head { padding: 10px; }
-body[class*="vscode-"] #sidebar-tabs [role="tab"] { padding: 6px 10px; }
+body[class*="vscode-"] #tools-more-list { border-radius: 4px; padding: 4px 0; box-shadow: var(--ui-shadow); }
+body[class*="vscode-"] .ebtn { min-height: var(--control-h); padding: 3px 10px; border-radius: var(--radius); }
 body[class*="vscode-"] #properties-toggle:disabled { display: none; }
 body[class*="vscode-"] #workspace-tools:has(#workspace-tools-bar:empty):has(#tools-more[hidden]) { display: none; }
 
+/* Side bar: tabs like VS Code panel tabs (text with an underline), rows like a list. */
 body[class*="vscode-"] #sidebar { background: var(--chrome); border-color: var(--ui-edge); }
 body[class*="vscode-"] #sidebar.panel-drawer { width: min(var(--left-panel-w), calc(100vw - 48px)) !important; }
-body[class*="vscode-"] .sidebar-head { gap: 2px; padding: 6px 4px; flex-wrap: wrap; border-color: var(--ui-edge); }
-body[class*="vscode-"] #sidebar-tabs {
-  flex-wrap: wrap;
-  padding: 2px;
-  border: 1px solid var(--ui-edge);
-  border-radius: 11px;
-  background: var(--chrome);
-}
+body[class*="vscode-"] .sidebar-head { gap: 0; padding: 0 4px; flex-wrap: nowrap; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--ui-edge); }
+body[class*="vscode-"] #sidebar-tabs { flex-wrap: wrap; padding: 0; border: 0; border-radius: 0; background: none; }
 body[class*="vscode-"] #sidebar-tabs [role="tab"] {
-  flex: 1;
-  padding: 3px 4px;
-  font-size: var(--text-meta);
-  border-radius: 7px;
+  flex: 0 1 auto;
+  padding: 6px 8px 5px;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-dim);
+  font-size: 11px;
+  text-transform: uppercase;
 }
 body[class*="vscode-"] #sidebar-tabs [aria-selected="true"] {
-  border: 1px solid var(--ui-edge);
-  background: var(--chrome-2);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--vscode-panelTitle-activeForeground, var(--ink));
+  border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--accent-line));
+  background: none;
+  box-shadow: none;
 }
-body[class*="vscode-"] #sidebar-close { min-width: 24px; padding-inline: 3px; border-radius: 6px; }
+body[class*="vscode-"] #sidebar-close { min-width: 22px; padding-inline: 3px; border-radius: var(--radius); }
 body[class*="vscode-"] #rail { padding: 6px; }
-body[class*="vscode-"] #rail .thumb { padding: 6px; border-radius: 8px; margin-bottom: 6px; }
-body[class*="vscode-"] #rail .thumb.sel { background: var(--panel-on); }
-body[class*="vscode-"] #rail .shot { max-width: 96px; margin-inline: auto; border-radius: 4px; }
-body[class*="vscode-"] #rail .no { margin-top: 4px; text-decoration: none; }
-body[class*="vscode-"] .panel-resize { background: linear-gradient(90deg, transparent 2px, var(--ui-edge) 2px, var(--ui-edge) 3px, transparent 3px); }
+body[class*="vscode-"] #rail .thumb { padding: 4px; border-radius: var(--radius); margin-bottom: 4px; }
+body[class*="vscode-"] #rail .thumb:hover { background: var(--list-hover); }
+body[class*="vscode-"] #rail .thumb.sel { background: var(--panel-on); outline: 1px solid var(--accent-line); outline-offset: -1px; }
+body[class*="vscode-"] #rail .shot { max-width: 96px; margin-inline: auto; border-radius: 0; }
+body[class*="vscode-"] #rail .no { margin-top: 2px; text-decoration: none; font-size: 11px; color: var(--ink-dim); }
+body[class*="vscode-"] .panel-resize { background: transparent; }
 body[class*="vscode-"] .panel-resize:hover,
 body[class*="vscode-"] .panel-resize:focus-visible,
-body[class*="vscode-"] .panel-resize.dragging { background: var(--focus); }
-body[class*="vscode-"] #outline-panel { padding: 12px; }
-body[class*="vscode-"] #outline-panel input { border-radius: 10px; padding: 8px 10px; }
+body[class*="vscode-"] .panel-resize.dragging { background: var(--vscode-sash-hoverBorder, var(--focus)); }
+body[class*="vscode-"] #outline-panel { padding: 4px 0; }
+body[class*="vscode-"] #outline-panel input { margin: 0 8px 4px; width: calc(100% - 16px); border-radius: var(--radius); padding: 3px 6px; }
 body[class*="vscode-"] #outline-tree [role="treeitem"],
-body[class*="vscode-"] #outline-panel .outline-rows button { border-radius: 9px; padding: 10px; line-height: 1.5; }
-body[class*="vscode-"] #notes { padding: 16px; border-color: var(--ui-edge); }
-body[class*="vscode-"] .nhead { letter-spacing: 0; text-transform: none; font-size: 1rem; padding-bottom: 16px; }
-body[class*="vscode-"] .note { padding: 16px; border-color: var(--ui-edge); border-radius: 14px; margin-bottom: 12px; }
-body[class*="vscode-"] .nquote { padding-left: 12px; line-height: 1.6; }
-body[class*="vscode-"] .nbody { line-height: 1.6; margin-top: 10px; }
-body[class*="vscode-"] #comment-filters { gap: 8px; }
+body[class*="vscode-"] #outline-panel .outline-rows button { border-radius: 0; padding: 2px 8px; line-height: 22px; }
+body[class*="vscode-"] #outline-tree [role="treeitem"]:hover,
+body[class*="vscode-"] #outline-panel .outline-rows button:hover { background: var(--list-hover); }
+
+/* Comments: a flat list separated by rules, not stacked cards. */
+body[class*="vscode-"] #notes { padding: 0; border-color: var(--ui-edge); }
+body[class*="vscode-"] .nhead {
+  letter-spacing: 0; text-transform: uppercase; font-size: 11px; font-weight: 600;
+  padding: 8px 12px; color: var(--ink-dim); border-bottom: 1px solid var(--ui-edge);
+}
+body[class*="vscode-"] .note { padding: 8px 12px; border: 0; border-bottom: 1px solid var(--ui-edge); border-radius: 0; margin: 0; background: none; }
+body[class*="vscode-"] .note:hover { background: var(--list-hover); }
+body[class*="vscode-"] .nquote { padding-left: 8px; line-height: 1.45; border-left: 2px solid var(--ui-edge); }
+body[class*="vscode-"] .nbody { line-height: 1.45; margin-top: 4px; }
+body[class*="vscode-"] #comment-filters { gap: 4px; padding: 6px 12px; }
 body[class*="vscode-"] #comment-filters input,
 body[class*="vscode-"] #comment-filters select,
-body[class*="vscode-"] #comment-filters button { border-radius: 8px; }
-body[class*="vscode-"] .page { box-shadow: 0 2px 6px rgb(0 0 0 / .07), 0 12px 40px rgb(0 0 0 / .1); }
+body[class*="vscode-"] #comment-filters button { border-radius: var(--radius); }
+body[class*="vscode-"] .page { box-shadow: 0 1px 3px rgb(0 0 0 / .25); }
 body[class*="vscode-"] .page,
 body[class*="vscode-"] .thumb .shot { color-scheme: light; }
-body[class*="vscode-"] #statusbar { border-top-color: var(--ui-edge); padding-inline: 16px; }
-
-body[class*="vscode-"] #stage {
-  background: linear-gradient(145deg, color-mix(in srgb, var(--well) 92%, var(--chrome-2)), var(--well));
+body[class*="vscode-"] #statusbar {
+  min-height: 22px; padding-inline: 8px; font-size: var(--text-meta);
+  border-top: 1px solid var(--ui-edge); color: var(--ink-dim);
 }
 
-/* The inset panel plus its margins still occupies the controller's 350px. */
+body[class*="vscode-"] #stage { background: var(--well); }
+
+/* Properties: a docked pane at the editor's edge, like the Settings or Outline views. */
 body[class*="vscode-"] #properties {
   display: flex;
   flex-direction: column;
   overflow: auto;
   padding: 0;
-  flex-basis: 326px;
-  width: 326px;
-  margin: 12px;
-  border: 1px solid var(--ui-edge);
-  border-radius: 20px;
-  background: var(--chrome-2);
-  box-shadow: var(--ui-shadow);
+  flex-basis: 350px;
+  width: 350px;
+  margin: 0;
+  border: 0;
+  border-left: 1px solid var(--ui-edge);
+  border-radius: 0;
+  background: var(--chrome);
+  box-shadow: none;
 }
 body[class*="vscode-"] #properties.hidden { display: none; }
 body[class*="vscode-"] #properties.panel-drawer {
@@ -156,23 +208,41 @@ body[class*="vscode-"] #properties.panel-drawer {
   bottom: 0;
   right: 0;
   width: min(380px, calc(100vw - 32px)) !important;
+  box-shadow: var(--ui-shadow);
 }
-body[class*="vscode-"] #editing-kicker {
-  margin: 24px 24px 8px;
-  font-size: .6875rem;
+/* The kicker repeated the pane's own title. */
+body[class*="vscode-"] #editing-kicker { display: none; }
+body[class*="vscode-"] #properties header {
+  display: flex;
+  align-items: center;
+  min-height: 35px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--ui-edge);
+}
+body[class*="vscode-"] #properties h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: .12em;
-  color: var(--ink-dim);
+  line-height: 1;
+  letter-spacing: 0;
+  text-transform: uppercase;
 }
-body[class*="vscode-"] #properties header { padding: 0 24px 10px; align-items: start; }
-body[class*="vscode-"] #properties h2 { font-size: 1.5rem; line-height: 1.15; letter-spacing: -.04em; font-weight: 600; }
-body[class*="vscode-"] #properties-hide { padding: 4px 8px; border-radius: 8px; font-size: var(--text-meta); }
-body[class*="vscode-"] #properties-object { margin: 0; padding: 0 24px; }
-body[class*="vscode-"] #editing-help {
-  margin: 14px 24px 24px;
+body[class*="vscode-"] #properties-hide {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
   color: var(--ink-dim);
   font-size: var(--text-meta);
-  line-height: 1.6;
+}
+body[class*="vscode-"] #properties-hide:hover { background: var(--hover-bg); color: var(--ink); }
+body[class*="vscode-"] #properties-object { margin: 0; padding: 10px 12px 0; font-weight: 600; }
+body[class*="vscode-"] #editing-help {
+  margin: 2px 12px 0;
+  color: var(--ink-dim);
+  font-size: var(--text-meta);
+  line-height: 1.4;
 }
 body[class*="vscode-"] #properties-fields {
   display: flex;
@@ -180,48 +250,55 @@ body[class*="vscode-"] #properties-fields {
   flex: 1 0 auto;
   min-height: 0;
   overflow: visible;
-  padding: 0 24px;
-  scrollbar-gutter: stable;
+  margin: 0;
+  padding: 12px 12px 0;
+  border: 0;
 }
 body[class*="vscode-"] #properties .ipbar {
   flex-direction: column;
   flex-wrap: nowrap;
-  gap: 20px;
+  gap: 12px;
   border-radius: 0;
   flex: 1;
   min-height: 0;
+  background: none;
 }
-body[class*="vscode-"] #properties .ipbar > * {
-  flex: 0 0 auto;
-  width: 100%;
-}
+body[class*="vscode-"] #properties .ipbar > * { flex: 0 0 auto; width: 100%; }
+/* Text / LaTeX: tabs with an underline, as in VS Code's panel. */
 body[class*="vscode-"] #properties .ipmode {
   display: flex;
-  gap: 4px;
-  padding: 5px;
-  border: 1px solid var(--ui-edge);
-  border-radius: 12px;
-  background: var(--chrome);
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--ui-edge);
+  border-radius: 0;
+  background: none;
 }
 body[class*="vscode-"] #properties .ipmode button {
-  flex: 1;
-  border-radius: 8px;
-  border-color: transparent;
-  white-space: normal;
+  flex: 0 0 auto;
+  min-height: 0;
+  padding: 4px 0;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  margin-bottom: -1px;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-dim);
+  white-space: nowrap;
 }
 body[class*="vscode-"] #properties .ipmode .ebtn.on {
-  background: var(--chrome-2);
   color: var(--ink);
-  border-color: var(--ui-edge);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 10%, transparent);
+  border-bottom-color: var(--accent-line);
+  background: none;
+  box-shadow: none;
 }
 body[class*="vscode-"] #properties .ipwas {
   color: var(--ink-dim);
   font-size: var(--text-meta);
   opacity: 1;
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: var(--chrome);
+  padding: 0;
+  border-radius: 0;
+  background: none;
 }
 body[class*="vscode-"] #properties .properties-width {
   flex-direction: row;
@@ -229,65 +306,102 @@ body[class*="vscode-"] #properties .properties-width {
   align-items: center;
   gap: 8px;
 }
-body[class*="vscode-"] #properties-width { width: 88px; border-radius: 9px; text-align: end; font-variant-numeric: tabular-nums; }
-body[class*="vscode-"] #properties #properties-edit-text { width: 100%; border-radius: 10px; background: var(--chrome); border-color: var(--ui-edge); }
-body[class*="vscode-"] #properties .ipstatus:not(:empty) {
-  padding: 16px;
-  border: 1px solid var(--ui-edge);
-  border-radius: 14px;
-  background: var(--chrome);
-  font-size: var(--text-meta);
-  line-height: 1.65;
+body[class*="vscode-"] #properties input,
+body[class*="vscode-"] #properties select,
+body[class*="vscode-"] #properties textarea {
+  border: 1px solid var(--vscode-input-border, var(--control-line));
+  border-radius: var(--radius);
+  background: var(--field-paper);
+  color: var(--field-ink);
 }
-body[class*="vscode-"] #properties .ipstatus.bad { border-color: var(--danger); }
+body[class*="vscode-"] #properties-width { width: 72px; height: 24px; padding: 1px 6px; text-align: end; font-variant-numeric: tabular-nums; }
+body[class*="vscode-"] #properties #properties-edit-text {
+  width: auto;
+  align-self: flex-start;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: var(--radius);
+  background: var(--btn2-bg);
+  color: var(--btn2-ink);
+}
+body[class*="vscode-"] #properties #properties-edit-text:hover { background: var(--btn2-hover); }
+/* Status reads as a line of text; only a refusal gets the validation colours. */
+body[class*="vscode-"] #properties .ipstatus:not(:empty) {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-dim);
+  font-size: var(--text-meta);
+  line-height: 1.45;
+}
+body[class*="vscode-"] #properties .ipstatus.bad {
+  padding: 6px 8px;
+  border: 1px solid var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--ink);
+}
 body[class*="vscode-"] #properties .ipstatus:empty,
 body[class*="vscode-"] #properties .iplines:empty { display: none; }
+body[class*="vscode-"] #properties .iplines { color: var(--ink-dim); font-size: var(--text-meta); }
 body[class*="vscode-"] #properties .properties-actions {
   display: flex;
-  gap: 10px;
-  margin-top: auto;
-  padding-block: 20px;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: auto -12px 0;
+  padding: 10px 12px;
   border-top: 1px solid var(--ui-edge);
-  background: var(--chrome-2);
+  background: var(--chrome);
+  position: sticky;
+  bottom: 0;
   z-index: 1;
 }
 body[class*="vscode-"] #properties .properties-actions button {
-  flex: 1;
-  min-width: 0;
-  min-height: 32px;
-  border-radius: 8px;
-  white-space: normal;
+  flex: 0 0 auto;
+  min-width: 72px;
+  min-height: var(--control-h);
+  padding: 3px 12px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: var(--radius);
+  background: var(--btn2-bg);
+  color: var(--btn2-ink);
+  white-space: nowrap;
 }
-body[class*="vscode-"] #properties .ipgrow { line-height: 1.5; }
+body[class*="vscode-"] #properties .properties-actions button:hover { background: var(--btn2-hover); }
+body[class*="vscode-"] #properties .properties-actions button:last-child { background: var(--accent); color: var(--on-accent); }
+body[class*="vscode-"] #properties .properties-actions button:last-child:hover { background: var(--accent-dk); }
+body[class*="vscode-"] #properties .ipgrow { line-height: 1.45; }
 body[class*="vscode-"] #properties .ipgrow input { flex-shrink: 0; }
 
-/* A quiet focus edge around real PDF geometry, with a larger drag target. */
-body[class*="vscode-"] .inplace {
-  border-radius: 3px;
-  box-shadow: 0 0 0 1px rgb(var(--overlay-rgb) / .3), 0 6px 24px rgb(0 0 0 / .08);
-}
-body[class*="vscode-"] .ipgrip { width: 14px; right: -7px; background: transparent; }
+/* A plain focus edge around real PDF geometry, with a larger drag target. */
+body[class*="vscode-"] .inplace { border-radius: 0; box-shadow: 0 0 0 1px var(--accent-line); }
+body[class*="vscode-"] .ipgrip { width: 12px; right: -6px; background: transparent; }
 body[class*="vscode-"] .ipgrip::after {
   content: '';
   position: absolute;
-  top: calc(50% - 14px);
+  top: calc(50% - 10px);
   left: 5px;
-  width: 4px;
-  height: 28px;
-  border-radius: 4px;
-  background: rgb(var(--overlay-rgb) / .6);
+  width: 2px;
+  height: 20px;
+  border-radius: 0;
+  background: var(--accent-line);
 }
 
 body.vscode-high-contrast, body.vscode-high-contrast-light { --ui-edge: var(--vscode-contrastBorder, var(--focus)); --ui-shadow: none; }
-body.vscode-high-contrast #stage,
-body.vscode-high-contrast-light #stage { background: var(--well); }
 body.vscode-high-contrast #properties .ipmode .ebtn.on,
 body.vscode-high-contrast-light #properties .ipmode .ebtn.on,
 body.vscode-high-contrast #workspace-tabs .wtab[aria-pressed="true"],
 body.vscode-high-contrast-light #workspace-tabs .wtab[aria-pressed="true"] { border-color: var(--focus); box-shadow: inset 0 -2px var(--focus); }
+body.vscode-high-contrast #toolbar .tbtn:hover:not(:disabled),
+body.vscode-high-contrast-light #toolbar .tbtn:hover:not(:disabled) { outline: 1px dashed var(--vscode-contrastActiveBorder, var(--focus)); outline-offset: -1px; }
 
+@media (max-width: 720px) {
+  /* Too narrow for one row: the heading row comes back so Export stays at the top right. */
+  body[class*="vscode-"] #toolbar-heading { display: flex; flex: 1 0 100%; align-items: center; gap: 6px; min-width: 0; }
+  body[class*="vscode-"] #export-actions { margin-left: auto; }
+  body[class*="vscode-"] #workspace-tabs { border-right: 0; }
+}
 @media (max-width: 800px) {
-  body[class*="vscode-"] #toolbar { padding: 4px; gap: 4px; }
+  body[class*="vscode-"] #toolbar { padding: 2px 4px; }
   body[class*="vscode-"] #navigation { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -303,14 +417,14 @@ body[class*="vscode-"] .ipgrip:focus-visible {
 
 body[class*="vscode-"] #outline-panel > select {
   display: block;
-  width: 100%;
-  padding: 8px;
-  margin-bottom: 8px;
+  width: calc(100% - 16px);
+  margin: 0 8px 4px;
+  padding: 2px 4px;
   border: 1px solid var(--control-line);
-  border-radius: 9px;
+  border-radius: var(--radius);
 }
-body[class*="vscode-"] #outline-panel > button { margin-block: 4px; border-radius: 9px; }
-body[class*="vscode-"] #outline-panel > label { display: flex; align-items: start; gap: 6px; line-height: 1.5; margin-block: 8px; }
+body[class*="vscode-"] #outline-panel > button { margin: 2px 8px; border-radius: var(--radius); }
+body[class*="vscode-"] #outline-panel > label { display: flex; align-items: start; gap: 6px; line-height: 1.45; margin: 4px 8px; }
 
 body[class*="vscode-"] #notes :is(.nbody, .nwho, .nquote) { overflow-wrap: anywhere; }
 body[class*="vscode-"] #notes :is(.nrow, .nacts) { flex-wrap: wrap; }

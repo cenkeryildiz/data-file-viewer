@@ -63,9 +63,9 @@ export function queryDiagnostic(error: unknown, rawWorksheet = false, dateAxis =
     const typed = nativeDiagnostic(error, dateAxis);
     if (typed) return typed;
     if (error.code === 'runtime_busy' || error.code === 'queue_full') return { category: 'resource', message: 'The document is busy. Wait for its current operation to finish.' };
-    if (error.code === 'deadline_exceeded') return { category: 'resource', message: 'The query exceeded its time limit. Select fewer rows or columns, simplify the query, or raise dataFileViewer.queryTimeoutSeconds and reopen the file.' };
+    if (error.code === 'deadline_exceeded') return { category: 'resource', message: 'The query reached the configured timeout.' };
     if (error.category === 'cancelled') return { category: 'cancelled', message: 'Query cancelled.' };
-    if (error.category === 'resource') return { category: 'resource', message: 'Query exceeded a resource limit. Select fewer rows or columns, or simplify the query. If it needs more memory, raise dataFileViewer.queryMemoryMB and reopen the file.' };
+    if (error.category === 'resource') return { category: 'resource', message: 'The query could not allocate or return the requested resources.' };
     if (error.category === 'blocked') return { category: 'blocked', message: 'This operation is unavailable for this document or its access settings.' };
     if (error.code === 'query_failed' && rawWorksheet) return {
       category: 'unknown', message: 'The query could not be completed. Raw worksheets expose Excel letter columns (A, B, C…). Choose a detected table in Query table to use its headers and SQL types.',
@@ -97,7 +97,7 @@ export function queryDiagnostic(error: unknown, rawWorksheet = false, dateAxis =
   if (/Cell data too large|is the file corrupted/i.test(raw)) return {
     category: 'resource', message: 'This worksheet cannot be read: a cell is larger than Excel’s 32,767-character limit, or the sheet is damaged. Other sheets remain available.',
   };
-  if (/Out of Memory|memory limit|maximum.*size|Resource/i.test(raw)) return { category: 'resource', message: 'Query exceeded a resource limit. Select fewer rows or columns, or simplify the query.' };
+  if (/Out of Memory|memory limit|maximum.*size|Resource/i.test(raw)) return { category: 'resource', message: 'The query could not allocate or return the requested resources.' };
   if (/Permission Error|external access|disabled by configuration/i.test(raw)) return { category: 'blocked', message: 'The query requires a resource outside this document’s permitted access.' };
   return { category: 'unknown', message: 'The query could not be completed. Check its table, column names and SQL types.' };
 }

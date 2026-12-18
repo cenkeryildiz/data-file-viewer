@@ -1,17 +1,17 @@
 #drawing-tools { display: flex; align-items: center; gap: 6px; }
 .drawing-shape-label { display: flex; align-items: center; gap: 4px; }
-#drawing-tools select { max-width: 110px; color: var(--ink); background: var(--chrome); border: 1px solid var(--control-line); border-radius: 6px; min-height: var(--control-h); font: inherit; }
-:is(#drawing-dialog,.dfv-tool-dialog) { box-sizing: border-box; width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; color: var(--ink); background: var(--chrome-2); border: 1px solid var(--ui-edge, var(--line)); border-radius: 16px; }
+#drawing-tools select { max-width: 110px; color: var(--ink); background: var(--chrome); border: 1px solid var(--control-line); border-radius: var(--radius, 2px); min-height: var(--control-h); font: inherit; }
+:is(#drawing-dialog,.dfv-tool-dialog) { box-sizing: border-box; width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; color: var(--ink); background: var(--chrome-2); border: 1px solid var(--ui-edge, var(--line)); border-radius: 4px; }
 :is(#drawing-dialog,.dfv-tool-dialog)::backdrop { background: var(--backdrop); }
 :is(#drawing-dialog,.dfv-tool-dialog) h2 { margin: 0 0 12px; }
 :is(#drawing-dialog,.dfv-tool-dialog) label { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
 :is(#drawing-dialog,.dfv-tool-dialog) [hidden] { display: none !important; }
 :is(#drawing-dialog,.dfv-tool-dialog) .dfv-tool-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
-:is(#drawing-dialog,.dfv-tool-dialog) input, :is(#drawing-dialog,.dfv-tool-dialog) select, :is(#drawing-dialog,.dfv-tool-dialog) textarea { box-sizing: border-box; max-width: 100%; min-width: 0; padding: 6px; color: var(--field-ink, var(--ink)); background: var(--field-paper, var(--chrome)); border: 1px solid var(--control-line); border-radius: 6px; font: inherit; }
+:is(#drawing-dialog,.dfv-tool-dialog) input, :is(#drawing-dialog,.dfv-tool-dialog) select, :is(#drawing-dialog,.dfv-tool-dialog) textarea { box-sizing: border-box; max-width: 100%; min-width: 0; padding: 6px; color: var(--field-ink, var(--ink)); background: var(--field-paper, var(--chrome)); border: 1px solid var(--control-line); border-radius: var(--radius, 2px); font: inherit; }
 :is(#drawing-dialog,.dfv-tool-dialog) textarea { width: 100%; resize: vertical; }
 :is(#drawing-dialog,.dfv-tool-dialog) #drawing-fill-label { flex-direction: row; align-items: center; }
 :is(#drawing-dialog,.dfv-tool-dialog) .drawing-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-:is(#drawing-dialog,.dfv-tool-dialog) button { min-height: var(--control-h); padding: 6px 12px; font: inherit; color: var(--ink); background: var(--chrome); border: 1px solid var(--control-line); border-radius: 6px; }
+:is(#drawing-dialog,.dfv-tool-dialog) button { min-height: var(--control-h); padding: 6px 12px; font: inherit; color: var(--ink); background: var(--chrome); border: 1px solid var(--control-line); border-radius: var(--radius, 2px); }
 :is(#drawing-dialog,.dfv-tool-dialog) #drawing-apply { color: var(--on-accent); background: var(--accent); }
 :is(#drawing-dialog,.dfv-tool-dialog) #drawing-status { overflow-wrap: anywhere; white-space: pre-wrap; }
 #drawing-help { font-size: .9em; color: var(--ink-secondary, var(--ink)); }

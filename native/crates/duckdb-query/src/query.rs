@@ -3,7 +3,7 @@
 //! chart) wraps that same text and is generated here, never taken from the caller.
 use crate::duckdb::{Engine, Error, quote_ident, quote_literal};
 use dfv_table_policy::{
-    PolicyError, QUERY_LIMITS, Refusal, inspection_sql, validate_result_size, validate_sql_size,
+    PolicyError, QUERY_LIMITS, Refusal, inspection_sql, validate_result_bytes, validate_result_size, validate_sql_size,
 };
 use duckdb::arrow::datatypes::DataType;
 use regex::Regex;
@@ -308,7 +308,7 @@ impl Engine {
     /// Execute already-authorised SQL. Capped reads fetch one row past the cap, which is what tells
     /// "exactly max_rows rows exist" from "there were more", and ask DuckDB for no more than that.
     fn run_query_once(&self, sql: &str, max_rows: usize) -> Result<QueryResult, Error> {
-        self.read_query_once(sql, max_rows, false)
+        self.read_query_once(sql, max_rows, false, false)
             .map(|(result, _)| result)
     }
 
@@ -317,6 +317,7 @@ impl Engine {
         sql: &str,
         max_rows: usize,
         wire: bool,
+        page: bool,
     ) -> Result<(QueryResult, Vec<J>), Error> {
         // shortcut: explain/describe/summarize cannot be a subquery, so they run uncapped (their results
         // are small); upgrade to the streaming API if a capped inspection of a huge result is needed.
@@ -371,6 +372,8 @@ impl Engine {
                 })
                 .collect()
         };
+        // Leave room for the original SQL, protocol envelope and metadata in a page frame.
+        let result_bytes = if page { QUERY_LIMITS.result_bytes - 2 * 1024 * 1024 } else { QUERY_LIMITS.result_bytes };
         let (mut out, mut bytes) = (Vec::new(), 0usize);
         while let Some(row) = rows.next()? {
             let cells: Vec<J> = (0..columns.len())
@@ -384,7 +387,7 @@ impl Engine {
                 .collect::<Result<_, Error>>()?;
             // The size budget is enforced while reading, so an oversized result stops early.
             bytes += serde_json::to_string(&cells).map_or(0, |s| s.len());
-            if bytes > QUERY_LIMITS.result_bytes {
+            if bytes > result_bytes {
                 return Err(PolicyError::new(
                     Refusal::ResultSize,
                     "Query result exceeds 32 MiB. Select fewer columns or rows.",
@@ -395,7 +398,9 @@ impl Engine {
         }
         let truncated = capped && out.len() > max_rows;
         out.truncate(if capped { max_rows } else { out.len() });
-        if wire {
+        if page {
+            validate_result_bytes(&json!({"columns":wire_columns,"rows":out}), usize::MAX, result_bytes)?;
+        } else if wire {
             validate_result_size(&json!({"columns":wire_columns,"rows":out}))?;
         } else {
             validate_result_size(&json!({"columns":columns,"rows":out}))?;
@@ -539,7 +544,7 @@ impl Engine {
 
     /// Rows `[offset, offset + len)` of a held result, in the order it was stored. A fresh CTAS table has
     /// contiguous row ids in insertion order (insertion order is preserved), so `rowid` is the row number.
-    pub fn read_held(&self, table: &str, offset: usize, len: usize) -> Result<WireQueryResult, Error> {
+    pub fn read_held(&self, table: &str, offset: usize, len: usize, page: bool) -> Result<WireQueryResult, Error> {
         let end = offset
             .checked_add(len)
             .ok_or_else(|| Error::Invalid("The page offset is too large.".into()))?;
@@ -547,7 +552,10 @@ impl Engine {
             "select * from temp.main.{} where rowid >= {offset} and rowid < {end} order by rowid",
             quote_ident(table)
         );
-        self.guarded(|| self.wire_once(&sql, 0))
+        self.guarded(|| {
+            let (result, columns) = self.read_query_once(&sql, 0, true, page)?;
+            Ok(WireQueryResult { columns, rows: result.rows, truncated: result.truncated })
+        })
     }
 
     /// Releasing twice is harmless; a closed session drops its temp tables with its connection.
@@ -558,7 +566,7 @@ impl Engine {
     }
 
     fn wire_once(&self, sql: &str, max_rows: usize) -> Result<WireQueryResult, Error> {
-        let (result, columns) = self.read_query_once(sql, max_rows, true)?;
+        let (result, columns) = self.read_query_once(sql, max_rows, true, false)?;
         Ok(WireQueryResult {
             columns,
             rows: result.rows,

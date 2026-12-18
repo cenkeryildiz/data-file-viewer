@@ -5,12 +5,15 @@
 #
 #   scripts/stage-vsix.sh build-workers          # once, under the heavy lock (cold DuckDB release build)
 #   scripts/stage-vsix.sh package OUT.vsix       # stage + vsce + inspect
+#   scripts/stage-vsix.sh build-pdf [COMMIT] [--repin]   # PDF engine: build the commit pinned in native/pdf-mvp-assets.json
 #
 # Environment (defaults are this machine's verified paths):
 #   DFV_NATIVE_DIR   native Cargo workspace   (default this checkout's native/)
 #   DFV_WORKER_DIR   directory holding dfv-table and dfv-mat (default $DFV_RELEASE_TARGET/release)
 #   DFV_RELEASE_TARGET release target dir     (default /Users/macc/dfv-release-target)
 #   DFV_PYTHON       python for the licence inventory (default myproject env)
+#   DFV_ENGINE_DIR   PDF engine git checkout for build-pdf (default /Users/macc/dfv-work-20261108/engine-formula)
+#   CARGO_TARGET_DIR target dir for build-pdf (default /Users/macc/dfv-release-target-pdf); delete it afterwards
 set -euo pipefail
 
 U="$(cd "$(dirname "$0")/.." && pwd)"
@@ -36,6 +39,36 @@ build_workers() {
     /usr/bin/codesign --force --sign - "$WORKERS/$worker"
   done
   ls -l "$WORKERS/dfv-table" "$WORKERS/dfv-mat"
+}
+
+# The PDF engine pin lives in one place: "engine.commit" in native/pdf-mvp-assets.json. To move to another engine commit:
+#   scripts/stage-vsix.sh build-pdf <commit> --repin   (writes the commit, the sizes and hashes of the engine-built files, and the notices)
+# Without --repin nothing in the tree changes: the commit is built into $CARGO_TARGET_DIR and compared with the manifest.
+# Engine-built files: bin/dfv-pdf, ui/nativeTransport.js, licenses/*. web/static is viewer-owned and never touched here.
+build_pdf() {
+  local commit="" repin=0 arg
+  for arg in "$@"; do case "$arg" in --repin) repin=1;; -*) echo "unknown option $arg" >&2; exit 2;; *) commit="$arg";; esac; done
+  local engine="${DFV_ENGINE_DIR:-/Users/macc/dfv-work-20261108/engine-formula}"
+  local manifest="$U/native/pdf-mvp-assets.json"
+  [ -n "$commit" ] || commit="$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["engine"]["commit"])' "$manifest")"
+  commit="$(git -C "$engine" rev-parse --verify --quiet "$commit^{commit}")" || { echo "engine commit not found in $engine" >&2; exit 1; }
+  local tgt="${CARGO_TARGET_DIR:-/Users/macc/dfv-release-target-pdf}"
+  # Build from an export of exactly that commit, so a dirty or moved engine checkout cannot change the result.
+  local src; src="$(mktemp -d "$HOME/dfv-pdf-src.XXXXXX")"
+  trap 'rm -rf "$src"' RETURN
+  git -C "$engine" archive "$commit" | tar -x -C "$src"
+  (cd "$src" && PATH="$RUST_BIN:$PATH" RUSTUP_AUTO_INSTALL=0 CARGO_TARGET_DIR="$tgt" \
+    DYLD_LIBRARY_PATH="$RUST_BIN/../lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
+    RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$src=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo-registry" \
+    CFLAGS="-ffile-prefix-map=$HOME=/build" CXXFLAGS="-ffile-prefix-map=$HOME=/build" \
+    nice -n 10 cargo build --release --offline --locked -j"${DFV_JOBS:-3}" -p dfv-pdf)   # default features: no test-mutations
+  local staged="$tgt/dfv-pdf.staged" notices="$tgt/pdf-third-party-licenses.txt"
+  cp "$tgt/release/dfv-pdf" "$staged"
+  /usr/bin/strip "$staged"
+  /usr/bin/codesign --force --sign - "$staged"
+  PATH="$RUST_BIN:$PATH" "$PY" -I "$U/scripts/third_party_licenses.py" --pdf "$src" "$notices"
+  /usr/bin/python3 "$U/scripts/pdf_pin.py" "$manifest" "$commit" "$src" "$staged" "$notices" "$U" "$repin"
+  rm -f "$staged" "$notices"
 }
 
 package() {
@@ -69,6 +102,7 @@ EOF
 
 case "${1:-}" in
   build-workers) build_workers ;;
+  build-pdf) shift; build_pdf "$@" ;;
   package) package "${2:?usage: package /absolute/OUT.vsix}" ;;
-  *) sed -n 2,13p "$0"; exit 2 ;;
+  *) sed -n 2,16p "$0"; exit 2 ;;
 esac

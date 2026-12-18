@@ -83,7 +83,7 @@ export function nativeDisplayValue(value: NativeValue): unknown {
 
 
 interface Column { name: string; type: { id: string }; stats_kind: StatsKind }
-interface Page { columns: Column[]; rows: unknown[]; resource: { id: string; source_revision: string }; sql?: string; page: { next_offset: string | null; total_rows?: string | null; truncated: boolean } }
+interface Page { held?: boolean; columns: Column[]; rows: unknown[]; resource: { id: string; source_revision: string }; sql?: string; page: { next_offset: string | null; total_rows?: string | null; truncated: boolean } }
 type Obj = Record<string, any>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 function obj(v: unknown): Obj { if (!isObj(v)) throw malformed(); return v; }
@@ -131,7 +131,7 @@ export class NativeDocument implements DocumentFile {
   // Display strings lose SQL types. Keep the bounded wire snapshot only while its result is reachable.
   private readonly diffSnapshots = new WeakMap<unknown[][], { columns: string[]; rows: unknown[][] }>();
   private constructor(private readonly client: NativeTableClient, private session: string, private readonly meta: Obj,
-    private readonly reopen: () => Promise<Obj>, private readonly openArgs: Obj, private readonly deadlineMs: number) {
+    private readonly reopen: () => Promise<Obj>, private readonly openArgs: Obj, private readonly deadlineMs: number | undefined) {
     this.fileKind = meta.file_kind;
     this.sourceRevision = revision(meta.source_revision);
     this.openWarnings = meta.open_warnings;
@@ -146,7 +146,7 @@ export class NativeDocument implements DocumentFile {
     const limits = options.queryLimits;
     const client = await NativeTableClient.start(limits ? { ...start, args: ['--stdio',
       '--memory-mb', String(limits.memoryMb), '--threads', String(limits.threads), '--deadline-ms', String(limits.deadlineMs)] } : start);
-    const deadlineMs = limits?.deadlineMs ?? QUERY_LIMITS.deadlineMs;
+    const deadlineMs = (limits?.deadlineMs ?? QUERY_LIMITS.deadlineMs) || undefined;
     const args: Obj = { path };
     if (csvOnly || options.forceReadOnly) args.force_read_only = true;
     if (kind) args.force_kind = kind;
@@ -356,8 +356,8 @@ export class NativeDocument implements DocumentFile {
         const columns = p.columns, rows: unknown[][] = [], truncated = p.page.truncated, sourceRevision = revision(p.resource.source_revision);
         // A truncated result stores exactly `cap` rows and reports no total.
         const stored = p.page.total_rows == null ? (truncated ? cap : null) : count(p.page.total_rows);
-        if (hold && stored !== null && stored > FULL_RESULT_ROWS) {
-          const decoded = decodeRows(p.rows);
+        if (hold && stored !== null && (stored > FULL_RESULT_ROWS || p.held)) {
+          const decoded = await this.collectWindow(p, sourceRevision, stored, 0, WINDOW_ROWS, signal);
           if (decoded.some(row => row.length !== columns.length) || decoded.length > stored) throw malformed();
           if (signal.aborted || this.closing) throw new NativeError('cancelled', 'Cancelled.');
           if (raw.workbook_metadata !== undefined) this.applyWorkbookMetadata(obj(raw.workbook_metadata));
@@ -393,11 +393,11 @@ export class NativeDocument implements DocumentFile {
   /** G1: like runQuery, but a result above FULL_RESULT_ROWS stays in the worker; its `window` must be released. */
   async runQueryWindowed(sql: string, maxRows = 0, selectedWorksheet?: string): Promise<QueryResult & { window?: ResultWindow }> {
     if (selectedWorksheet !== undefined && !this.isWorksheet(selectedWorksheet)) throw malformed();
-    return NativeDocument.result(await this.paged('runQuery', { sql, max_rows: maxRows || WINDOWED_MAX_ROWS, hold_above: String(FULL_RESULT_ROWS),
-      ...(selectedWorksheet === undefined ? {} : { prepare_sheet: selectedWorksheet }) }, maxRows || WINDOWED_MAX_ROWS, undefined, true));
+    return NativeDocument.result(await this.paged('runQuery', { sql, max_rows: maxRows, hold_above: String(FULL_RESULT_ROWS),
+      ...(selectedWorksheet === undefined ? {} : { prepare_sheet: selectedWorksheet }) }, maxRows, undefined, true));
   }
   async runSortedQueryWindowed(baseSql: string, column: string, direction: 'asc' | 'desc', maxRows = 0): Promise<QueryResult & { sortedSql: string; window?: ResultWindow }> {
-    const r = await this.paged('runSortedQuery', { sql: baseSql, column, direction, max_rows: maxRows || WINDOWED_MAX_ROWS, hold_above: String(FULL_RESULT_ROWS) }, maxRows || WINDOWED_MAX_ROWS, undefined, true);
+    const r = await this.paged('runSortedQuery', { sql: baseSql, column, direction, max_rows: maxRows, hold_above: String(FULL_RESULT_ROWS) }, maxRows, undefined, true);
     if (typeof r.sql !== 'string') throw malformed();
     return { ...NativeDocument.result(r), sortedSql: r.sql };
   }
@@ -406,12 +406,26 @@ export class NativeDocument implements DocumentFile {
     if (!Number.isSafeInteger(offset) || offset < 0 || offset >= window.rows || !Number.isSafeInteger(length) || length < 1 || length > WINDOW_ROWS) throw malformed();
     return this.controlled(async signal => {
       const p = page(await this.client.call('readResource', { resource: window.handle, offset: String(offset), page_size: length }, { signal, deadlineMs: this.deadlineMs }));
-      if (p.resource.id !== window.handle || p.resource.source_revision !== window.revision || p.columns.length !== window.columns) throw malformed();
-      const decoded = decodeRows(p.rows);
-      if (decoded.some(row => row.length !== window.columns) || decoded.length !== Math.min(length, window.rows - offset)) throw malformed();
+      if (p.resource.id !== window.handle || p.columns.length !== window.columns) throw malformed();
+      const decoded = await this.collectWindow(p, window.revision, window.rows, offset, length, signal);
       if (signal.aborted || this.closing) throw new NativeError('cancelled', 'Cancelled.');
       return decoded.map(row => row.map(nativeDisplayValue));
     });
+  }
+  private async collectWindow(first: Page, revision: string, total: number, offset: number, length: number, signal: AbortSignal): Promise<ReturnType<typeof decodeRows>> {
+    const result: ReturnType<typeof decodeRows> = [];
+    const end = Math.min(total, offset + length);
+    let p = first;
+    while (true) {
+      if (p.resource.id !== first.resource.id || p.resource.source_revision !== revision || JSON.stringify(p.columns) !== JSON.stringify(first.columns)) throw malformed();
+      const rows = decodeRows(p.rows);
+      if (!rows.length || rows.some(row => row.length !== first.columns.length) || offset + result.length + rows.length > end) throw malformed();
+      result.push(...rows);
+      const next = offset + result.length;
+      if (next === end) return result;
+      if (p.page.next_offset !== String(next)) throw malformed();
+      p = page(await this.client.call('readResource', { resource: first.resource.id, offset: String(next), page_size: end - next }, { signal, deadlineMs: this.deadlineMs }));
+    }
   }
   async releaseResultWindow(window: ResultWindow): Promise<void> {
     await this.client.call('releaseResource', { resource: window.handle }).catch(() => {});

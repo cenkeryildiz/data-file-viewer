@@ -27,7 +27,7 @@
       "table_worker_each": {
         "value": 1024,
         "kind": "operational",
-        "basis": "512MB DuckDB memory_limit (duckdb.rs Config::max_memory) plus 256 MiB held-resource cap (resource.rs) plus 256 MiB headroom for allocator, Arrow and protocol buffers outside the DuckDB limit; spill is 0B (policy.rs max_temp_directory_size). Not an OS-enforced RSS limit.",
+        "basis": "Frozen representative-workload target. Default query memory is unrestricted; 1024 MiB remains the measured-workload acceptance budget, not an engine or OS limit.",
         "revision": {
           "date": "2026-11-07",
           "approved_by": "user",

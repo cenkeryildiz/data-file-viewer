@@ -88,7 +88,7 @@ async function rawSheet(file) {
       await frame.waitForFunction(() => document.querySelector('td[data-r="1"][data-c="0"]')?.textContent === 'Bob');
       assert.deepEqual(
         await Promise.all([[1, 1], [2, 0], [3, 0], [3, 1], [4, 0], [4, 1]].map(([r, c]) => cell(r, c).textContent())),
-        ['2', 'NULL', 'Name', 'Value', 'Alice', '1']
+        ['2', '', 'Name', 'Value', 'Alice', '1']
       );
       assert.match(await frame.locator('.sheet-table-label').first().textContent(), /2 shown · 2 match · 2 total/);
     });

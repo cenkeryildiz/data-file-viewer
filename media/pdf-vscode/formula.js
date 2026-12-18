@@ -53,6 +53,7 @@
   const $f = (id) => dialog.querySelector(`#formula-box-${id}`);
   const source = $f('source'), display = $f('display'), size = $f('size'), status = $f('status'), apply = $f('apply');
 
+  let kinds = [];    // edit kinds the host allows (get_capabilities)
   let mode = null;   // 'insert' | 'edit' while a tool waits for a click
   let draft = null;  // the open box: { kind, base, busy, attempted }
   let swallow = false;
@@ -94,6 +95,7 @@
     let list;
     try { list = await request('list_formulas', {}); } catch (e) { return toast(refusalText(e), 'err'); }
     const f = list.doc === S.doc.doc && hit(list.formulas, page, pt);
+    if (!f && !kinds.includes('formula.replace_pdftex')) return toast('Editing a formula typeset by LaTeX is not available in this version. Formulas inserted with this editor can be edited.', 'warn');
     if (!f) return open('formula.replace_pdftex', { ...base, page: pt.index, ...toUser(page, pt) }, '', { display: false, size: 12 });
     open('formula.replace', { doc: list.doc, expected_revision: list.revision, xref: f.xref }, f.source, { display: f.display, size: f.size });
   }
@@ -148,6 +150,7 @@
 
   // Controls the engine cannot honour say why, the way the host layer blocks the other tools (data-unsupported).
   request('get_capabilities', {}).then((c) => {
+    kinds = c.edit_kinds || [];
     if ((c.edit_kinds || []).includes('formula.insert') && (c.operations ?? c.methods ?? []).includes('list_formulas')) return;
     for (const b of Object.values(buttons)) { b.dataset.unsupported = 'Not supported by this PDF engine: formula editing.'; b.title = b.dataset.unsupported; }
   }, () => {});

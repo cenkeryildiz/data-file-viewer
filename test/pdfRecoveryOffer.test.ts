@@ -243,6 +243,8 @@ test('edit, kill, restore cycles never accumulate recoveries: the restored recor
       assert.match(fx.warnings[0].text, /^1 unsaved edit session\(s\) for original\.pdf/, `cycle ${cycle}: exactly one record is offered`);
       fx.pick('Restore unsaved edits');
       await fx.provider.notify(t.doc);
+      // With the choice already set, open's own offer restores while this call returns early (one offer at a time): wait for it, or get_state hits the old, closed session.
+      await fx.settle(() => !t.doc.notifying);
       assert.equal(((await t.send('get_state')).value).dirty, true, `cycle ${cycle}: restored`);
       assert.equal((await listed(t)).length, 0, 'the live session\'s own record is not listed, and the old one is gone');
       await rotate(t); // keep editing after the restore

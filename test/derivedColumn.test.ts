@@ -25,6 +25,19 @@ test('generated SQL keeps displaced drafts and refuses to overwrite a full resto
   assert.equal(picker.restoreDraft(), undefined);
 });
 
+test('picking table after table replaces the untouched pick SQL instead of filling the restore stack', () => {
+  const picker = new QueryPicker();
+  const target = { id: 't', name: 't', generation: 0 } as never;
+  let editor = 'select my own work';
+  for (let i = 0; i <= MAX_PICKER_DRAFTS + 2; i++) {
+    picker.noteRequest('queryTargetSql', i + 1, 0);
+    assert.equal(picker.acceptSqlDraft({ target, sql: `pick ${i}`, requestId: i + 1 }, editor, 0), 'accepted');
+    editor = `pick ${i}`;
+  }
+  assert.equal(picker.restoreDraft(), 'select my own work');
+  assert.equal(picker.hasDrafts, false);
+});
+
 test('calculated-column messages require a current token and bounded column position', () => {
   validateQueryMessage({ command: 'deriveColumn', token: 1, after: 0 });
   for (const [token, after] of [[0, 0], [1, -1], [1, 16384], [1, 0.5]])

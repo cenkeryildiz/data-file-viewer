@@ -233,8 +233,8 @@ fn the_configured_deadline_stops_a_query_and_no_deadline_still_cancels() {
         w.error("runQuery", json!({"session":s,"sql":SLOW}))["code"],
         "deadline_exceeded"
     );
-    // The setting's 0 arrives as the longest timer; cancel is then the only stop.
-    let mut w = Worker::start(&["--deadline-ms", "2147000000"]);
+    // Zero means the scheduler and engine do not arm a deadline; Cancel still works.
+    let mut w = Worker::start(&["--deadline-ms", "0"]);
     let s = w.open(&source.path());
     w.ok("runQuery", json!({"session":s,"sql":"select 1 as one from t limit 1"}));
     let id = w.send("runQuery", json!({"session":s,"sql":SLOW}));

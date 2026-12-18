@@ -38,9 +38,10 @@ function tinyPdf(): Buffer {
   return Buffer.from(out, 'latin1');
 }
 
-interface Fixture { dir: string; source: string; sourceSha: string; store: string; context: any; hosts: PdfHost[]; open(): Promise<PdfHost>; close(): void }
+interface Fixture { dir: string; source: string; sourceSha: string; store: string; context: any; hosts: PdfHost[]; workerPids(): number[]; open(): Promise<PdfHost>; close(): void }
 
 function fixture(): Fixture {
+  const existingWorkers = new Set(workerPids());
   const dir = mkdtempSync(join(tmpdir(), 'dfv-pdf-failure-'));
   const ext = join(dir, 'ext');
   mkdirSync(join(ext, 'media', 'pdf', 'bin'), { recursive: true });
@@ -52,6 +53,7 @@ function fixture(): Fixture {
   const hosts: PdfHost[] = [];
   return {
     dir, source, sourceSha: sha(source), store, context, hosts,
+    workerPids: () => workerPids().filter(pid => !existingWorkers.has(pid)),
     open: async () => { const h = await createPdfHost(context, uri(source)); hosts.push(h); return h; },
     close: () => { for (const h of hosts) h.dispose(); rmSync(dir, { recursive: true, force: true }); },
   };
@@ -86,7 +88,7 @@ test('SIGKILL mid-session: honest error, original untouched, restart recovers th
     // No explicit backup call: the worker records an "edit" recovery under DFV_PDF_RECOVERY_ROOT itself.
     const before = await host.request('get_state', {}) as any;
 
-    process.kill(only(workerPids()), 'SIGKILL');
+    process.kill(only(fx.workerPids()), 'SIGKILL');
     // The next request must not pretend: it names a stopped worker, never a stale success.
     const failed = (await settled(within(host.request('get_state', {}), 15000, 'request after kill'))) as any;
     assert.ok(failed.error, 'a request after SIGKILL must fail');
@@ -129,7 +131,7 @@ test('SIGKILL with a request in flight rejects it with WORKER_EXITED (not a hang
   const fx = fixture();
   try {
     const host = await fx.open();
-    const pid = only(workerPids());
+    const pid = only(fx.workerPids());
     process.kill(pid, 'SIGSTOP'); // the request is written but never answered
     const inflight = settled(host.request('get_state', {}));
     await sleep(100);
@@ -164,7 +166,7 @@ test('original PDF bytes are identical after edit, export, kill and restart', { 
     // Exporting onto the original is refused outright.
     await assert.rejects(host.exportTo(uri(fx.source)), /never overwritten/);
     assert.equal(sha(fx.source), fx.sourceSha, 'after refused overwrite');
-    process.kill(only(workerPids()), 'SIGKILL');
+    process.kill(only(fx.workerPids()), 'SIGKILL');
     await sleep(300);
     await settled(host.request('get_state', {}));
     assert.equal(sha(fx.source), fx.sourceSha, 'after kill and restart');
@@ -177,7 +179,7 @@ test('export interrupted by a worker kill leaves no target and no partial file',
   try {
     const host = await fx.open();
     await rotate(host);
-    const pid = only(workerPids());
+    const pid = only(fx.workerPids());
     process.kill(pid, 'SIGSTOP');
     const target = join(fx.dir, 'cancelled.pdf');
     const exporting = settled(host.exportTo(uri(target)));
@@ -237,11 +239,11 @@ test('dispose with a request in flight settles the request and ends the worker (
   const fx = fixture();
   try {
     const host = await fx.open();
-    const pid = only(workerPids());
+    const pid = only(fx.workerPids());
     const inflight = settled(host.request('render_page', { page: 0, scale: 2 }));
     host.dispose();
     await within(inflight, 10000, 'in-flight request after dispose');
-    const gone = async () => { for (let i = 0; i < 50 && workerPids().includes(pid); i++) await sleep(100); return !workerPids().includes(pid); };
+    const gone = async () => { for (let i = 0; i < 50 && fx.workerPids().includes(pid); i++) await sleep(100); return !fx.workerPids().includes(pid); };
     assert.ok(await gone(), 'worker process exited after dispose');
     // Later calls fail fast with a clear error rather than hanging.
     const late = await within(settled(host.request('get_state', {})), 2000, 'request after dispose') as any;
@@ -254,14 +256,14 @@ test('dispose with a request in flight on an unresponsive worker settles within 
   const fx = fixture();
   try {
     const host = await fx.open();
-    const pid = only(workerPids());
+    const pid = only(fx.workerPids());
     process.kill(pid, 'SIGSTOP');
     const inflight = settled(host.request('get_state', {}));
     await sleep(100);
     host.dispose();
     const r = await within(inflight, 12000, 'in-flight request after dispose of a hung worker') as any;
     assert.ok(r.error, 'the pending request fails');
-    for (let i = 0; i < 30 && workerPids().includes(pid); i++) await sleep(100);
-    assert.equal(workerPids().includes(pid), false, 'hung worker was killed');
+    for (let i = 0; i < 30 && fx.workerPids().includes(pid); i++) await sleep(100);
+    assert.equal(fx.workerPids().includes(pid), false, 'hung worker was killed');
   } finally { fx.close(); }
 });

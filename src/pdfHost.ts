@@ -31,13 +31,15 @@ const MUTATIONS = new Set(['apply_edit', 'commit_edit', 'undo', 'redo', 'revert_
 const READS = new Set(['get_capabilities', 'get_state', 'get_document_info', 'get_navigation', 'get_page_links', 'get_page_text', 'get_page_lines', 'search_page', 'list_annotations', 'get_font', 'render_page', 'start_search', 'read_search', 'cancel_search', 'start_outline_analysis', 'read_outline_analysis', 'cancel_outline_analysis', 'cancel_edit', 'prepare_edit', 'probe_text', 'get_block', 'list_formulas', 'analyze_formula', 'prepare_formula', 'mark_saved', 'list_recoveries', ...MUTATIONS]);
 const CONTROLS = new Set(['cancel_request', 'cancel_search', 'cancel_outline_analysis', 'cancel_edit', 'release_resource', 'close_document', 'shutdown']);
 const UNTIMED = new Set([...MUTATIONS, 'mark_saved', 'open_document', 'restore_backup', 'close_document', 'delete_backup', 'shutdown']);
-// R-GATE: each PDF tool group ships with its release stage (plan section 1: P1 0.3.0 … P5 0.7.0). Internal, not a user setting;
+// R-GATE: each PDF tool group is tied to its acceptance milestone.
 // a stage release adds its number to RELEASED_STAGES and changes nothing else. Unreleased groups are refused here (also as raw
 // apply_edit) and dropped from get_capabilities; `tools` are the toolbar selectors pdfEditorProvider hides. Refill, notes/marks,
 // page operations, search, export and recovery shipped in 0.1.x and are not gated.
-export const RELEASED_STAGES = new Set<number>();
+// The consolidated 0.3.0 candidate includes all five PDF milestones.
+export const RELEASED_STAGES = new Set<number>([1, 2, 3, 4, 5]);
 export const TOOL_STAGES: Record<string, { stage: number; ops: string[]; tools: string }> = {
-  formula: { stage: 1, ops: ['formula.insert', 'formula.replace', 'formula.replace_pdftex', 'list_formulas', 'analyze_formula', 'prepare_formula'], tools: '#formula-insert,#formula-edit,#formula-toggle' },
+  formula: { stage: 1, ops: ['formula.insert', 'formula.replace', 'list_formulas', 'analyze_formula', 'prepare_formula'], tools: '#formula-insert,#formula-edit,#formula-toggle' },
+  formula_source: { stage: 1, ops: ['formula.replace_pdftex'], tools: '' },
   drawing: { stage: 3, ops: ['annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review'], tools: '#drawing-tools,[data-drawing-tools]' },
   bookmarks: { stage: 3, ops: ['bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote'], tools: '#bookmark-tools' },
   links: { stage: 3, ops: ['link.add', 'link.set', 'link.delete'], tools: '#link-tools' },
@@ -47,10 +49,17 @@ export const TOOL_STAGES: Record<string, { stage: number; ops: string[]; tools: 
   anonymise_redact: { stage: 5, ops: ['privacy.metadata', 'privacy.remove_hidden', 'privacy.redact'], tools: '#privacy-tools' },
   recovery_cleanup: { stage: 5, ops: ['list_obsolete_recoveries', 'discard_obsolete_recoveries'], tools: '#cleanup-recoveries' },
 };
+// The engine knows 37 apply_edit kinds. apply_edit and get_capabilities.edit_kinds pass only these 0.1.x kinds and the ops of released
+// groups, so a kind the viewer never named (a later stage's, or one the engine adds) is refused rather than let through.
+const BASE_KINDS = ['annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'page.rotate', 'page.delete', 'page.reorder', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker'];
+const releasedKind = (kind: string) => BASE_KINDS.includes(kind) || Object.values(TOOL_STAGES).some(g => RELEASED_STAGES.has(g.stage) && g.ops.includes(kind));
+const isFormula = (op: unknown) => typeof op === 'string' && (op.startsWith('formula.') || TOOL_STAGES.formula.ops.includes(op));
 const unreleasedGroups = () => Object.values(TOOL_STAGES).filter(g => !RELEASED_STAGES.has(g.stage));
 const unreleased = (op: unknown) => typeof op === 'string' && unreleasedGroups().some(g => g.ops.includes(op));
 /** Toolbar selectors of every unreleased group, for the webview's hiding style. */
-export const unreleasedTools = () => [...new Set(unreleasedGroups().map(g => g.tools))].join(',');
+export const unreleasedTools = () => [...new Set(unreleasedGroups().map(g => g.tools).filter(Boolean))].join(',');
+/** Toolbar selectors of the formula tools, hidden while dataFileViewer.formulaEditing is off. */
+export const formulaTools = () => TOOL_STAGES.formula.tools;
 const STATUSES: Record<string, number> = { SESSION_CLOSED: 409, STALE_REVISION: 409, STALE_GEOMETRY: 409, CANCELLED: 409, REFUSED: 422, INTEGRITY_FAILED: 422, HISTORY_LIMIT: 422, RECOVERY_FAILED: 500, PROTOCOL_ERROR: 400, NOT_FOUND: 404, INVALID_ARGUMENT: 400, UNAVAILABLE: 503, VERSION_GONE: 410, RESOURCE_LIMIT: 413, TIMEOUT: 504 };
 
 type Err = Error & { code?: string; reason?: string; status?: number; details?: any; engineCode?: string };
@@ -252,7 +261,7 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
     if (disposed) return Promise.reject(hostError('SESSION_CLOSED', 'The PDF host is closed.', { status: 409 }));
     const p = (params ?? {}) as Record<string, any>;
     const gated = op === 'apply_edit' ? p.command?.kind : op;
-    if (unreleased(gated))
+    if (unreleased(gated) || (op === 'apply_edit' && typeof gated === 'string' && !releasedKind(gated)))
       return Promise.reject(hostError('REFUSED', `${gated} is not available in this release of Data File Viewer.`, { reason: 'tool_not_released', status: 422 }));
     if (!EDITS.has(op) && !MUTATIONS.has(op) && op !== 'restore_recovery' && op !== 'mark_saved') return dispatch(op, p);
     if (needsRestart) return dispatch(op, p);
@@ -331,9 +340,10 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
       } finally { ownMutations--; }
     }
     let method = op, args: Record<string, any> = { ...params };
-    if (op === 'get_math_capabilities') return { available: false, reason: 'Native formula editing is not implemented.' };
+    // The viewer bundle's own LaTeX-in-text-box mode and "draw a box" formula toggle stay off; formulas go through the Insert/Edit Formula tools.
+    if (op === 'get_math_capabilities') return { available: false, reason: formulaEnabled() ? 'Use Insert Formula and Edit Formula in the Edit workspace.' : 'Enable Formula Editing in Data File Viewer settings to use formula tools.' };
     if (op === 'get_block') { method = 'read_block'; args.page_no = args.page; delete args.page; args.block_id = args.block; delete args.block; }
-    if ((op.startsWith('formula.') || op === 'list_formulas' || (op === 'apply_edit' && typeof args.command?.kind === 'string' && args.command.kind.startsWith('formula.'))) && !formulaEnabled())
+    if ((isFormula(op) || (op === 'apply_edit' && isFormula(args.command?.kind))) && !formulaEnabled())
       throw failure(hostError('REFUSED', 'Enable Formula Editing in Data File Viewer settings to use formula tools.', { reason: 'formula_editing_disabled', status: 422 }));
     if (EDITS.has(op)) {
       // The viewer's `kind` is the mark type (Highlight/Underline/StrikeOut) and belongs in the engine's `mark`;
@@ -358,9 +368,11 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
       const result = await w.request(method, { sessionId, params: args, ...(MUTATIONS.has(method) ? { expectedRevision } : {}) });
       let value = result;
       if (method === 'get_capabilities') {
-        const keep = (kind: string) => !unreleased(kind) && (formulaEnabled() || !kind.startsWith('formula.'));
-        value = { ...result, edit_kinds: (result.edit_kinds ?? []).filter(keep) };
+        const keep = (kind: string) => !unreleased(kind) && (formulaEnabled() || !isFormula(kind));
+        value = { ...result, edit_kinds: (result.edit_kinds ?? []).filter((kind: string) => releasedKind(kind) && keep(kind)) };
         for (const list of ['methods', 'operations']) if (Array.isArray(result[list])) value[list] = result[list].filter(keep);
+        // The worker reports the search options under engine.search; the viewer bundle reads capabilities.search (SEARCH_PROTOCOL.md).
+        if (value.search === undefined && result.engine?.search) value.search = result.engine.search;
       }
       if (result?.resource) {
         const r = result.resource;

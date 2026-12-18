@@ -139,9 +139,10 @@ for (const worker of ['dfv-table', 'dfv-mat', 'pdf/bin/dfv-pdf']) {
     check(recorded && recorded.bytes === data.length && recorded.sha256 === createHash('sha256').update(data).digest('hex'), `${name} differs from bin/workers.json`);
     if (process.env.DFV_WORKER_DIR) check(data.equals(fs.readFileSync(path.join(process.env.DFV_WORKER_DIR, worker))), `${name} differs from the built worker in DFV_WORKER_DIR`);
     for (const text of FORBIDDEN_TEXT) check(!data.includes(text), `${name} contains test switch ${text}`);
-    const leaked = BUILD_PATHS.exec(data.toString('latin1'));
-    check(!leaked, `${name} embeds a build-machine path: ${leaked?.[0]}`);
   }
+  // The PDF engine is built by `stage-vsix.sh build-pdf` with the same path remaps as the other workers.
+  const leaked = BUILD_PATHS.exec(data.toString('latin1'));
+  check(!leaked, `${name} embeds a build-machine path: ${leaked?.[0]}`);
 }
 
 // PKG-03: no tests, fixtures, docs, backups, drafts or source maps of our own.

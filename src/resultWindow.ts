@@ -6,8 +6,8 @@
 
 /** The previous native row cap: everything up to it keeps the full-result path. */
 export const FULL_RESULT_ROWS = 100_000;
-/** Native row cap for a held result (a DuckDB temp table); the engine memory limit binds first. */
-export const WINDOWED_MAX_ROWS = 100_000_000;
+/** Maximum array length supported by JavaScript for grid indexing. */
+export const WINDOWED_MAX_ROWS = 0xFFFFFFFF;
 /** Rows per window: the native page maximum. */
 export const WINDOW_ROWS = 1000;
 /** Windows the webview keeps; the farthest from the viewport are dropped first. */
@@ -35,27 +35,50 @@ export function windowsFor(start: number, end: number): number[] {
 
 /** Which windows are loaded or requested for one windowed result; the rows array itself is mutated in place. */
 export class WindowTracker {
-  private loaded = new Set<number>([0]);
-  private pending = new Set<number>();
-  constructor(readonly token: number, readonly rows: unknown[][]) {}
-
-  /** Windows to request for the visible rows [start, end); marks them pending. */
-  request(start: number, end: number): number[] {
-    const wanted = windowsFor(start, Math.min(end, this.rows.length)).filter(w => !this.loaded.has(w) && !this.pending.has(w));
-    wanted.forEach(w => this.pending.add(w));
-    return wanted;
+  private loaded = new Set<number>();
+  private pending: number | undefined;
+  private failed = new Set<number>();
+  constructor(readonly token: number, readonly rows: unknown[][]) {
+    if (rows.length && rows[Math.min(WINDOW_ROWS, rows.length) - 1] !== undefined) this.loaded.add(0);
   }
 
-  /** Store a window's rows; returns false (and stores nothing) for a window that was never requested. */
+  /** Request one visible window at a time; rapid scrolls must not queue obsolete reads. */
+  request(start: number, end: number): number[] {
+    if (this.pending !== undefined) return [];
+    const wanted = windowsFor(start, Math.min(end, this.rows.length)).find(w => !this.loaded.has(w) && !this.failed.has(w));
+    if (wanted === undefined) return [];
+    this.pending = wanted;
+    return [wanted];
+  }
+
+  /** Store only the outstanding window. */
   fill(offset: number, rows: unknown[][], visibleStart: number): boolean {
     const w = offset / WINDOW_ROWS;
-    if (!Number.isSafeInteger(w) || !this.pending.delete(w)) return false;
-    if (rows.length !== Math.min(WINDOW_ROWS, this.rows.length - offset)) return false;
+    if (!Number.isSafeInteger(w) || this.pending !== w) return false;
+    this.pending = undefined;
+    if (rows.length !== Math.min(WINDOW_ROWS, this.rows.length - offset)) {
+      this.failed.add(w);
+      return false;
+    }
     rows.forEach((row, i) => { this.rows[offset + i] = row; });
     this.loaded.add(w);
     this.evict(Math.floor(visibleStart / WINDOW_ROWS));
     return true;
   }
+
+  fail(offset: number): boolean {
+    const w = offset / WINDOW_ROWS;
+    if (this.pending !== w) return false;
+    this.pending = undefined;
+    this.failed.add(w);
+    return true;
+  }
+
+  hasFailed(start: number, end: number): boolean {
+    return windowsFor(start, end).some(w => this.failed.has(w));
+  }
+
+  retryFailed(): void { this.failed.clear(); }
 
   private evict(near: number): void {
     if (this.loaded.size <= KEPT_WINDOWS) return;

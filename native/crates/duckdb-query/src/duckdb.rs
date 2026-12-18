@@ -80,6 +80,7 @@ impl std::fmt::Display for Error {
             Self::Invalid(m) | Self::Unsupported(m) | Self::TooLarge(m) | Self::Engine(m) => {
                 f.write_str(m)
             }
+            Self::MemoryLimit(0) => f.write_str("DuckDB could not allocate enough memory."),
             Self::MemoryLimit(mb) => write!(
                 f,
                 "This read does not fit the query memory limit ({mb} MB). Select fewer rows or columns, or raise the limit."
@@ -281,6 +282,7 @@ impl Engine {
             Error::NewerStorage => Error::NewerStorage,
             e => Error::Engine(format!("Could not open \"{}\": {e}", path.display())),
         })?;
+        if engine_limits().memory_mb == 0 { conn.execute_batch("set memory_limit = '-1'")?; }
         let mut engine = Self::bare(conn, kind, path.clone(), stamp);
         engine.check_source()?;
         let mut loader = crate::materialized::Loader::new(&engine.conn, cancel);
@@ -350,11 +352,14 @@ impl Engine {
             |r| r.get(0),
         )?;
         // shortcut: assumes memory_limit displays as format_bytes of its byte count; D-DATA confirms.
-        let memory_ok: bool = self.conn.query_row(
+        let memory_ok: bool = if limits.memory_mb == 0 {
+            let value: String = self.conn.query_row("select current_setting('memory_limit')", [], |r| r.get(0))?;
+            value.ends_with(" PiB") || value.ends_with(" EiB")
+        } else { self.conn.query_row(
             "select value = system.main.format_bytes(?::bigint) from system.main.duckdb_settings() where name = 'memory_limit'",
             [i64::from(limits.memory_mb) * 1_000_000],
             |r| r.get(0),
-        )?;
+        )? };
         if threads != limits.threads.to_string() || !memory_ok {
             return Err(Error::Engine(format!(
                 "Engine lock-down failed: threads or memory_limit do not read back as {} threads, {} MB.",
@@ -423,6 +428,11 @@ impl Engine {
     /// [`Error::TimedOut`]; a cancel from another thread stays [`Error::Interrupted`].
     pub(crate) fn guarded<T>(&self, work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         self.check_source()?;
+        if self.deadline.is_zero() {
+            let result = work();
+            self.check_source()?;
+            return result;
+        }
         let (done, wait) = mpsc::channel::<()>();
         let (handle, deadline) = (self.interrupt.clone(), self.deadline);
         let timer = std::thread::spawn(move || {

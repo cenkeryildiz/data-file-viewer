@@ -207,6 +207,7 @@ impl Engine {
             .max_memory(&reader_memory())?;
         let conn = Connection::open_in_memory_with_flags(config)
             .map_err(|e| Error::Engine(format!("Could not open \"{}\": {e}", path.display())))?;
+        if dfv_table_policy::engine_limits().memory_mb == 0 { conn.execute_batch("set memory_limit = '-1'")?; }
         let mut engine = Self::bare(conn, kind, path, stamp);
         engine.extra_stamps = watch
             .iter()

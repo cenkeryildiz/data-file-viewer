@@ -26,17 +26,17 @@ async function main() {
       await page.addStyleTag({ content: fs.readFileSync(path.join(__dirname, '../media/pdf-vscode', file), 'utf8') });
     }
     await page.evaluate(() => {
-      document.body.className = 'vscode-light';
-      document.documentElement.dataset.theme = 'light';
+      document.body.className = 'vscode-dark';
+      document.documentElement.dataset.theme = 'dark';
       const vars = {
-        'sideBar-background': '#f8f9fb', 'editorWidget-background': '#ffffff',
-        'editorGroupHeader-tabsBackground': '#f8f9fb', foreground: '#252a34',
-        descriptionForeground: '#5d6675', 'editor-background': '#e7e9ee',
-        'panel-border': '#d2d7e0', 'widget-border': '#d2d7e0', 'input-border': '#9aa4b3',
-        'toolbar-hoverBackground': '#e9edf4', 'toolbar-activeBackground': '#dce3ee',
-        'list-inactiveSelectionBackground': '#e9edf4', 'list-activeSelectionBackground': '#e7efff',
-        'list-activeSelectionForeground': '#214f9f', focusBorder: '#2458c5',
-        'button-background': '#2458c5', 'button-hoverBackground': '#1d47a3',
+        'sideBar-background': '#252526', 'editorWidget-background': '#252526',
+        'editorGroupHeader-tabsBackground': '#252526', foreground: '#cccccc',
+        descriptionForeground: '#a1a1aa', 'editor-background': '#1e1e1e',
+        'panel-border': '#45454a', 'widget-border': '#45454a', 'input-border': '#77777e',
+        'toolbar-hoverBackground': '#34343a', 'toolbar-activeBackground': '#45454a',
+        'list-inactiveSelectionBackground': '#34343a', 'list-activeSelectionBackground': '#04395e',
+        'list-activeSelectionForeground': '#ffffff', focusBorder: '#007fd4',
+        'button-background': '#0e639c', 'button-hoverBackground': '#1177bb',
         'button-foreground': '#ffffff', contrastBorder: 'transparent',
       };
       for (const [name, value] of Object.entries(vars)) document.documentElement.style.setProperty(`--vscode-${name}`, value);
@@ -120,7 +120,7 @@ async function main() {
       return el.getBoundingClientRect().width + parseFloat(s.marginLeft) + parseFloat(s.marginRight);
     });
     assert.equal(footprint, 350, 'Inset inspector must retain the layout controller\'s 350px reservation');
-    const lightStyle = await page.locator('html').getAttribute('style');
+    const darkStyle = await page.locator('html').getAttribute('style');
     for (const [theme, bg, raised, ink] of [
       ['vscode-dark', '#1c1c1e', '#2c2c2e', '#f2f2f7'],
       ['vscode-high-contrast', '#000000', '#000000', '#ffffff'],
@@ -151,8 +151,8 @@ async function main() {
     }
     await page.evaluate(style => {
       document.documentElement.setAttribute('style', style);
-      document.body.className = 'vscode-light';
-    }, lightStyle);
+      document.body.className = 'vscode-dark';
+    }, darkStyle);
     console.log('PASS editing inspector: dark and both high-contrast themes');
 
     for (const width of [1440, 1024, 800, 640, 480, 320]) {
@@ -223,7 +223,7 @@ async function main() {
     await page.evaluate(style => {
       document.documentElement.setAttribute('style', style);
       document.documentElement.style.fontSize = '16px';
-      document.body.className = 'vscode-light';
+      document.body.className = 'vscode-dark';
       PDFInspector.close(); testDraftOpen = false; testMayLeave = true;
       document.getElementById('sidebar').classList.remove('hidden');
       document.getElementById('sidebar-resize').classList.remove('panel-collapsed');
@@ -232,7 +232,7 @@ async function main() {
       const paper = document.querySelector('#pages article');
       paper.style.cssText = 'width:620px;min-height:760px;margin:0;padding:58px;background:white;color:#252a34;font:15px/1.75 Georgia,serif';
       paper.innerHTML = '<p style="font:11px system-ui;letter-spacing:2px;color:#697386">FIELD NOTES &nbsp; / &nbsp; DESIGN & ATTENTION</p><h1 style="font-size:40px;line-height:1.12;font-weight:500;margin:38px 0 24px">Space to think.<br>Room to read.</h1><p style="font-size:19px;line-height:1.6;color:#59616e">A quiet workspace for the ideas<br>that deserve your full attention.</p><hr style="border:0;border-top:1px solid #dddfe5;margin:32px 0"><p>Good design gives the important things room to breathe. The page stays at the centre, while navigation and notes sit close enough to help, and far enough away to let you focus.</p><h2 style="font-size:20px;font-weight:500;margin-top:30px">01 &nbsp; A considered reading experience</h2><p>Move through a document at your own pace. Keep an outline nearby, mark a passage worth returning to, or collect a thought without losing your place.</p><p style="font-size:12px;color:#697386;margin-top:44px">SAMPLE DOCUMENT · VISUAL PREVIEW &nbsp; / &nbsp; 01</p>';
-    }, lightStyle);
+    }, darkStyle);
     await page.evaluate(() => PDFUI.setWorkspace('read'));
     await page.evaluate(() => {
       const parking = document.getElementById('workspace-parking');
@@ -316,7 +316,7 @@ async function main() {
       await page.screenshot({ path: path.join(shots, 'reading-dark.png'), animations: 'disabled' });
     }
     await page.evaluate(style => {
-      document.documentElement.setAttribute('style', style); document.body.className = 'vscode-light';
+      document.documentElement.setAttribute('style', style); document.body.className = 'vscode-dark';
       document.getElementById('pages-panel').hidden = true;
       document.getElementById('outline-panel').hidden = false;
       document.getElementById('sidebar-tab-pages').setAttribute('aria-selected', 'false');
@@ -324,7 +324,7 @@ async function main() {
       document.getElementById('sidebar-tab-outline').setAttribute('aria-selected', 'true');
       document.getElementById('sidebar-tab-outline').tabIndex = 0;
       document.getElementById('outline-panel').innerHTML = '<label><span class="sr-only">Find section</span><input type="search" placeholder="Find a section"></label><p class="outline-status">Document outline · 3 sections</p><div class="outline-rows"><button><span class="outline-title">Design & attention</span><span class="outline-page">1</span></button><button><span class="outline-title">A considered reading experience</span><span class="outline-page">1</span></button><button><span class="outline-title">Notes for later</span><span class="outline-page">2</span></button></div>';
-    }, lightStyle);
+    }, darkStyle);
     assert(await page.locator('#outline-panel input').isVisible());
     await page.locator('#outline-panel input').fill('reading');
     assert.equal(await page.locator('#outline-panel input').inputValue(), 'reading');

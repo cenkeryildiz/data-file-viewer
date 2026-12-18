@@ -75,7 +75,7 @@ test('engine policy locks capabilities, bounds memory and disables spill', async
     const settings = (await c.runAndReadAll("select name,value from duckdb_settings() where name in ('threads','max_temp_directory_size','enable_external_access') order by name")).getRows();
     assert.deepEqual(settings, [['enable_external_access','false'], ['max_temp_directory_size','0 bytes'], ['threads', String(readerThreads())]]);
     const cores = require('node:os').cpus().length;
-    assert.equal(readerThreads(), Math.max(1, Math.floor((require('node:os').availableParallelism?.() ?? cores) / 2)));
+    assert.equal(readerThreads(), Math.max(1, require('node:os').availableParallelism?.() ?? cores));
   } finally { c.closeSync(); instance.closeSync(); }
 });
 
@@ -167,11 +167,11 @@ test('persisted catalog macros cannot read an external sentinel during dataset s
   }
 });
 
-test('query limit settings: defaults keep the fixed values, memory splits four ways, 0 means no deadline', () => {
-  assert.deepEqual(queryLimitsFrom({}, 10), { memoryMb: 512, threads: 5, deadlineMs: 90_000 });
+test('query limit settings: defaults are unrestricted, with optional user-selected limits', () => {
+  assert.deepEqual(queryLimitsFrom({}, 10), { memoryMb: 0, threads: 10, deadlineMs: 0 });
   assert.deepEqual(queryLimitsFrom({ memoryMb: 8192, threads: 3, timeoutSeconds: 0 }, 10), { memoryMb: 2048, threads: 3, deadlineMs: NO_DEADLINE_MS });
   // Out of range or hand-edited garbage: clamped to the bounds the worker accepts, never refused at open.
   assert.deepEqual(queryLimitsFrom({ memoryMb: 1, threads: 64, timeoutSeconds: 0.2 }, 8), { memoryMb: 64, threads: 8, deadlineMs: 1_000 });
-  assert.deepEqual(queryLimitsFrom({ memoryMb: '4GB', threads: -1, timeoutSeconds: 'x' }, 1), { memoryMb: 512, threads: 1, deadlineMs: 90_000 });
+  assert.deepEqual(queryLimitsFrom({ memoryMb: '4GB', threads: -1, timeoutSeconds: 'x' }, 1), { memoryMb: 0, threads: 1, deadlineMs: 0 });
   assert.equal(queryLimitsFrom({ timeoutSeconds: 1e12 }, 4).deadlineMs, 2_147_000_000);
 });

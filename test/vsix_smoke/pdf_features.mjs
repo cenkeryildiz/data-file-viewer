@@ -165,6 +165,31 @@ async function main() {
     await until('page 1 image', () => F.evaluate(() => !!document.querySelector('#page-0 img, #page-0 canvas')));
     console.log(`loaded ${JSON.stringify(await snap())}`);
 
+    await run('consolidated PDF tools are reachable', async () => {
+      await tab('read');
+      await clickTool('#word-count-tool');
+      await $('#wc-run').click();
+      await until('document word count', async () => /12 words on 4 pages/.test(await text('#wc-result')));
+      await $('#wc-close').click();
+      await openFinder();
+      await until('heading search scope', () => F.evaluate(() => {
+        const scope = document.querySelector('#find-scope option[value="headings"]');
+        return scope && !scope.disabled;
+      }));
+      await closeFinder();
+      for (const [workspace, tools] of [
+        ['annotate', ['#drawing-tools']],
+        ['edit', ['#bookmark-tools', '#link-tools', '#page-mark-tools', '#privacy-tools']],
+        ['organize', ['#cleanup-recoveries']],
+      ]) {
+        await tab(workspace);
+        for (const tool of tools) {
+          await until(`${tool} in ${workspace}`, async () => await $(tool).isVisible() ||
+            await $('#tools-more').isVisible() && (await $(`#tools-more-list ${tool}`).count()) > 0);
+        }
+      }
+    });
+
     await run('page navigation', async () => {
       await $('#next-page').click(); await until('next -> 2', async () => (await val('#page-number')) === '2');
       await until('page 2 at top', async () => (await snap()).topPage === 'page-1');
@@ -278,12 +303,17 @@ async function main() {
       await tab('organize');
       assert.deepEqual(await search(WORDS[1]), [2], 'before: Betatwo on page 2'); await closeFinder();
       await thumb(1);
-      await clickTool('#move-earlier');
+      const afterEdit = async (change) => {
+        const revision = await F.evaluate(() => S.revision);
+        await change();
+        await until('page order revision reported to the editor', () => F.evaluate(before => S.revision > before, revision));
+      };
+      await afterEdit(() => clickTool('#move-earlier'));
       await until('Betatwo moved to page 1', async () => { const r = await search(WORDS[1]); await closeFinder(); return r[0] === 1; }, 20000);
       assert.deepEqual(await search(WORDS[0]), [2], 'Alphaone now page 2'); await closeFinder();
-      await $('#undo').click(); await until('undo reorder', async () => { const r = await search(WORDS[1]); await closeFinder(); return r[0] === 2; }, 20000);
-      await $('#redo').click(); await until('redo reorder', async () => { const r = await search(WORDS[1]); await closeFinder(); return r[0] === 1; }, 20000);
-      await $('#undo').click(); await until('undo again', async () => { const r = await search(WORDS[1]); await closeFinder(); return r[0] === 2; }, 20000);
+      await afterEdit(() => $('#undo').click()); await until('undo reorder', async () => { const r = await search(WORDS[1]); await closeFinder(); return r[0] === 2; }, 20000);
+      await afterEdit(() => $('#redo').click()); await until('redo reorder', async () => { const r = await search(WORDS[1]); await closeFinder(); return r[0] === 1; }, 20000);
+      await afterEdit(() => $('#undo').click()); await until('undo again', async () => { const r = await search(WORDS[1]); await closeFinder(); return r[0] === 2; }, 20000);
       return 'Move earlier swapped pages 1/2 (verified by searching their unique words); undo and redo restored order';
     });
 

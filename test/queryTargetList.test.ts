@@ -63,14 +63,16 @@ test('with no open worksheet, the list is grouped as before', () => {
   ]);
 });
 
-test('a database file (no worksheets) is grouped by catalog.schema, even when a table was previewed', () => {
+test('a database file lists every table until one is chosen on the left, then only that one', () => {
   const db = [target({ name: 'prices' }), target({ name: 'trades', schema: 'hist' })];
-  for (const open of [undefined, 'prices']) {
-    assert.deepEqual(groupQueryTargets(db, open), [
-      { label: 'memory.main', options: [{ id: 'prices', label: 'prices' }] },
-      { label: 'memory.hist', options: [{ id: 'trades', label: 'trades' }] },
-    ]);
-  }
+  const all = [
+    { label: 'memory.main', options: [{ id: 'prices', label: 'prices' }] },
+    { label: 'memory.hist', options: [{ id: 'trades', label: 'trades' }] },
+  ];
+  assert.deepEqual(groupQueryTargets(db), all);
+  assert.deepEqual(groupQueryTargets(db, 'prices'), [all[0]]);
+  // A choice the catalog does not hold (a synthesized _combined view) falls back to every table.
+  assert.deepEqual(groupQueryTargets(db, 'prices_combined'), all);
 });
 
 /* ------------------------------------------------- EX-01 reproduced defects */

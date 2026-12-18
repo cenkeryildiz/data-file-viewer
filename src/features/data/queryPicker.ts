@@ -1,7 +1,7 @@
 import type { QueryColumn, QueryTarget } from '../../queryCatalog';
 import { groupQueryTargets, type QueryTargetGroup } from '../../queryTargetList';
 
-/** At most this many SQL drafts wait behind "Restore draft". */
+/** Draft limit for explicit SQL generation actions. */
 export const MAX_PICKER_DRAFTS = 8;
 
 /**
@@ -24,6 +24,8 @@ export class QueryPicker {
   private targetRequestId: number | undefined;
   /** A→B→A is a new choice even when the target's worksheet name matches again. */
   private targetSelectionSeq: number | undefined;
+  /** The SQL the last accepted draft put in the editor. */
+  private draftSql: string | undefined;
 
   /** Remember which outgoing request a reply must answer to be accepted. */
   noteRequest(command: unknown, requestId: number, selectionSeq: number): void {
@@ -70,16 +72,19 @@ export class QueryPicker {
    * A generated SQL draft for a target replaces the editor text; the text it
    * replaces is kept to restore. `full` when too many drafts are waiting.
    */
-  acceptSqlDraft(message: { target: QueryTarget; requestId?: number }, editorText: string, selectionSeq: number): 'ignored' | 'full' | 'accepted' {
+  acceptSqlDraft(message: { target: QueryTarget; sql?: string; requestId?: number }, editorText: string, selectionSeq: number): 'ignored' | 'full' | 'accepted' {
     if (message.requestId === undefined || message.requestId !== this.targetRequestId || selectionSeq !== this.targetSelectionSeq) return 'ignored';
     if (message.target.generation !== this.generation) return 'ignored';
-    if (!this.keepDraft(editorText)) return 'full';
+    // An earlier pick's untouched SQL is not the user's work: replace it without filling the draft stack.
+    if (editorText !== this.draftSql && !this.keepDraft(editorText)) return 'full';
+    this.draftSql = message.sql;
     this.selected = message.target; this.targets.set(message.target.id, message.target);
     return 'accepted';
   }
 
-  keepDraft(editorText: string): boolean {
-    if (this.drafts.length >= MAX_PICKER_DRAFTS) return false;
+  keepDraft(editorText: string, navigation = false): boolean {
+    // Table selection must stay available even with many displaced drafts.
+    if (!navigation && this.drafts.length >= MAX_PICKER_DRAFTS) return false;
     this.drafts.push(editorText);
     return true;
   }
@@ -93,9 +98,10 @@ export class QueryPicker {
     return this.selected;
   }
 
-  /** A worksheet-bound target never stays chosen once another sheet is selected. */
+  /** A target never stays chosen once another sheet, or another database table, is selected on the left. */
   dropForeignSelection(sheet: string | undefined): void {
-    if (this.selected?.worksheet !== undefined && this.selected.worksheet !== sheet) this.selected = undefined;
+    const s = this.selected;
+    if (s && (s.worksheet !== undefined ? s.worksheet !== sheet : sheet !== undefined && s.name !== sheet)) this.selected = undefined;
   }
 
   groups(openSheet: string | undefined): QueryTargetGroup[] {

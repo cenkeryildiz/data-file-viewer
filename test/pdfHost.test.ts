@@ -30,10 +30,10 @@ test('pdfHost: open, edit, export to a verified copy that reopens; original unto
     assert.ok(state.page_count > 0 && !state.dirty);
     const capabilities: any = await host.request('get_capabilities', {});
     assert.ok(!capabilities.edit_kinds.some((kind: string) => kind.startsWith('formula.')));
-    await assert.rejects(host.request('formula.insert', { page: 0, source: 'x' }), /not available in this release/);
-    await assert.rejects(host.request('formula.replace', { xref: 1, source: 'x' }), /not available in this release/);
-    await assert.rejects(host.request('list_formulas', {}), /not available in this release/);
-    await assert.rejects(host.request('apply_edit', { command: { kind: 'formula.insert', source: 'x' } }), /not available in this release/);
+    await assert.rejects(host.request('formula.insert', { page: 0, source: 'x' }), /Enable Formula Editing/);
+    await assert.rejects(host.request('formula.replace', { xref: 1, source: 'x' }), /Enable Formula Editing/);
+    await assert.rejects(host.request('list_formulas', {}), /Enable Formula Editing/);
+    await assert.rejects(host.request('apply_edit', { command: { kind: 'formula.insert', source: 'x' } }), /Enable Formula Editing/);
     await host.request('page.rotate', { pages: [0], degrees: 90, layout: state.layout });
     assert.equal(((await host.request('get_state', {})) as any).dirty, true);
     await assert.rejects(host.exportTo(uri(source)), /never overwritten/);

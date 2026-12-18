@@ -10,11 +10,11 @@ export const QUERY_LIMITS = Object.freeze({
   filters: 100,
   filterChars: 4000,
   queuedRequests: 8,
-  deadlineMs: 90_000,
+  deadlineMs: 0,
 });
 
-/** "No time limit": the longest deadline the native worker accepts (policy.rs NO_DEADLINE_MS, about 24.8 days). */
-export const NO_DEADLINE_MS = 2_147_000_000;
+/** Zero disables the deadline. */
+export const NO_DEADLINE_MS = 0;
 
 /** Settings (any JSON a hand-edited settings.json holds) to one worker's engine limits (G2).
  * The memory total is split four ways so up to four open files stay within it. */
@@ -28,8 +28,8 @@ export function queryLimitsFrom(settings: { memoryMb?: unknown; threads?: unknow
   const timeout = settings.timeoutSeconds;
   const seconds = Math.min(2_147_000, whole(typeof timeout === 'number' && timeout > 0 ? Math.max(1, timeout) : timeout, QUERY_LIMITS.deadlineMs / 1000));
   return {
-    memoryMb: Math.min(1_048_576, Math.floor(Math.max(256, whole(settings.memoryMb, 2048)) / 4)),
-    threads: threads === 0 ? Math.max(1, Math.floor(cpus / 2)) : Math.min(threads, cpus),
+    memoryMb: whole(settings.memoryMb, 0) === 0 ? 0 : Math.min(1_048_576, Math.floor(Math.max(256, whole(settings.memoryMb, 0)) / 4)),
+    threads: threads === 0 ? cpus : Math.min(threads, cpus),
     deadlineMs: seconds === 0 ? NO_DEADLINE_MS : seconds * 1000,
   };
 }
@@ -48,16 +48,10 @@ export function validateSqlSize(sql: unknown): asserts sql is string {
  * Canonical paths must be derived by the host, never by SQL or a webview message.
  * This is an engine capability restriction, not a sandbox for native-code exploits.
  */
-/**
- * Half the cores of the machine this runs on, never fewer than one. A
- * runaway query is still stopped by the parent's deadline; until then it can
- * take at most half the machine, so the editor and everything else stay
- * responsive. Computed per machine, not fixed: 5 on a 10-core Mac, 1 on a
- * 2-core runner.
- */
+/** Use every available CPU core by default. */
 export function readerThreads(): number {
   const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
-  return Math.max(1, Math.floor(cores / 2));
+  return Math.max(1, cores);
 }
 
 export async function restrictQueryEngine(connection: DuckDBConnection, paths: readonly string[]): Promise<void> {
@@ -68,7 +62,7 @@ export async function restrictQueryEngine(connection: DuckDBConnection, paths: r
     'set autoload_known_extensions = false',
     'set allow_persistent_secrets = false',
     'set enable_external_access = false',
-    "set memory_limit = '512MB'",
+    "set memory_limit = '-1'",
     `set threads = ${readerThreads()}`,
     "set max_temp_directory_size = '0B'",
     'set enable_logging = false',

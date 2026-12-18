@@ -26,17 +26,24 @@ test('window indices cover a visible span exactly', () => {
   assert.deepEqual(windowsFor(2000, 3000), [2]);
 });
 
-test('tracker requests each missing window once and refuses unrequested or wrong-sized fills', () => {
+test('tracker prioritizes the current viewport without queueing obsolete reads; failed pages can retry', () => {
   const rows = sparseRows(page(0), 2500);
   const t = new WindowTracker(7, rows);
   assert.deepEqual(t.request(0, 40), []);
-  assert.deepEqual(t.request(1990, 2040), [1, 2]);
-  assert.deepEqual(t.request(1990, 2040), [], 'pending windows are not requested twice');
+  assert.deepEqual(t.request(1990, 2040), [1]);
+  assert.deepEqual(t.request(2000, 2040), [], 'only one page may be in flight');
   assert.equal(t.fill(3000, page(3000), 2000), false, 'never requested');
   assert.equal(t.fill(1000, page(1000, 10), 2000), false, 'wrong size');
+  assert.equal(t.hasFailed(1990, 2000), true);
+  assert.deepEqual(t.request(2000, 2040), [2], 'scrolling on to another page still works');
+  assert.equal(t.fail(2000), true);
+  assert.deepEqual(t.request(2000, 2040), [], 'no automatic error loop');
+  t.retryFailed();
+  assert.deepEqual(t.request(2000, 2040), [2]);
   assert.equal(t.fill(2000, page(2000, 500), 2000), true, 'last window is short');
   assert.deepEqual(rows[2499], [2499]);
   assert.equal(t.fill(2000, page(2000, 500), 2000), false, 'a duplicate reply is dropped');
+  assert.deepEqual(t.request(1000, 1040), [1]);
 });
 
 test('webview keeps at most KEPT_WINDOWS windows, dropping the farthest', () => {
@@ -78,7 +85,8 @@ test('a result taller than the browser allows scrolls proportionally, end to end
 
 test('window requests are validated before reaching the host', () => {
   validateQueryMessage({ command: 'resultWindow', token: 1, offset: 5000 });
-  for (const bad of [{ token: 0, offset: 0 }, { token: 1, offset: 1500 }, { token: 1, offset: -1000 }, { token: 1, offset: 100_000_000 }, { token: 1 }]) {
+  validateQueryMessage({ command: 'resultWindow', token: 1, offset: 100_000_000 });
+  for (const bad of [{ token: 0, offset: 0 }, { token: 1, offset: 1500 }, { token: 1, offset: -1000 }, { token: 1, offset: 4_295_000_000 }, { token: 1 }]) {
     assert.throws(() => validateQueryMessage({ command: 'resultWindow', ...bad }), /Invalid or oversized/);
   }
 });

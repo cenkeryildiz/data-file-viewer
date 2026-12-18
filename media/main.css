@@ -310,6 +310,11 @@ html, body {
   font-style: italic;
 }
 
+.results tr.row-loading td {
+  background: #33363d;
+  user-select: none;
+}
+
 /* A detected table stays in its original worksheet cells. Its own controls
    sit beside the promoted header text, so side-by-side tables can be operated
    independently without turning them into duplicate sidebar entries. */

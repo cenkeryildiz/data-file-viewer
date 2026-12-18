@@ -25,6 +25,7 @@ export function inspectPainted() { return data.state.lastResult ? (data.state.la
 export function inspectSelection() { return data.state.selection.sheet; }
 export function inspectEditor() { return editor.state.doc.toString(); }
 export function setEditor(text) { editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: text } }); }
+export function scrollToRow(index) { resultsEl.scrollTop = index * virtualState.rowHeight; resultsEl.dispatchEvent(new Event('scroll')); }
 `;
 const table = (name, rows) => ({ name, rows: [['id', 'v'], ...Array.from({ length: rows }, (_, i) => [`${name}${i}`, i])] });
 
@@ -243,7 +244,9 @@ async function mount(browser, dir, { sheetTables, gate } = {}) {
         selected: [...document.querySelectorAll('.table-item.selected')].map(e => e.dataset.table), aria: [...document.querySelectorAll('.table-item[aria-selected="true"]')].map(e => e.dataset.table),
         labels: [...new Set([...document.querySelectorAll('.sheet-table-controls')].map(e => e.title))], banner: document.querySelectorAll('.sheet-preparation').length }));
       assert.deepEqual([final.painted, final.selection, final.selected, final.aria], ['Gamma', 'Gamma', ['Gamma'], ['Gamma']]);
-      assert.equal(final.editor, 'SELECT 42 AS my_draft;', 'the typed draft was replaced by navigation');
+      assert.equal(final.editor, 'SELECT *\nFROM "Gamma"\nLIMIT 100;');
+      await p.locator('#query-restore').click();
+      assert.equal(await p.evaluate(() => ex07s.inspectEditor()), 'SELECT 42 AS my_draft;');
       assert.ok(final.labels.length === 1 && final.labels[0].startsWith('Gamma'), `foreign table on screen: ${JSON.stringify(final.labels)}`);
       assert.equal(final.banner, 0);
       assert.equal(rapid.runs.at(-1), 'Gamma', 'the last query the host ran was not for the last choice');
@@ -258,6 +261,56 @@ async function mount(browser, dir, { sheetTables, gate } = {}) {
       console.log(`rapid switches: 100 choices -> ${rapid.runs.length} host queries, ${paints.length} paints, final ${paints.at(-1).sheet}`);
       assert.deepEqual(rapid.errors, []);
       assert.deepEqual(rapid.outbound, []);
+    });
+    if (process.env.DFV_BACKEND === 'native') await check('large result: loading is explicit, rapid scrolls recover, and actual empty cells stay blank', async () => {
+      const file = m.document.file;
+      const read = file.readResultWindow.bind(file);
+      let unblock;
+      const gate = new Promise(resolve => { unblock = resolve; });
+      const offsets = [];
+      let failOnce = false;
+      file.readResultWindow = async (...args) => {
+        offsets.push(args[1]);
+        if (offsets.length === 1) await gate;
+        if (failOnce) { failOnce = false; throw new Error('simulated unavailable page'); }
+        return read(...args);
+      };
+      try {
+        await page.evaluate(() => ex07s.setEditor("select case i % 4 when 0 then null when 1 then '' when 2 then '…' else '   ' end as value from range(120000) t(i)"));
+        await page.locator('#run-btn').click();
+        await page.waitForFunction(() => document.querySelector('.results-footer')?.textContent.includes('120,000') && !document.querySelector('.run-btn-cancel'));
+        const cell = i => page.locator(`td[data-r="${i}"][data-c="0"]`);
+        assert.equal(await cell(0).textContent(), '');
+        assert.equal(await cell(0).getAttribute('title'), 'NULL (empty cell)');
+        assert.equal(await cell(1).textContent(), '');
+        assert.equal(await cell(1).getAttribute('title'), 'Empty string');
+        assert.equal(await cell(2).textContent(), '…', 'a literal ellipsis is actual data');
+        assert.equal(await cell(3).textContent(), '');
+        assert.equal(await cell(3).getAttribute('title'), 'Whitespace-only text');
+        await page.evaluate(() => ex07s.scrollToRow(10000));
+        await page.waitForFunction(() => document.querySelector('#window-status')?.textContent === 'Loading rows…');
+        assert.ok(await page.locator('.row-loading').count() > 0);
+        assert.ok((await page.locator('.row-loading td').allTextContents()).every(text => text === ''));
+        for (let i = 20; i < 40; i++) {
+          await page.evaluate(i => ex07s.scrollToRow(i * 1000), i);
+          await page.waitForTimeout(20);
+        }
+        await page.evaluate(() => ex07s.scrollToRow(90000));
+        assert.equal(offsets.length, 1, 'obsolete pages are not queued while the first read is pending');
+        unblock();
+        await cell(90000).waitFor();
+        assert.equal(await cell(90000).textContent(), '');
+        assert.equal(await cell(90000).getAttribute('title'), 'NULL (empty cell)');
+        assert.equal(await cell(90002).textContent(), '…');
+        await page.waitForFunction(() => document.querySelector('#window-status')?.textContent === '');
+        failOnce = true;
+        await page.evaluate(() => ex07s.scrollToRow(110000));
+        await page.waitForFunction(() => document.querySelector('#window-status')?.textContent.includes('Could not load rows'));
+        await page.evaluate(() => ex07s.scrollToRow(110001));
+        await cell(110001).waitFor();
+        await page.waitForFunction(() => document.querySelector('#window-status')?.textContent === '');
+        assert.equal(await cell(110001).textContent(), '');
+      } finally { unblock(); file.readResultWindow = read; }
     });
     assert.deepEqual(await fs.readFile(m.source), original, 'the source workbook changed');
     console.log(`EX-07 state acceptance passed: ${checks.length} checks.`);

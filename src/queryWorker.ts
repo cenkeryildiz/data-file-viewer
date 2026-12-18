@@ -69,7 +69,7 @@ export class QueryWorker {
   private readonly pending = new Map<number, {
     resolve: (value: unknown) => void;
     reject: (reason: Error) => void;
-    timer: ReturnType<typeof setTimeout>;
+    timer?: ReturnType<typeof setTimeout>;
   }>();
 
   constructor(private readonly workerPath = join(__dirname, 'queryWorkerEntry.js')) { QueryWorker.live++; }
@@ -162,7 +162,7 @@ export class QueryWorker {
     return new Promise<T>((resolve, reject) => {
       const child = this.start();
       const id = ++this.sequence;
-      const timer = setTimeout(() => this.stop('Query timed out. Reduce the query and try again.'), deadlineMs);
+      const timer = deadlineMs > 0 ? setTimeout(() => this.stop('Query timed out.'), deadlineMs) : undefined;
       this.pending.set(id, { resolve: value => resolve(value as T), reject, timer });
       child.send({ id, method, args }, error => {
         if (error) this.stop('Query worker communication failed.');

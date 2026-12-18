@@ -971,6 +971,26 @@ const cssHeight = (p) => (p.height / 72) * 96 * S.zoom;
 function sizePage(wrap, p) {
   wrap.style.width = `${cssWidth(p)}px`;
   wrap.style.height = `${cssHeight(p)}px`;
+  snapBitmap(wrap, p);
+}
+
+/* Show a page's bitmap one-to-one on device pixels (PDF-PREVIEW-01).
+ *
+ * The server draws whole dpi only, so a bitmap is almost never exactly the
+ * page box in device pixels (1034 px for a 1035.2 px box). The browser then
+ * resamples it, and fine text and rules come out about a quarter softer than
+ * the same pixels drawn unscaled. A bitmap within 1% of the box is therefore
+ * drawn at its own pixel size / DPR, which differs from the box by under 0.5%;
+ * a stale one (zoom still settling) or a soft whole-page base under tiles is
+ * further off and keeps filling the box. */
+function snapBitmap(wrap, p) {
+  const img = wrap.querySelector(":scope > img");
+  if (!img?.naturalWidth) return;
+  const w = img.naturalWidth / (S.dpr || 1), h = img.naturalHeight / (S.dpr || 1);
+  const fits = Math.abs(w - cssWidth(p)) <= cssWidth(p) / 100
+    && Math.abs(h - cssHeight(p)) <= cssHeight(p) / 100;
+  img.style.width = fits ? `${w}px` : "";
+  img.style.height = fits ? `${h}px` : "";
 }
 
 /* Re-render at a new zoom WITHOUT taking the page off the screen.
@@ -1215,7 +1235,7 @@ function paintPage(i, dpi, settling) {
   const key = pageKey(i, base);
   const shown = wrap.querySelector(":scope > img");
   if (!shown || (shown.dataset.src !== key && (!settling || shown.dataset.look !== p.look))) {
-    showImage(wrap, key, p.look, undefined, pagePriority(i));
+    showImage(wrap, key, p.look, () => snapBitmap(wrap, p), pagePriority(i));
   }
   if (settling) return;
   if (big) paintTiles(i, dpi);

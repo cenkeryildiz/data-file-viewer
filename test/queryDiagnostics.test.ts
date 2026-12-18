@@ -10,7 +10,7 @@ test('native diagnostics retain typed failures and raw worksheet guidance withou
   assert.match(diagnostic.message, /detected table/);
   assert.ok(!diagnostic.message.includes(secret));
   assert.match(queryDiagnostic(new NativeError('runtime_busy', secret, { category: 'resource' })).message, /busy/);
-  assert.match(queryDiagnostic(new NativeError('deadline_exceeded', secret, { category: 'resource' })).message, /time limit/);
+  assert.match(queryDiagnostic(new NativeError('deadline_exceeded', secret, { category: 'resource' })).message, /configured timeout/);
   for (const category of ['cancelled', 'resource', 'blocked'] as const) {
     const diagnostic = queryDiagnostic(new NativeError('query_failed', secret, { category }));
     assert.equal(diagnostic.category, category);
@@ -99,7 +99,7 @@ test('typed native failures name their real cause without echoing the worker tex
     ['unknown_method', /not available for this document/, { host: true }],
     ['frame_too_large', /too large for the table worker/, { host: true }],
     ['malformed_value', /value or argument was not valid/, { category: 'conversion' }],
-    ['resource_limit', /resource limit/, { category: 'resource' }],
+    ['resource_limit', /requested resources/, { category: 'resource' }],
     ['cancelled', /^Query cancelled\.$/, { category: 'cancelled' }],
     ['policy_refused', /^This operation is unavailable for this document or its access settings\.$/, { category: 'blocked' }],
   ];

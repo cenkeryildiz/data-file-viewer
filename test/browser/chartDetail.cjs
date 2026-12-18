@@ -208,7 +208,7 @@ const assert = require('node:assert/strict');
     assert.deepEqual(r.chrome, {
       background: '#ffffff', axisFont: ['serif', 10], axisLine: [1.5, '#000000', false],
       split: ['#e5e5e5', 0.5], legend: [11, 0], grid: [10, 10, true],
-      tooltip: [0, '#000000', 11, true, '#000000'], zoomType: ['inside'], brush: 'lineX',
+      tooltip: [0, '#000000', 11, true, '#b7b9be'], zoomType: ['inside'], brush: 'lineX',
     });
     // The page stays white and serif under a dark editor theme: the chart is a figure.
     assert.equal(r.rootBackground, 'rgb(255, 255, 255)');

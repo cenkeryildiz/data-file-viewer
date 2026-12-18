@@ -90,15 +90,15 @@ test('G2: configured limits reach the native worker locked, stop a query, and ou
     const slow = await open(queryLimitsFrom({ timeoutSeconds: 1 }, 8));
     try {
       const started = Date.now();
-      await assert.rejects(slow.runQuery('select count(*) from range(100000000000) t(i) where hash(i) % 7 = 0'), (e: any) => /queryTimeoutSeconds/.test(queryDiagnostic(e).message));
+      await assert.rejects(slow.runQuery('select count(*) from range(100000000000) t(i) where hash(i) % 7 = 0'), (e: any) => /configured timeout/.test(queryDiagnostic(e).message));
       assert.ok(Date.now() - started < 5000, 'stopped near the configured second, not the default 90');
     } finally { await slow.close(); }
     const small = await open({ memoryMb: 64, threads: 1, deadlineMs: 60_000 });
     try {
-      await assert.rejects(small.runQuery("select length(string_agg(rpad('', 1000, 'x') || i, '')) from range(1000000) t(i)"), (e: any) => e.code === 'resource_limit' && /queryMemoryMB/.test(queryDiagnostic(e).message));
+      await assert.rejects(small.runQuery("select length(string_agg(rpad('', 1000, 'x') || i, '')) from range(1000000) t(i)"), (e: any) => e.code === 'resource_limit' && /requested resources/.test(queryDiagnostic(e).message));
       assert.equal((await small.runQuery('select count(*) from rows100')).rows[0][0], '100', 'usable after the refusal');
     } finally { await small.close(); }
-    for (const bad of [{ memoryMb: 1, threads: 1, deadlineMs: 90_000 }, { memoryMb: 512, threads: 0, deadlineMs: 90_000 }, { memoryMb: 512, threads: 1, deadlineMs: 0 }]) await assert.rejects(open(bad));
+    for (const bad of [{ memoryMb: 1, threads: 1, deadlineMs: 90_000 }, { memoryMb: 512, threads: 0, deadlineMs: 90_000 }]) await assert.rejects(open(bad));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

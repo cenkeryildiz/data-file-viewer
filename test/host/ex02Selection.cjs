@@ -102,6 +102,8 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
     }
     const editor = () => frame.locator('.cm-content');
     const editorText = () => frame.evaluate(() => document.querySelector('.cm-content').innerText);
+    const assertPreview = async sheet => assert.equal(await editorText(), `SELECT *\nFROM "${sheet}"\nLIMIT 100;`);
+    const restoreDraft = async draft => { await frame.locator('#query-restore').click(); assert.equal(await editorText(), draft); };
     // Painted = the worksheet grid (row numbers) shows this sheet's cells and
     // the picker lists only this sheet, with nothing running.
     const waitPainted = sheet => frame.waitForFunction(({ sheet, marker, foreign }) => {
@@ -140,15 +142,16 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
       await typeSql(DRAFT);
       await clickSheet('ZOther');
       await waitPainted('ZOther');
+      await assertPreview('ZOther');
+      await restoreDraft(DRAFT);
       report.draftAfterSwitch = await editorText();
-      assert.equal(report.draftAfterSwitch, DRAFT);
     });
     await check('A→B→A switches paint the latest sheet and keep the draft', async () => {
       for (const sheet of ['Raw_Data', 'ZOther', 'Raw_Data']) await clickSheet(sheet);
       await waitPainted('Raw_Data');
       await page.waitForTimeout(500);
       await waitPainted('Raw_Data');
-      assert.equal(await editorText(), DRAFT);
+      await assertPreview('Raw_Data');
     });
     await check('generic SQL has no worksheet coordinates and keeps its text', async () => {
       await typeSql('SELECT 42 AS answer;');
@@ -158,7 +161,8 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
       assert.equal(await frame.locator('.sheet-table-sql').count(), 0);
       await clickSheet('ZOther');
       await waitPainted('ZOther');
-      assert.equal(await editorText(), 'SELECT 42 AS answer;');
+      await assertPreview('ZOther');
+      await restoreDraft('SELECT 42 AS answer;');
       await typeSql(DRAFT);
     });
     await check('a query error keeps the draft, and navigation after it keeps it too', async () => {
@@ -169,7 +173,8 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
       assert.equal(await editorText(), broken);
       await clickSheet('Raw_Data');
       await waitPainted('Raw_Data');
-      assert.equal(await editorText(), broken);
+      await assertPreview('Raw_Data');
+      await restoreDraft(broken);
       await typeSql(DRAFT);
     });
     await check('a delayed reply for an older selection is not painted', async () => {
@@ -191,7 +196,7 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
       assert.ok(replayed, 'captured the older preview reply');
       await page.waitForTimeout(500);
       await waitPainted('Raw_Data');
-      assert.equal(await editorText(), DRAFT);
+      await assertPreview('Raw_Data');
     });
     await check('closing and reopening the editor restores the exact draft', async () => {
       await page.waitForTimeout(500);
@@ -202,6 +207,8 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
       await findFrame();
       await frame.locator('.table-item').first().waitFor();
       await frame.waitForFunction(() => !document.querySelector('.run-btn-cancel') && document.querySelector('#results td'));
+      await assertPreview('Raw_Data');
+      await restoreDraft(DRAFT);
       report.draftAfterReopen = await editorText();
       assert.equal(report.draftAfterReopen, DRAFT);
     });
@@ -221,6 +228,8 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
       // DOM selection, prepending to the old draft (seen: quick + DRAFT).
       await typeSql(quick);
       await closeAndReopen(); // no pause: nothing may depend on a save timer
+      await assertPreview('Raw_Data');
+      await restoreDraft(quick);
       report.draftAfterQuickClose = await editorText();
       assert.equal(report.draftAfterQuickClose, quick);
     });

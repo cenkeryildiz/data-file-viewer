@@ -14,8 +14,8 @@ const PDFSearch = (() => {
   const READ_LIMIT = 100;           // matches per read (protocol maximum 200)
   const RESULT_ROWS = 100;          // result rows mounted at once
   const MAX_QUERY = 256;
-  const SCOPES = ["text", "formula_source", "comments"];
-  const SCOPE_LABEL = {text: "Text", formula_source: "Formula source", comments: "Comments"};
+  const SCOPES = ["text", "headings", "formula_source", "comments"];
+  const SCOPE_LABEL = {text: "Text", headings: "Headings", formula_source: "Formula source", comments: "Comments"};
 
   /* What a search request says, or the reason it cannot be sent. */
   function searchParams(query, options = {}, revision) {
@@ -270,7 +270,7 @@ const PDFSearch = (() => {
       if (wordBox.disabled) wordBox.checked = false;
       if (scopeSel.selectedOptions[0]?.disabled) scopeSel.value = "text";
       const missing = [caseBox.disabled && "match case", wordBox.disabled && "whole words",
-                       s.scopes.length < SCOPES.length && "formula source and comment scopes"].filter(Boolean);
+                       ...SCOPES.filter((scope) => !s.scopes.includes(scope)).map((scope) => SCOPE_LABEL[scope])].filter(Boolean);
       options.querySelector("#find-options-note").textContent = missing.length ? `Not yet supported by this engine: ${missing.join(", ")}.` : "";
     }
 

@@ -51,14 +51,14 @@ fn settled(method: &str, ran: bool, error: ErrorBody) -> ErrorBody {
 
 /// What the engine polls while it works.
 #[derive(Clone)]
-pub struct Control(Arc<(AtomicU8, Instant)>);
+pub struct Control(Arc<(AtomicU8, Option<Instant>)>);
 impl Control {
     pub fn new(deadline: Instant) -> Self {
-        Self(Arc::new((AtomicU8::new(RUN), deadline)))
+        Self(Arc::new((AtomicU8::new(RUN), Some(deadline))))
     }
     /// A control that never fires; for engines called outside the scheduler.
     pub fn unbounded() -> Self {
-        Self::new(Instant::now() + Duration::from_secs(60 * 60 * 24 * 365))
+        Self(Arc::new((AtomicU8::new(RUN), None)))
     }
     fn stop(&self, state: u8) {
         let _ = self
@@ -70,7 +70,7 @@ impl Control {
         self.stop(CANCELLED_STATE);
     }
     pub fn check(&self) -> Result<(), ErrorBody> {
-        if self.0.0.load(Ordering::SeqCst) == RUN && Instant::now() >= self.0.1 {
+        if self.0.0.load(Ordering::SeqCst) == RUN && self.0.1.is_some_and(|deadline| Instant::now() >= deadline) {
             self.stop(EXPIRED_STATE);
         }
         match self.0.0.load(Ordering::SeqCst) {
@@ -118,7 +118,7 @@ struct Req {
     args: Map<String, Value>,
     route: Route,
     control: Control,
-    deadline: Instant,
+    deadline: Option<Instant>,
     frame_bytes: usize,
 }
 struct Active {
@@ -126,7 +126,7 @@ struct Active {
     id: String,
     session: Option<String>,
     control: Control,
-    deadline: Instant,
+    deadline: Option<Instant>,
     answered: bool,
     method: String,
 }
@@ -415,9 +415,8 @@ impl<W: Write> Coordinator<W> {
                 )),
             );
         }
-        let wait =
-            Duration::from_millis(deadline_ms.unwrap_or(u64::MAX).min(self.limits.deadline_ms));
-        let deadline = Instant::now() + wait;
+        let timeout = if self.limits.deadline_ms == 0 { deadline_ms } else { Some(deadline_ms.unwrap_or(u64::MAX).min(self.limits.deadline_ms)) };
+        let deadline = timeout.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
         let route = (self.router)(&method, &args);
         let key = route.session.clone();
         let queued = self
@@ -447,7 +446,7 @@ impl<W: Write> Coordinator<W> {
             method,
             args,
             route: route.clone(),
-            control: Control::new(deadline),
+            control: deadline.map_or_else(Control::unbounded, Control::new),
             deadline,
             frame_bytes,
         };
@@ -525,7 +524,7 @@ impl<W: Write> Coordinator<W> {
             }
             self.prune_queues();
             self.tickets += 1;
-            if Instant::now() >= req.deadline {
+            if req.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 let error = ErrorBody::new(DEADLINE_EXCEEDED, "The request deadline passed.");
                 self.reply(&req.id, Err(settled(&req.method, false, error)))?;
                 continue;
@@ -552,12 +551,12 @@ impl<W: Write> Coordinator<W> {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        let queued = self.queues.values().flatten().map(|r| r.deadline);
+        let queued = self.queues.values().flatten().filter_map(|r| r.deadline);
         let active = self
             .active
             .iter()
             .filter(|a| !a.answered)
-            .map(|a| a.deadline);
+            .filter_map(|a| a.deadline);
         queued.chain(active).min()
     }
 
@@ -567,7 +566,7 @@ impl<W: Write> Coordinator<W> {
         for q in self.queues.values_mut() {
             let (gone, keep): (VecDeque<Req>, VecDeque<Req>) = std::mem::take(q)
                 .into_iter()
-                .partition(|r| r.deadline <= now);
+                .partition(|r| r.deadline.is_some_and(|deadline| deadline <= now));
             *q = keep;
             late.extend(gone.into_iter().map(|r| (r.id, r.method, false)));
         }
@@ -575,7 +574,7 @@ impl<W: Write> Coordinator<W> {
         if let Some(a) = self
             .active
             .as_mut()
-            .filter(|a| !a.answered && a.deadline <= now)
+            .filter(|a| !a.answered && a.deadline.is_some_and(|deadline| deadline <= now))
         {
             a.control.check().ok();
             a.answered = true;

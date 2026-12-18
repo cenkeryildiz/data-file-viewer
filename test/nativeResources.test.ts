@@ -81,7 +81,7 @@ test(`native resource feasibility: ${baselineOnly ? 'three-feature baseline only
   try {
     const started = performance.now(); await start(); let opened = await open();
     report('machine-and-caps', { platform: `${process.platform}/${process.arch}`, cpus: os.cpus().length, cpu: os.cpus()[0]?.model, totalMemoryMiB: os.totalmem() / miB, coldOpenMs: performance.now() - started, caps: c!.capabilities.limits,
-      managedEngineMemory: '512MB per connection, not process RSS', spill: '0B', aggregateRssBudget: null, defaultDeadlineMs: c!.capabilities.limits.deadline_ms, defaultHostGraceMs: 5000 });
+      managedEngineMemory: 'unrestricted by default; optional user budget', spill: '0B', aggregateRssBudget: null, defaultDeadlineMs: c!.capabilities.limits.deadline_ms, defaultHostGraceMs: 5000 });
     assert.equal(c!.capabilities.limits.max_frame_bytes, 32 * miB); assert.equal(c!.capabilities.limits.queued_requests, 8);
     if (!baselineOnly) {
     for (const sql of ["select rpad('', 5 * 1024 * 1024, 'x') as big", "select rpad('', 3 * 1024 * 1024, 'é') as big", "select rpad('', 1024 * 1024, 'x') as v from range(40)"]) {
