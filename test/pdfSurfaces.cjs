@@ -109,7 +109,7 @@ function section(source, start, end) {
     console.log('PASS original transition: Keep editing focus, safe Escape, disabled Apply and keyboard containment');
     await page.addScriptTag({content:`(() => {
       const probe={font_name:'Sample document font',font_size:12,text:'A considered change.'};
-      const cls='ok',note='Original font',para=null,pageIndex=0,escapeHtml=s=>String(s);
+      const cls='ok',note='Original font',para=null,lineOnly=false,pageIndex=0,escapeHtml=s=>String(s);
       ${section(read('viewer.js'),'  const box = document.createElement("div");\n  box.id = "editor";','  globalThis.PDFDraftRecovery?.legacyOpened(box,pageIndex);')}
       box.style.top='70px';box.style.left='16px';
     })();`});

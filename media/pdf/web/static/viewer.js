@@ -2459,6 +2459,7 @@ async function openInPlace(pageIndex, x, y, probe) {
     <button class="ebtn ghost hidden" id="ipgoto" type="button">Show</button>
     <button class="ebtn ghost hidden" id="ipoffer"></button>
     <label class="ipgrow hidden"><input type="checkbox" id="ipgrowbox"> allow it to grow taller</label>
+    <button class="ebtn ghost hidden" id="ipline" type="button" title="Leave the rest of the paragraph where it is">Edit this line only</button>
     ${probe.marker ? `<button class="ebtn ghost" id="edemark">Remove the ${escapeHtml(probe.marker.kind)}</button>` : ""}
     <span class="ipspacer"></span>
     <button class="ebtn ghost" id="ipcancel">Cancel</button>
@@ -2629,6 +2630,8 @@ function showDraft(ed, v) {
   const growing = ed.refusal?.code === "growth_needs_permission" || ed.grow;
   bar.querySelector(".ipgrow").classList.toggle("hidden", !growing);
   bar.querySelector("#ipgrowbox").checked = ed.grow;
+  // A paragraph that cannot be rewritten can still have this one line changed.
+  bar.querySelector("#ipline").classList.toggle("hidden", latex || !ed.refusal?.code?.startsWith("paragraph_"));
   status.classList.toggle("bad", !!ed.refusal);
   status.textContent = ed.refusal ? refusalText(ed)
     : ed.pending || !ready ? "Preparing…" : (r.info || "");
@@ -2682,7 +2685,7 @@ function dragWidth(grip, host, ed, scale) {
   });
 }
 
-async function openEditor(pageIndex, x, y, anchor) {
+async function openEditor(pageIndex, x, y, anchor, lineOnly = false) {
   // Measured before the open editor is settled: an Apply meanwhile moves the
   // page on, and the probe is then refused as stale rather than aimed anew.
   const measured = anchor?.closest(".tlayer")?.dataset.geo;
@@ -2716,10 +2719,13 @@ async function openEditor(pageIndex, x, y, anchor) {
   // below is what is left for the cases where there is not -- a run inside a
   // table, a heading the geometry refuses to call a block -- where there is no
   // column to lay text out in and nothing to draw an in-place editor over.
-  if (probe.paragraph && await openInPlace(pageIndex, x, y, probe)) return;
+  if (!lineOnly && probe.paragraph && await openInPlace(pageIndex, x, y, probe)) {
+    $("#ipline").onclick = () => openEditor(pageIndex, x, y, anchor, true);
+    return;
+  }
 
   const [cls, note] = TIER[probe.font_tier] || ["warn", ""];
-  const para = probe.paragraph;
+  const para = lineOnly ? null : probe.paragraph;
 
   const box = document.createElement("div");
   box.id = "editor";
@@ -2746,6 +2752,7 @@ async function openEditor(pageIndex, x, y, anchor) {
           <button id="ereflow" class="ebtn">Apply to paragraph</button>
           <label><input type="checkbox" id="egrow"> allow it to grow taller</label>
         </div>`
+      : lineOnly ? `<div class="ereason">Only this line changes. The rest of the paragraph stays where it is.</div>`
       : `<div class="ereason"><strong>This text is not part of a re-wrappable paragraph.</strong><br>
            ${escapeHtml(probe.paragraph_refused || "")}</div>`}
 

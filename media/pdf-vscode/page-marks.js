@@ -3,8 +3,8 @@
   const request = globalThis.dfvRequest;
   if (!request || !globalThis.PDFUI?.addTool) return;
   Object.assign(CHANGE_LABEL, { 'page.header_footer': 'Header and footer', 'page.remove_header_footer': 'Remove headers and footers', 'page.watermark': 'Watermark', 'page.remove_watermark': 'Remove watermarks' });
-  const button = document.createElement('button'); button.id = 'page-mark-tools'; button.type = 'button'; button.className = 'tbtn wide'; button.textContent = 'Page marks'; button.disabled = true;
-  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'edit');
+  const button = document.createElement('button'); button.id = 'page-mark-tools'; button.type = 'button'; button.className = 'tbtn wide'; button.textContent = 'Header, footer, watermark'; button.disabled = true;
+  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'document');
   const dialog = document.createElement('dialog'); dialog.className = 'dfv-tool-dialog'; dialog.setAttribute('aria-labelledby', 'page-mark-title');
   dialog.innerHTML = `<h2 id="page-mark-title">Headers, footers and watermarks</h2>
     <label>Action <select id="pm-action"><option value="header_footer">Add or replace header/footer</option><option value="watermark">Add or replace watermark</option><option value="remove_header_footer">Remove generated headers/footers</option><option value="remove_watermark">Remove generated watermarks</option></select></label>

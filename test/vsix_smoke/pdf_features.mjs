@@ -120,7 +120,7 @@ async function main() {
     const openFinder = async () => {
       assert(await $('#find-toggle').isHidden(), 'Find toolbar button stays hidden');
       if (!(await F.evaluate(() => document.getElementById('document-finder').open))) {
-        await $('#docname').click();
+        await $('#pageinfo').click();
         await F.locator('body').press(process.platform === 'darwin' ? 'Meta+f' : 'Control+f');
         await until('Command-F opens Find', () => F.evaluate(() => document.getElementById('document-finder').open));
       }
@@ -130,7 +130,7 @@ async function main() {
     const search = async word => {
       await openFinder(); await $('#find-query').fill(''); await $('#find-query').fill(word); await $('#find-start').click();
       return until(`search results for ${word}`, () => F.evaluate(w => {
-        if (!/searched \d+ of \d+|no match|0 match/i.test(document.getElementById('find-status').textContent)) return null;
+        if (!/searched (\d+) of \1\b|^no matching text/i.test(document.getElementById('find-status').textContent)) return null;
         const rows = [...document.querySelectorAll('#search-results button')];
         if (rows.some(r => !r.textContent.toLowerCase().includes(w.toLowerCase()))) return null; // stale rows of the previous word
         return { pages: rows.map(r => +r.querySelector('.search-where').textContent.match(/Page (\d+)/)[1]) };
@@ -166,7 +166,7 @@ async function main() {
     console.log(`loaded ${JSON.stringify(await snap())}`);
 
     await run('consolidated PDF tools are reachable', async () => {
-      await tab('read');
+      await tab('document');
       await clickTool('#word-count-tool');
       await $('#wc-run').click();
       await until('document word count', async () => /12 words on 4 pages/.test(await text('#wc-result')));
@@ -179,7 +179,7 @@ async function main() {
       await closeFinder();
       for (const [workspace, tools] of [
         ['annotate', ['#drawing-tools']],
-        ['edit', ['#bookmark-tools', '#link-tools', '#page-mark-tools', '#privacy-tools']],
+        ['document', ['#bookmark-tools', '#link-tools', '#page-mark-tools', '#privacy-tools', '#word-count-tool']],
         ['organize', ['#cleanup-recoveries']],
       ]) {
         await tab(workspace);

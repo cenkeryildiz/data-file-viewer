@@ -133,7 +133,8 @@
   $f('cancel').addEventListener('click', () => { if (!draft?.busy) close(); });
   dialog.addEventListener('cancel', (ev) => { ev.preventDefault(); if (!draft?.busy) close(); });
   dialog.addEventListener('keydown', (ev) => ev.stopPropagation());
-  dialog.addEventListener('close', () => { draft = null; });
+  // This event comes late: the box may already be open again with a new draft.
+  dialog.addEventListener('close', () => { if (!dialog.open) draft = null; });
 
   // Capture phase, like the viewer's own formula boxing: a press on a page while a tool is armed is the tool's, not a text edit's.
   document.addEventListener('pointerdown', (ev) => {

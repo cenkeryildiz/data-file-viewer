@@ -1,4 +1,5 @@
 import { derivedColumnSql, wholeTableOf } from './derivedColumn';
+import { promptDerivedExpression } from './derivedColumnInput';
 import { resultToLatex } from './latexTable';
 import * as vscode from 'vscode';
 import { basename, dirname, extname, join } from 'node:path';
@@ -1279,7 +1280,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         }
         const name = await vscode.window.showInputBox({ title: 'New calculated column', prompt: 'Column name', ignoreFocusOut: true });
         if (name === undefined) return;
-        const expression = await vscode.window.showInputBox({ title: 'New calculated column', prompt: 'SQL expression, for example price * quantity or ln(amount)', ignoreFocusOut: true });
+        const expression = await promptDerivedExpression(() => document.runExclusive(() => document.file.getQueryFunctions(), superseded));
         if (expression === undefined) return;
         try {
           const sql = await document.runExclusive(async () => {

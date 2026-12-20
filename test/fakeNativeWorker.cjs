@@ -2,7 +2,7 @@
 const mode = process.argv[2];
 if (process.env.DFV_FAKE_START_LOG) require('node:fs').appendFileSync(process.env.DFV_FAKE_START_LOG, String(process.pid) + '\n');
 const frame = o => process.stdout.write(JSON.stringify(o) + '\n');
-const READS = ['inspectXlsxFormula', 'listTables', 'listSidebarTables', 'listSiblingTables', 'getCombinableTableNames', 'buildCombinedQuery', 'getPollCadenceSeconds', 'getSeriesFrequency', 'buildDetectedTableQuery', 'runDetectedTableQuery', 'runQuery', 'runChartQuery', 'runSortedQuery', 'countMatchingRows', 'checkEditableSelect', 'getColumnTopValues', 'getColumnDescriptiveStats', 'compareToBackup', 'diffQueryAgainstBackup', 'getQueryCatalog', 'getQueryColumns', 'locateXlsxEdit', 'retrySheetPreparation'];
+const READS = ['inspectXlsxFormula', 'listTables', 'listSidebarTables', 'listSiblingTables', 'getCombinableTableNames', 'buildCombinedQuery', 'getPollCadenceSeconds', 'getSeriesFrequency', 'buildDetectedTableQuery', 'runDetectedTableQuery', 'runQuery', 'runChartQuery', 'runSortedQuery', 'countMatchingRows', 'checkEditableSelect', 'getColumnTopValues', 'getColumnDescriptiveStats', 'compareToBackup', 'diffQueryAgainstBackup', 'getQueryCatalog', 'getQueryColumns', 'getQueryFunctions', 'locateXlsxEdit', 'retrySheetPreparation'];
 const ENGINE = ['open', 'close', 'readResource', 'releaseResource', 'setSafeMode', 'createBackup', 'updateCell', 'insertComputedColumns', ...READS, ...(process.env.DFV_FAKE_NO_OUTCOME ? [] : ['queryMutationOutcome'])];
 const caps = { protocol: 'dfv-table', version: 1, kind: 'capabilities', engine: { name: 'fake', version: '0' }, methods: mode === 'engine' ? ['ping', ...(process.env.DFV_FAKE_METHODS ? process.env.DFV_FAKE_METHODS.split(',') : ENGINE)] : ['ping', 'work'], formats: [], value_tags: [], time_units: [],
   limits: { max_frame_bytes: '1048576', queued_requests: mode === 'slow' ? '2' : '8', deadline_ms: '30000' } };
@@ -46,6 +46,7 @@ function engine(m) {
     case 'close': return ok(m.id, { closed: true, released: 0 });
     case 'listTables': case 'listSidebarTables': case 'listSiblingTables': case 'getCombinableTableNames': return ok(m.id, { names: [m.method] });
     case 'getQueryCatalog': return ok(m.id, { relations: [{ catalog: 'c', schema: 's', name: 'Sheet1', sql_name: '"Sheet1"' }, { catalog: 'c', schema: 's', name: 'T1', sql_name: '"T1"' }], next_offset: null });
+    case 'getQueryFunctions': return ok(m.id, { functions: [{ name: 'abs', kind: 'scalar', parameters: '[x]', description: 'Absolute value' }] });
     case 'getQueryColumns': return ok(m.id, { columns: [{ name: 'id', source_type: 'BIGINT' }] });
     case 'buildCombinedQuery': return ok(m.id, { sql: 'select 1 /*' + a.limit_n + '*/', time_column: null });
     case 'getPollCadenceSeconds': return ok(m.id, { seconds: process.env.DFV_FAKE_SECONDS ? JSON.parse(process.env.DFV_FAKE_SECONDS) : 60 });

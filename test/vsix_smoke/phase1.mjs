@@ -342,6 +342,28 @@ print(json.dumps(dict(cols=t.column_names,data=t.to_pydict())))`;
       if (ext === 'csv') assert.equal(await fs.readFile(file, 'utf8'), 'id,price,total,qty\n1,2.5,10.0,4\n2,3,15.0,5\n3,,,6\n');
       const left = (await fs.readdir(ws)).filter(n => /calc/.test(n) && n.endsWith(`.${ext}`) === false && !/backup|bak/i.test(n)); return `workspace files ${(await fs.readdir(ws)).filter(n => n.includes(`.${ext}`))}${left.length ? ` other ${left}` : ''}`;
     });
+    await step('B6 function info lists live SQL functions and restores expression', async () => {
+      const file = await copy('calc.csv', 'calc-info.csv'), before = await sha(file), frame = await grid(await open(file));
+      await runSql(frame, 'select * from "calc-info"');
+      const at = (await frame.locator('#results thead th .th-label').allInnerTexts()).indexOf('price');
+      await frame.locator('#results thead th').nth(at).locator('.th-derive-btn').click();
+      await input('total', /Column name/);
+      const widget = page().locator('.quick-input-widget');
+      const box = widget.locator('input.input').first();
+      await waitFor('expression input', async () => await box.isVisible() && (await widget.innerText()).includes('SQL expression'));
+      await box.fill('price * ');
+      await widget.getByRole('button', { name: 'Available SQL functions and examples' }).click();
+      await waitFor('function picker', async () => await box.isVisible() && (await widget.innerText()).includes('Available SQL functions'));
+      await box.fill('covar_samp');
+      await waitFor('covariance result', async () => (await widget.innerText()).includes('covar_samp('));
+      await page().keyboard.press('Escape');
+      await waitFor('restored expression', async () => (await widget.innerText()).includes('SQL expression') && await box.inputValue() === 'price * ');
+      await box.fill('price * qty'); await page().keyboard.press('Enter');
+      await waitFor('generated SQL', async () => (await frame.locator('#editor .cm-content').innerText()).includes('total'));
+      await frame.locator('#run-btn').click(); await idle(frame);
+      assert.ok((await frame.locator('#results thead th .th-label').allInnerTexts()).includes('total'));
+      await unchanged(file, before);
+    });
     await step('B6 warned and discarded with Safe Mode on', async () => {
       const file = await copy('calc.csv', 'calcoff.csv'), before = await sha(file), frame = await grid(await open(file));
       await runSql(frame, 'select * from "calcoff"'); await derive(frame, 'price', 'total', 'price * qty');

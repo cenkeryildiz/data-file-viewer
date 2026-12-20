@@ -148,6 +148,54 @@ async function addColumn(h: Mounted, base: string, name: string, expression: str
 }
 const nativeHost = { skip: !existsSync(worker), timeout: 60000 };
 
+test('calculated column info lists permitted live functions and restores the draft', nativeHost, async () => {
+  const h = await mount('rows.csv', path => writeFile(path, 'id,price\n1,2\n2,3\n'));
+  const originalInput = h.window.createInputBox, originalPicker = h.window.showQuickPick;
+  let prompts = 0, listed = false;
+  try {
+    await h.send({ command: 'runQuery', sql: 'SELECT * FROM rows' });
+    h.window.showInputBox = async () => 'twice';
+    h.window.createInputBox = () => {
+      let accept: () => void, help: (button: unknown) => void;
+      const input = {
+        value: '', buttons: [] as {tooltip: string}[],
+        onDidAccept: (fn: () => void) => { accept = fn; },
+        onDidHide: () => {},
+        onDidTriggerButton: (fn: (button: unknown) => void) => { help = fn; },
+        show() {
+          if (++prompts === 1) {
+            assert.match(input.buttons[0].tooltip, /functions/);
+            input.value = 'price * ';
+            help(input.buttons[0]);
+          } else {
+            assert.equal(input.value, 'price * ');
+            input.value += '2';
+            accept();
+          }
+        },
+        dispose() {},
+      };
+      return input;
+    };
+    h.window.showQuickPick = async (items: {label: string}[]) => {
+      assert.ok(items.some(item => item.label.startsWith('covar_samp(')));
+      assert.ok(!items.some(item => item.label.startsWith('read_csv(')));
+      listed = true;
+      return undefined;
+    };
+    await h.send({ command: 'deriveColumn', token: h.last('queryResult').rangeContext.token, after: 0 });
+    assert.ok(listed);
+    assert.equal(prompts, 2);
+    await h.send({ command: 'runQuery', sql: h.last('derivedColumnSql').sql });
+    assert.deepEqual(h.last('queryResult').columns, ['id', 'twice', 'price']);
+    assert.deepEqual(h.last('queryResult').rows.map((row: unknown[]) => String(row[1])), ['4', '6']);
+  } finally {
+    h.window.createInputBox = originalInput;
+    h.window.showQuickPick = originalPicker;
+    await h.close();
+  }
+});
+
 test('B6 host: editing off keeps calculated columns out of the file, and says they are deleted', nativeHost, async () => {
   const csv = 'id,price\n1,2\n2,3\n';
   const h = await mount('rows.csv', path => writeFile(path, csv));

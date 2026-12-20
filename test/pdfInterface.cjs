@@ -62,6 +62,33 @@ async function main() {
     await page.addScriptTag({ content: layer }); // Repeated loading must not duplicate the helper.
     await page.addScriptTag({ content: section("const WORKSPACES =", '// UI-03: accept physical positions') });
     await page.addScriptTag({ content: section('/* UI-01: one workspace state, fixed actions, and a measured More menu.') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, '../media/pdf-vscode/tool-finder.js'), 'utf8') });
+    // Find a tool: a related word finds it, Enter goes to its tab and opens it once, a disabled tool explains itself, Escape closes.
+    await page.evaluate(() => {
+      const b = document.createElement('button'); b.id = 'page-mark-tools'; b.type = 'button'; b.className = 'tbtn wide'; b.textContent = 'Header, footer, watermark';
+      window.marks = 0; b.onclick = () => window.marks++;
+      document.getElementById('workspace-parking').append(b); PDFUI.addTool(b.id, 'document');
+      window.said = []; window.toast = text => window.said.push(text);
+      document.getElementById('del').disabled = true;
+    });
+    await page.locator('#tool-finder-open').click();
+    await page.locator('#tool-finder-query').fill('preprint');
+    assert.deepEqual(await page.locator('#tool-finder-list li').allTextContents(), ['Header, footer, watermarkDocument']);
+    if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, 'tool-finder.png'), animations: 'disabled' }); }
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.marks === 1);
+    assert.equal(await page.evaluate(() => PDFUI.workspace()), 'document');
+    assert(await page.locator('#page-mark-tools').isVisible());
+    await page.locator('#tool-finder-open').click();
+    await page.locator('#tool-finder-query').fill('delete selected');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.said.some(text => /not available yet/.test(text)));
+    await page.locator('#tool-finder-open').click();
+    await page.locator('#tool-finder-query').fill('zzz');
+    assert.match(await page.locator('#tool-finder-empty').textContent(), /No tool matches/);
+    await page.keyboard.press('Escape');
+    assert(await page.locator('#tool-finder').isHidden());
+    console.log('PASS Find a tool: related words, tab switch, one click, disabled reason, Escape');
     await page.evaluate(() => PDFUI.setWorkspace('edit'));
     await page.evaluate(() => {
       document.getElementById('sidebar').classList.add('hidden');
@@ -101,7 +128,7 @@ async function main() {
     await page.keyboard.press('ArrowRight');
     assert.equal(await page.evaluate(()=>testDraft.width),311,'IME composition must keep its width');
     await page.evaluate(()=>{testDraft.width=320;testDraft.composing=false;PDFInspector.sync();});
-    assert.equal(await page.evaluate(() => PDFUI.setWorkspace('read')), false, 'Workspace change must preserve the draft guard');
+    assert.equal(await page.evaluate(() => PDFUI.setWorkspace('annotate')), false, 'Workspace change must preserve the draft guard');
     assert.equal(await page.locator('[data-workspace-tab="edit"]').getAttribute('aria-pressed'), 'true');
     await page.evaluate(() => { originalApply.disabled = false; });
     await page.locator('#ipsave').click();
@@ -162,21 +189,20 @@ async function main() {
       await page.waitForFunction(() => document.getElementById('toolbar').scrollWidth <= innerWidth);
       assert(await page.locator('#page-fit').isHidden());
       assert(await page.locator('#page-fit').isDisabled());
-      for (const mode of ['read','annotate','edit','organize']) {
+      for (const mode of ['annotate','edit','organize','document']) {
         const tab = page.locator(`[data-workspace-tab="${mode}"]`);
-        assert.equal((await tab.textContent()).trim(), '', 'Modes have icons instead of text labels');
-        assert(await tab.getAttribute('aria-label'));
+        assert.equal((await tab.textContent()).trim().toLowerCase(), mode, 'Every tab shows its name');
       }
       const exportBox = await page.locator('#export').boundingBox();
       const modeBox = await page.locator('#workspace-tabs').boundingBox();
-      for (const selector of ['#export', '#zoom-in', '[data-workspace-tab="read"]']) {
+      for (const selector of ['#export', '#zoom-in', '[data-workspace-tab="annotate"]']) {
         const control = await page.locator(selector).boundingBox();
         assert(control && control.height >= 24 && control.height <= 30,
           `${selector} must stay compact while keeping a usable pointer target`);
       }
-      assert((await page.locator('#titlebar').boundingBox()).height <= 28, 'Document title row stays compact');
+      assert(await page.locator('#titlebar').isHidden(), 'The VS Code tab already names the file');
       assert(exportBox && modeBox && Math.abs(exportBox.y-modeBox.y)<15 && exportBox.x>modeBox.x+modeBox.width,
-        'Export remains at the top-right beside the mode icons');
+        'Export remains at the top-right beside the named tabs');
       for (const selector of ['#export', '#properties-toggle', '#zoom-in', '#ipsave', '#ipcancel']) {
         const box = await page.locator(selector).boundingBox();
         assert(box && box.x >= 0 && box.x + box.width <= width + 1 && box.y >= 0 && box.y + box.height <= 950, `${selector} outside ${width}px viewport`);
@@ -233,7 +259,7 @@ async function main() {
       paper.style.cssText = 'width:620px;min-height:760px;margin:0;padding:58px;background:white;color:#252a34;font:15px/1.75 Georgia,serif';
       paper.innerHTML = '<p style="font:11px system-ui;letter-spacing:2px;color:#697386">FIELD NOTES &nbsp; / &nbsp; DESIGN & ATTENTION</p><h1 style="font-size:40px;line-height:1.12;font-weight:500;margin:38px 0 24px">Space to think.<br>Room to read.</h1><p style="font-size:19px;line-height:1.6;color:#59616e">A quiet workspace for the ideas<br>that deserve your full attention.</p><hr style="border:0;border-top:1px solid #dddfe5;margin:32px 0"><p>Good design gives the important things room to breathe. The page stays at the centre, while navigation and notes sit close enough to help, and far enough away to let you focus.</p><h2 style="font-size:20px;font-weight:500;margin-top:30px">01 &nbsp; A considered reading experience</h2><p>Move through a document at your own pace. Keep an outline nearby, mark a passage worth returning to, or collect a thought without losing your place.</p><p style="font-size:12px;color:#697386;margin-top:44px">SAMPLE DOCUMENT · VISUAL PREVIEW &nbsp; / &nbsp; 01</p>';
     }, darkStyle);
-    await page.evaluate(() => PDFUI.setWorkspace('read'));
+    await page.evaluate(() => PDFUI.setWorkspace('annotate'));
     await page.evaluate(() => {
       const parking = document.getElementById('workspace-parking');
       for (const id of ['export-compact','recover-drafts']) {
@@ -241,12 +267,12 @@ async function main() {
       }
       PDFUI.toolsChanged();
     });
-    for (const mode of ['read','annotate','edit','organize']) {
+    for (const mode of ['annotate','edit','organize','document']) {
       await page.evaluate(mode=>PDFUI.setWorkspace(mode), mode);
       await page.waitForFunction(mode => ['export-compact','recover-drafts'].every(id=>
         document.getElementById(id).closest('#workspace-parking') ? mode!=='organize' : mode==='organize'),mode);
     }
-    await page.evaluate(() => PDFUI.setWorkspace('read'));
+    await page.evaluate(() => PDFUI.setWorkspace('annotate'));
     const image = await page.locator('#pages article').screenshot({ animations: 'disabled' });
     await page.evaluate(src => {
       const shell = document.createElement('div'); shell.className = 'page'; shell.id = 'reading-page';
@@ -265,7 +291,7 @@ async function main() {
     }, `data:image/png;base64,${image.toString('base64')}`);
     assert.equal(await page.locator('#properties-toggle').isVisible(), false, 'Reading mode must not show an unavailable editing panel');
     assert.equal(await page.locator('#reading-page img').evaluate(el => el.complete), true);
-    await page.locator('#docname').click();
+    await page.locator('#pageinfo').click();
     for (const width of [1440, 1024, 640, 480, 320]) {
       await page.setViewportSize({ width, height: 1000 });
       await page.evaluate(width => {
@@ -329,7 +355,7 @@ async function main() {
     await page.locator('#outline-panel input').fill('reading');
     assert.equal(await page.locator('#outline-panel input').inputValue(), 'reading');
     await page.locator('#outline-panel input').fill('');
-    await page.locator('#docname').click();
+    await page.locator('#pageinfo').click();
     if (shots) await page.screenshot({ path: path.join(shots, 'reading-outline.png'), animations: 'disabled' });
     assert.deepEqual(errors, []);
     console.log('PASS reading view: editor closed, thumbnails, comments, dark theme and reachable controls down to 320px');

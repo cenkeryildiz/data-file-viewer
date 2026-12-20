@@ -20,11 +20,10 @@ body[class*="vscode-"] {
   font-size: var(--text-ui);
 }
 
-/* Title and toolbar: one compact header like an editor title bar. */
-body[class*="vscode-"] #titlebar { min-height: 22px; padding: 2px 8px; border-bottom: 0; }
-body[class*="vscode-"] #titlebar .brand,
-body[class*="vscode-"] #titlebar .brandpad { display: none; }
-body[class*="vscode-"] #docname { text-align: start; font-size: var(--text-meta); color: var(--ink-dim); }
+/* The VS Code tab already names the file; the build number and the safety badge are not actions. */
+body[class*="vscode-"] #titlebar,
+body[class*="vscode-"] #statusbar :is(#build, #safety),
+body[class*="vscode-"] #statusbar .ssep:has(+ #build) { display: none; }
 
 body[class*="vscode-"] #toolbar {
   height: auto;
@@ -60,20 +59,22 @@ body[class*="vscode-"] #export {
 body[class*="vscode-"] #toolbar .tbtn.primary:hover,
 body[class*="vscode-"] #export:hover { background: var(--accent-dk); }
 body[class*="vscode-"] #workspace-tabs { padding: 0; gap: 0; border: 0; background: none; }
-body[class*="vscode-"] #workspace-tabs .wtab {
+/* Named tabs with an underline, as in VS Code's panel. */
+body[class*="vscode-"] #workspace-tabs { flex-wrap: nowrap; }
+body[class*="vscode-"] #toolbar #workspace-tabs .wtab {
   min-height: var(--control-h);
-  width: 28px;
-  padding-inline: 5px;
-  border-radius: var(--radius);
+  padding: 3px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-dim);
+  font-weight: 400;
   box-shadow: none;
 }
-body[class*="vscode-"] #workspace-tabs .wtab[aria-pressed="true"] {
-  background: var(--toggle-bg);
-  border-color: var(--toggle-edge);
-  color: var(--toggle-ink);
-  box-shadow: none;
-}
-body[class*="vscode-"] #workspace-tools { padding: 2px 6px; gap: 2px; border-bottom: 1px solid var(--ui-edge); background: var(--chrome); }
+body[class*="vscode-"] #toolbar #workspace-tabs .wtab:hover { color: var(--ink); }
+body[class*="vscode-"] #toolbar #workspace-tabs .wtab[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--accent-line); }
+body[class*="vscode-"] #workspace-tools { padding: 2px 0 0; gap: 2px; background: var(--chrome); }
 body[class*="vscode-"] #workspace-tools-bar { gap: 2px; }
 body[class*="vscode-"] #navigation { gap: 2px; order: 0; flex-basis: auto; justify-content: flex-start; }
 body[class*="vscode-"] #navigation label { white-space: nowrap; color: var(--ink-dim); }
@@ -92,7 +93,6 @@ body[class*="vscode-"] #document-actions { gap: 2px; }
 body[class*="vscode-"] #toolbar-heading { display: contents; }
 body[class*="vscode-"] #export-actions { order: 10; margin-left: 6px; }
 body[class*="vscode-"] #workspace-tabs { margin-right: 6px; padding-right: 6px; border-right: 1px solid var(--ui-edge); }
-#workspace-tabs .wtab svg { width: var(--icon); height: var(--icon); fill: none; }
 
 /* Menus follow VS Code's context menu. */
 #markup-menu {
@@ -127,10 +127,10 @@ body[class*="vscode-"] #workspace-tools:has(#workspace-tools-bar:empty):has(#too
 body[class*="vscode-"] #sidebar { background: var(--chrome); border-color: var(--ui-edge); }
 body[class*="vscode-"] #sidebar.panel-drawer { width: min(var(--left-panel-w), calc(100vw - 48px)) !important; }
 body[class*="vscode-"] .sidebar-head { gap: 0; padding: 0 4px; flex-wrap: nowrap; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--ui-edge); }
-body[class*="vscode-"] #sidebar-tabs { flex-wrap: wrap; padding: 0; border: 0; border-radius: 0; background: none; }
+body[class*="vscode-"] #sidebar-tabs { flex-wrap: nowrap; padding: 0; border: 0; border-radius: 0; background: none; }
 body[class*="vscode-"] #sidebar-tabs [role="tab"] {
   flex: 0 1 auto;
-  padding: 6px 8px 5px;
+  padding: 6px 5px 5px;
   border: 0;
   border-bottom: 1px solid transparent;
   border-radius: 0;
@@ -389,16 +389,26 @@ body[class*="vscode-"] .ipgrip::after {
 body.vscode-high-contrast, body.vscode-high-contrast-light { --ui-edge: var(--vscode-contrastBorder, var(--focus)); --ui-shadow: none; }
 body.vscode-high-contrast #properties .ipmode .ebtn.on,
 body.vscode-high-contrast-light #properties .ipmode .ebtn.on,
-body.vscode-high-contrast #workspace-tabs .wtab[aria-pressed="true"],
-body.vscode-high-contrast-light #workspace-tabs .wtab[aria-pressed="true"] { border-color: var(--focus); box-shadow: inset 0 -2px var(--focus); }
+body.vscode-high-contrast #toolbar #workspace-tabs .wtab[aria-pressed="true"],
+body.vscode-high-contrast-light #toolbar #workspace-tabs .wtab[aria-pressed="true"] { border-color: var(--focus); box-shadow: inset 0 -2px var(--focus); }
 body.vscode-high-contrast #toolbar .tbtn:hover:not(:disabled),
 body.vscode-high-contrast-light #toolbar .tbtn:hover:not(:disabled) { outline: 1px dashed var(--vscode-contrastActiveBorder, var(--focus)); outline-offset: -1px; }
 
-@media (max-width: 720px) {
+@media (max-width: 1100px) {
+  /* Room for the named tabs: these two keep their icon, tooltip and accessible name. */
+  body[class*="vscode-"] :is(#notes-toggle, #tool-finder-open) span { display: none; }
+}
+@media (max-width: 900px) {
   /* Too narrow for one row: the heading row comes back so Export stays at the top right. */
   body[class*="vscode-"] #toolbar-heading { display: flex; flex: 1 0 100%; align-items: center; gap: 6px; min-width: 0; }
   body[class*="vscode-"] #export-actions { margin-left: auto; }
-  body[class*="vscode-"] #workspace-tabs { border-right: 0; }
+  body[class*="vscode-"] #workspace-tabs { border-right: 0; margin: 0; padding: 0; }
+  body[class*="vscode-"] #toolbar #workspace-tabs .wtab { padding-inline: 6px; }
+}
+@media (max-width: 400px) {
+  body[class*="vscode-"] #toolbar #workspace-tabs .wtab { padding-inline: 4px; font-size: 12px; }
+  body[class*="vscode-"] #export span { display: none; }
+  body[class*="vscode-"] #export { padding-inline: 6px; }
 }
 @media (max-width: 800px) {
   body[class*="vscode-"] #toolbar { padding: 2px 4px; }

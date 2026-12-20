@@ -415,6 +415,7 @@ impl Lane for Tables {
                 "close",
                 "getQueryCatalog",
                 "getQueryColumns",
+                "getQueryFunctions",
                 "runQuery",
                 "runSortedQuery",
                 "runChartQuery",
@@ -622,6 +623,13 @@ impl Lane for Tables {
                     Ok(
                         json!({"columns":columns.iter().map(|c|json!({"name":c.name,"source_type":c.data_type})).collect::<Vec<_>>()}),
                     )
+                }
+                "getQueryFunctions" => {
+                    let (id, revision) = self.read_session(args)?;
+                    let engine = self.engine(&id)?;
+                    let functions = controlled(engine, control, || engine.query_functions())?;
+                    self.revision(&id, Some(revision))?;
+                    Ok(json!({"functions":functions}))
                 }
                 "runQuery" => {
                     let (id, revision) = self.read_session(args)?;

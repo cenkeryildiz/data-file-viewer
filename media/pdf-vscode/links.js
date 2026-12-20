@@ -3,8 +3,8 @@
   const request = globalThis.dfvRequest;
   if (!request || !globalThis.PDFUI?.addTool) return;
   Object.assign(CHANGE_LABEL, { 'link.add': 'Add link', 'link.set': 'Edit link', 'link.delete': 'Delete link' });
-  const button = document.createElement('button'); button.id = 'link-tools'; button.type = 'button'; button.className = 'tbtn wide'; button.textContent = 'Edit links'; button.disabled = true;
-  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'edit');
+  const button = document.createElement('button'); button.id = 'link-tools'; button.type = 'button'; button.className = 'tbtn wide'; button.textContent = 'Links'; button.disabled = true;
+  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'document');
   const dialog = document.createElement('dialog'); dialog.id = 'link-dialog'; dialog.className = 'dfv-tool-dialog'; dialog.setAttribute('aria-labelledby', 'link-title');
   dialog.innerHTML = `<h2 id="link-title">PDF links</h2>
     <label>Page <input id="link-page" type="number" min="1" step="1"></label><button id="link-read" type="button">Read page links</button>

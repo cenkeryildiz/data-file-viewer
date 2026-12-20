@@ -121,12 +121,12 @@ test('encrypted workbook cancellation, oversized password and absent prompt refu
   }), (e: any) => e.code === 'malformed_value');
 });
 
-test('the inventory is the 23 reads plus 3 writes and coverage splits it by what the worker advertises', () => {
-  assert.equal(READ_METHODS.length, 23);
+test('the inventory is the 24 reads plus 3 writes and coverage splits it by what the worker advertises', () => {
+  assert.equal(READ_METHODS.length, 24);
   assert.deepEqual([...NATIVE_OPERATIONS].sort(), [...READ_METHODS, 'createBackup', 'updateCell', 'insertComputedColumns'].sort());
   const { routed, unsupported } = nativeCoverage(['ping', 'runQuery', 'open']);
   assert.deepEqual(routed, ['runQuery']);
-  assert.equal(unsupported.length, 25);
+  assert.equal(unsupported.length, 26);
   assert.ok(!unsupported.includes('runQuery'));
 });
 
@@ -366,7 +366,7 @@ test('real worker: ambiguous schema names refuse edits and unique main edits pre
   } finally { await doc.close(); fs.rmSync(dir,{recursive:true,force:true}); }
 });
 
-test('scripted engine: all 23 reads route, decode exactly, and pass the row-number axis through', async () => {
+test('scripted engine: all 24 reads route, decode exactly, and pass the row-number axis through', async () => {
   const doc = await NativeDocument.open(scripted(), '/data/book.xlsx');
   try {
     const { unsupported } = nativeCoverage((doc as any).client.capabilities.methods);
@@ -465,7 +465,7 @@ const EVERY_OPERATION: Record<string, (d: NativeDocument) => Promise<unknown>> =
   countMatchingRows: d => d.countMatchingRows('select 1'), checkEditableSelect: d => d.checkEditableSelect('select 1'),
   getColumnTopValues: d => d.getColumnTopValues('select 1', 'id'), getColumnDescriptiveStats: d => d.getColumnDescriptiveStats('select 1', 'id', 'numeric'),
   compareToBackup: d => d.compareToBackup(), diffQueryAgainstBackup: d => d.diffQueryAgainstBackup('x', ['id'], [[1]]),
-  getQueryCatalog: d => d.getQueryCatalog(), getQueryColumns: d => d.getQueryColumns('c', 's', 'Sheet1'),
+  getQueryCatalog: d => d.getQueryCatalog(), getQueryColumns: d => d.getQueryColumns('c', 's', 'Sheet1'), getQueryFunctions: d => d.getQueryFunctions(),
   locateXlsxEdit: d => d.locateXlsxEdit('T1', 'id', { id: 1 }), retrySheetPreparation: d => d.retrySheetPreparation('Sheet1'),
   inspectXlsxFormula: d => d.inspectXlsxFormula('Sheet1', 'B2'),
   createBackup: d => d.createBackup(), updateCell: d => d.updateCell('T1', 'id', 5, { id: 1 }), insertComputedColumns: d => d.insertComputedColumns('T1', 'select *, 1 as k from T1'),

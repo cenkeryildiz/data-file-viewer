@@ -209,6 +209,29 @@ impl Engine {
             .collect::<Result<_, _>>()?)
     }
 
+    /// Discover only side-effect-free built-in functions that the read policy permits.
+    pub fn query_functions(&self) -> Result<Vec<J>, Error> {
+        let sql = format!(
+            "select distinct f.function_name, f.function_type, cast(f.parameters as varchar), coalesce(f.description, '') \
+             from system.main.duckdb_functions() f join ({}) allowed using (function_name) \
+             where allowed.scalar_safe and regexp_full_match(f.function_name, '[A-Za-z_][A-Za-z_0-9]*') \
+             order by 1, 2, 3, 4",
+            dfv_table_policy::FUNCTION_CATALOG_SQL
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        })?;
+        let mut functions = Vec::new();
+        for row in rows {
+            let (name, kind, parameters, description) = row?;
+            if !dfv_table_policy::denied_function(&name.to_ascii_lowercase()) {
+                functions.push(json!({"name":name,"kind":kind,"parameters":parameters,"description":description}));
+            }
+        }
+        Ok(functions)
+    }
+
     /// One page (100) of the relations the query editor may offer.
     pub fn query_catalog(&self, offset: usize) -> Result<Vec<CatalogRelation>, Error> {
         if offset > 1_000_000 {

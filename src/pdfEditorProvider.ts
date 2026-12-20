@@ -86,8 +86,15 @@ export async function confirmModal(params: any): Promise<boolean> {
 export const newestRecovery = (recoveries: any[]): any =>
   recoveries.reduce((a, b) => (Number(b.created) || 0) >= (Number(a.created) || 0) ? b : a);
 
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** The whole tab when a PDF cannot be opened: static text, no scripts. */
+export const problemPage = (name: string, problem: string): string => `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>PDF not opened</title>
+<style>main{max-width:520px;margin:18vh auto 0;padding:0 16px;font-family:var(--vscode-font-family);color:var(--vscode-foreground);line-height:1.5}h1{font-size:18px;font-weight:600;overflow-wrap:anywhere}p{overflow-wrap:anywhere}</style></head>
+<body><main><h1>${escapeHtml(name)} could not be opened</h1><p role="alert">${escapeHtml(problem)}</p><p>The file was not changed. You can open it in another PDF app.</p></main></body></html>`;
+
 class PdfDocument implements vscode.CustomDocument {
-  constructor(readonly uri: vscode.Uri, readonly host: PdfHost, readonly fromBackup = false) {}
+  constructor(readonly uri: vscode.Uri, readonly host: PdfHost, readonly fromBackup = false, readonly problem = '') {}
   readonly changed = new vscode.EventEmitter<vscode.CustomDocumentEditEvent<PdfDocument>>();
   panel?: vscode.WebviewPanel;
   notifying = false;
@@ -112,7 +119,14 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
 
   // A backupId means VS Code itself reopened this tab from its hot-exit backup and already shows it dirty.
   async openCustomDocument(uri: vscode.Uri, openContext?: vscode.CustomDocumentOpenContext): Promise<PdfDocument> {
-    return new PdfDocument(uri, await createPdfHost(this.context, uri, () => vscode.workspace.getConfiguration('dataFileViewer', uri).get<boolean>('formulaEditing', false)), !!openContext?.backupId);
+    try {
+      return new PdfDocument(uri, await createPdfHost(this.context, uri, () => vscode.workspace.getConfiguration('dataFileViewer', uri).get<boolean>('formulaEditing', false)), !!openContext?.backupId);
+    } catch (e: any) {
+      if (openContext?.backupId) throw e; // VS Code keeps the backup of unsaved edits when opening fails
+      // Say why in the tab; otherwise VS Code shows only "unexpected error".
+      const fail = async () => { throw e; };
+      return new PdfDocument(uri, { request: fail, exportTo: fail, dispose: () => {} }, false, String(e?.message ?? e));
+    }
   }
 
   async resolveCustomEditor(doc: PdfDocument, panel: vscode.WebviewPanel): Promise<void> {
@@ -125,6 +139,7 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
       else lost = 'VS Code reopened this tab with unsaved edits, but the PDF engine has no record of them; they cannot be restored.';
     }
     doc.panel = panel;
+    if (doc.problem) { panel.webview.html = problemPage(doc.uri.path.replace(/^.*\//, ''), doc.problem); return; }
     panel.webview.options = { enableScripts: true, localResourceRoots: [this.root, this.layer] };
     panel.webview.html = this.html(panel.webview);
     panel.webview.onDidReceiveMessage((m) => this.onMessage(doc, panel.webview, m));

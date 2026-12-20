@@ -183,7 +183,10 @@ async function main() {
     const dialog = id => f.locator(`#formula-box-${id}`);
     const apply = async text => {
       await dialog('source').fill(text);
-      await waitFor('Apply enabled', async () => !(await dialog('apply').isDisabled()), 10000);
+      await waitFor('Apply enabled', async () => !(await dialog('apply').isDisabled()), 10000).catch(async e => {
+        const seen = await f.evaluate(() => { const q = id => document.querySelector(`#formula-box-${id}`); return { open: !!document.querySelector('#formula-box[open]'), source: q('source').value, sourceOff: q('source').disabled, size: q('size').value, status: q('status').textContent, title: q('title').textContent, toast: document.querySelector('#toast')?.textContent }; });
+        throw new Error(`${e.message}: ${JSON.stringify(seen)}`);
+      });
       await dialog('apply').click();
     };
     const closed = () => waitFor('formula box closed', async () => !(await f.locator('#formula-box[open]').count()), 30000);

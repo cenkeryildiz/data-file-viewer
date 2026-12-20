@@ -8,6 +8,13 @@ import type { RowSpan, ExcludedRow } from '../sheetRowMap';
 
 export type StatsKind = 'numeric' | 'datetime' | 'other';
 
+export interface QueryFunction {
+  name: string;
+  kind: string;
+  parameters: string;
+  description: string;
+}
+
 export interface QueryResult {
   columns: string[];
   rows: unknown[][];
@@ -313,6 +320,7 @@ export interface DocumentFile {
   refreshInPlace(): Promise<boolean>;
   listTables(): Promise<string[]>;
   getQueryCatalog(offset?: number): Promise<QueryCatalogRelation[]>;
+  getQueryFunctions(): Promise<QueryFunction[]>;
   getQueryColumns(catalog: string, schema: string, name: string): Promise<QueryColumn[]>;
   inspectXlsxFormula(sheet: string, cell: string): Promise<FormulaInspection>;
   locateXlsxEdit(table: string, column: string, rowValues: Record<string, unknown>): Promise<{

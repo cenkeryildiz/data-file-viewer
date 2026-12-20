@@ -131,6 +131,7 @@ export class ViewerFile implements DocumentFile {
 
   listTables = (...a: Parameters<DocumentFile['listTables']>) => this.read('listTables', a);
   getQueryCatalog = (...a: Parameters<DocumentFile['getQueryCatalog']>) => this.read('getQueryCatalog', a);
+  getQueryFunctions = () => this.read('getQueryFunctions', []);
   getQueryColumns = (...a: Parameters<DocumentFile['getQueryColumns']>) => this.read('getQueryColumns', a);
   locateXlsxEdit = (...a: Parameters<DocumentFile['locateXlsxEdit']>) => this.read('locateXlsxEdit', a);
   inspectXlsxFormula = (...a: Parameters<DocumentFile['inspectXlsxFormula']>) => this.read('inspectXlsxFormula', a);

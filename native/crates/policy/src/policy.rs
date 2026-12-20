@@ -469,7 +469,7 @@ pub fn view_body(sql: &str) -> Result<&str, PolicyError> {
     ))
 }
 
-fn denied_function(name: &str) -> bool {
+pub fn denied_function(name: &str) -> bool {
     const PREFIXES: [&str; 6] = [
         "duckdb_",
         "pragma_",

@@ -181,7 +181,7 @@ function exportStatus(model, live) {
 }
 
 // UI-01: the four workspaces; the viewer holds exactly one of them.
-const WORKSPACES = ['read', 'annotate', 'edit', 'organize'];
+const WORKSPACES = ['annotate', 'edit', 'organize', 'document'];
 // How many tool units stay in the bar, in order, before the rest move into
 // More. Everything fits: all of them, and no More button. Otherwise More's own
 // width is reserved first; a unit that does not fit and every unit after it
@@ -916,7 +916,7 @@ function visiblePageChoice(viewport, candidates, fallback) {
     ['export-compact', 'organize'], ['recover-drafts', 'organize'],
   ];
   const extra = [];
-  let current = 'read', switching = false, signature = '', frame = 0;
+  let current = 'annotate', switching = false, signature = '', frame = 0;
   const units = () => [...ORDER, ...extra].map(([id, ws]) => {
     const el = document.getElementById(id);
     if (el) el.dataset.workspace = ws;

@@ -19,7 +19,7 @@ async function rawSheet(file) {
 }
 
 (async () => {
-  const executable = process.env.DFV_VSCODE_EXECUTABLE || '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+  const executable = (await import('../vsix_smoke/helpers.mjs')).vscodeExecutable();
   const vsix = process.env.DFV_VSIX || path.resolve(`data-file-viewer-${require('../../package.json').version}.vsix`);
   const cli = process.platform === 'darwin'
     ? path.resolve(executable, '../../Resources/app/out/cli.js')

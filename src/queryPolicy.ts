@@ -174,6 +174,15 @@ function viewBody(sql: string): string {
   throw new QueryPolicyError('This stored view cannot be inspected safely.');
 }
 
+export const FUNCTION_CATALOG_SQL = `select function_name,
+           system.main.bool_and(internal)
+             and system.main.bool_and(function_type in ('scalar','aggregate','macro'))
+             and not system.main.bool_or(coalesce(has_side_effects,false)) as scalar_safe,
+           function_name in ('range','generate_series','unnest') and system.main.bool_and(internal) as table_safe
+         from system.main.duckdb_functions()
+         group by function_name`;
+export const deniedFunction = (name: string): boolean => /^(duckdb_|pragma_|read_|sqlite_|query$|query_table$|current_setting$|getenv$|which_secret$|json_execute|write_|nextval$|setseed$)/.test(name);
+
 /** Native parser-backed authorization of user expressions. Binding/execution is
  * always under the locked engine policy as well. Generated host schema queries
  * never enter this user-facing channel.
@@ -189,13 +198,7 @@ export class ReadSqlPolicy {
     if (!this.functions) {
       // Both allowlists from one catalog scan (the scan is the cost, ~10 ms each).
       const reader = await this.connection.runAndReadAll(
-        `select function_name,
-           system.main.bool_and(internal)
-             and system.main.bool_and(function_type in ('scalar','aggregate','macro'))
-             and not system.main.bool_or(coalesce(has_side_effects,false)) as scalar_safe,
-           function_name in ('range','generate_series','unnest') and system.main.bool_and(internal) as table_safe
-         from system.main.duckdb_functions()
-         group by function_name`
+        FUNCTION_CATALOG_SQL
       );
       const rows = reader.getRows();
       this.functions = new Set(rows.filter(row => row[1] === true).map(row => String(row[0]).toLowerCase()));
@@ -225,7 +228,7 @@ export class ReadSqlPolicy {
           const name = String(n.function_name).toLowerCase();
           const safeTableFunction = this.tableFunctions.has(name);
           if ((!this.functions!.has(name) && !safeTableFunction) ||
-              /^(duckdb_|pragma_|read_|sqlite_|query$|query_table$|current_setting$|getenv$|which_secret$|json_execute|write_|nextval$|setseed$)/.test(name) ||
+              deniedFunction(name) ||
               n.catalog || (n.schema && n.schema !== 'main')) {
             throw new QueryPolicyError('This function is unavailable in document queries.');
           }

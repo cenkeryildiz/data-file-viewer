@@ -75,6 +75,10 @@ const contracts: Record<Method, Contract> = {
   getQueryCatalog: { fixture:'csv', args:() => ({offset:'0',len:100}), result:r => {
     assert.equal(r.relations.length,1); assert.equal(r.relations[0].name,'rows'); assert.equal(r.relations[0].schema,'main');
   } },
+  getQueryFunctions: { fixture:'csv', args:() => ({}), result:r => {
+    assert.ok(r.functions.some((f: Obj) => f.name === 'regr_slope'));
+    assert.ok(!r.functions.some((f: Obj) => f.name.startsWith('duckdb_') || f.name.startsWith('read_')));
+  } },
   getQueryColumns: { fixture:'csv', args:() => ({catalog:'memory',schema:'main',name:'rows'}), result:r => check(r.columns.map((c: Obj) => [c.name,c.source_type]), [['id','BIGINT'],['name','VARCHAR']]) },
   locateXlsxEdit: { fixture:'xlsx', args:() => ({table:detected,column:'v',row_values:{id:{$t:'float64',v:'3'},v:{$t:'float64',v:'4'}}}), result:r => {
     assert.equal(r.target.row_ordinal,3); assert.equal(r.target.column_name,'B'); assert.match(r.sha256,/^[0-9a-f]{64}$/);

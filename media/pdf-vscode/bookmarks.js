@@ -4,8 +4,8 @@
   if (!request || !globalThis.PDFUI?.addTool) return;
   if (typeof CHANGE_LABEL !== 'undefined') Object.assign(CHANGE_LABEL, { 'bookmark.add': 'Add bookmark', 'bookmark.rename': 'Rename bookmark', 'bookmark.target': 'Change bookmark destination',
     'bookmark.move': 'Move bookmark', 'bookmark.delete': 'Delete bookmark branch', 'bookmark.open': 'Change bookmark expansion', 'bookmark.promote': 'Add heading bookmarks' });
-  const button = document.createElement('button'); button.id = 'bookmark-tools'; button.type = 'button'; button.className = 'tbtn wide'; button.textContent = 'Edit bookmarks'; button.disabled = true;
-  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'edit');
+  const button = document.createElement('button'); button.id = 'bookmark-tools'; button.type = 'button'; button.className = 'tbtn wide'; button.textContent = 'Bookmarks'; button.disabled = true;
+  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'document');
   const dialog = document.createElement('dialog'); dialog.id = 'bookmark-dialog'; dialog.className = 'dfv-tool-dialog'; dialog.setAttribute('aria-labelledby', 'bookmark-title');
   dialog.innerHTML = `<h2 id="bookmark-title">Edit PDF bookmarks</h2>
     <label>Action <select id="bookmark-action"><option value="add">Add</option><option value="rename">Rename</option><option value="target">Set destination page</option>

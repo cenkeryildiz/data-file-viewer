@@ -18,7 +18,7 @@ The table interface is based on
   rotate, reorder or delete pages. Every change is written to a new, verified
   copy; the original PDF is never modified.
 
-This is version **0.3.0**.
+This is version **0.3.1**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-0.3.0-darwin-arm64.vsix
+code --install-extension data-file-viewer-0.3.1-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -273,7 +273,10 @@ ranges require an outer `ORDER BY`. A changed workbook clears stale selections.
 1. Run a query or open a worksheet, then click **ƒ+** on a column header.
 2. Enter a new column name and a SQL expression, such as `price * quantity`,
    `ln(amount)` or `lag(amount) over (order by date)`. Quote names containing
-   spaces, for example `"Unit price" * quantity`.
+   spaces, for example `"Unit price" * quantity`. Click the info button in the
+   expression input to browse searchable function signatures and examples.
+   Calculations use the rows returned by the current SQL, including its filters
+   and limits.
 3. Review the generated SQL and press **Run**. The computed column appears
    directly after the column you chose.
 
@@ -378,13 +381,31 @@ updated on every poll beside a `*.duckdb` of finalised rows:
 ## PDF editor
 
 Open a PDF with **Open With… → PDF Viewer (Data File Viewer)**. The toolbar has
-four workspaces: **Read**, **Annotate**, **Edit** and **Organize**, with
-**Export** at the top right. Every change goes through undo/redo history and is
+four tabs: **Annotate**, **Edit**, **Organize** and **Document**, with
+**Export** at the top right. A PDF opens in **Annotate**, where nothing in the
+page text can be changed. **Find a tool** takes a word such as "watermark" and
+opens the matching tool, whichever tab it is in. Every change goes through undo/redo history and is
 saved by exporting a new PDF, which is re-read to verify it; the original file
 is never written. Anything the editor cannot change correctly is refused with a
 message naming the construct, never applied with a visually wrong result.
 
-### Read
+### How pages look and what can be edited
+
+On Apple silicon Macs the page is drawn by macOS itself, as in Preview; other
+systems use the built-in renderer.
+
+Text can be edited in PDFs from LaTeX, Word, PowerPoint, Acrobat and many other
+programs, also on pages with pictures. Rotated text, optional layers,
+replacement text, text inside an embedded form and text cut to an irregular
+shape are refused. Scanned pages have no text to edit.
+
+### Protected PDFs
+
+A PDF its author has protected, but that opens without a password, is view-only:
+you can read and search it, and changes and export are refused. Copying follows
+the author's setting. A PDF that needs a password to open is not supported yet.
+
+### Reading
 
 Page navigation, zoom (buttons, percentage entry, trackpad), page thumbnails,
 text selection and copying, and a list of the document's comments.
@@ -411,19 +432,29 @@ can be moved, resized, restyled, replied to and reviewed where supported.
 
 ### Edit
 
-- **Text and lines:** **Edit Text** outlines editable text; change a word or a
-  whole line, then apply. pdfTeX (LaTeX) documents are supported line by line.
-  Bold, italic and colour apply to selected text where the document's fonts
-  allow it.
-- **Paragraph refill:** edit a paragraph and its lines are re-wrapped in the
-  document's own font (greedy wrapping, not TeX hyphenation), with an on-page
-  preview. A paragraph that would grow taller asks for permission first. For
-  pdfTeX, uniform untransformed rows are supported. A named Inter Regular
-  fallback font is offered, and used only if you accept it, when the document's
-  font lacks a needed glyph.
+- **Paragraphs:** turn on **Edit Text** and click a paragraph to change it on
+  the page. Its lines are wrapped again in the document's own font, with a
+  preview before you apply. Formulas inside the text move as one piece, and
+  links and underlines go with their words. A paragraph that would grow taller
+  asks for permission first. When the document's font lacks a letter, Inter
+  Regular is offered and used only if you accept it.
+- **Lines:** text that is not part of a paragraph opens as a single line. The
+  rest of the line moves with a changed word, and text in another column stays.
+  A full line closes up its word spaces slightly; a heading or other line on its
+  own can also grow into the empty space beside it. A centred title grows to the
+  right, so it can end up slightly off-centre.
+- **Edit this line only** appears when a paragraph edit is refused. It changes
+  that line and leaves the rest of the paragraph where it is.
+- **Style:** bold, italic and colour apply to selected text where the document's
+  fonts allow it.
+- An edit is refused when the new text would run into other text, a box edge or
+  a picture, or when a line or picture drawn with the text would stay behind.
+  This is common in table cells, boxed text and slide title bars.
 - Text with contextual or bidirectional shaping, unsupported fonts and
   transforms, multi-line style changes, and text owned by Form XObjects or
   marked content are refused. Not every paragraph can be edited.
+
+### Document
 
 - **Bookmarks and links:** manage page bookmarks and add selected detected headings
   to the outline. Add or edit links to a page, a web address or an email address.
@@ -436,7 +467,7 @@ can be moved, resized, restyled, replied to and reviewed where supported.
 
 Off by default. Turn on **Data File Viewer: Formula Editing**
 (`dataFileViewer.formulaEditing`) in Settings, then reopen the PDF; the **Insert
-Formula** and **Edit Formula** tools then appear in the **Edit** workspace.
+Formula** and **Edit Formula** tools then appear in the **Edit** tab.
 While the setting is off the tools are hidden and the editor refuses every
 formula request.
 
@@ -469,14 +500,20 @@ formula request.
 
 ### Privacy and storage
 
-- Remove metadata or selected hidden information such as attachments, scripts,
-  layers and comments. The editor prepares a fully rewritten working copy for
-  export.
-- Select an area to redact. The edit is refused when the editor cannot verify
-  removal of the underlying material, including some vector artwork. Export
-  the verified working copy to keep it.
-- In **Organize**, review and remove obsolete recovery data from ended sessions.
-  Active drafts remain available.
+**Redact / anonymise**, in the **Document** tab, works on a fully rewritten
+copy that you then export:
+
+- **Metadata:** replace or clear the document information.
+- **Hidden information:** remove the kinds you choose, such as attachments,
+  comments, form fields, invisible text, hidden layers, bookmarks, links and
+  scripts.
+- **Redaction:** give a page and the left, top, right and bottom edges of a
+  rectangle in points. The text, images and drawings inside it are removed and
+  a black box is drawn. The edit is refused when the editor cannot verify the
+  removal, including for some drawings.
+
+In **Organize**, review and remove obsolete recovery data from ended sessions.
+Active drafts remain available.
 
 Merging and splitting documents, forms, signing, OCR, PDF/A, version comparison,
 XFDF, Office export, print layouts, measurements and two-page reading are outside
@@ -538,7 +575,7 @@ cargo test --manifest-path native/Cargo.toml --offline --locked --release --work
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.3.0-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.3.1-darwin-arm64.vsix
 ```
 
 The PDF engine is pinned in one place: `engine.commit` in

@@ -73,8 +73,8 @@ test('D1.8: every operation records arguments, result, errors, cancellation, ide
 
 test('D1.8: cross-check against the D0.4 gridcraft reuse inventory', t => {
   const reads = committed.operations.filter(op => op.kind === 'read');
-  // Reads added after the frozen D0.4 survey (B2 formula inspector) never had a record there; every other read must carry its own.
-  const later = ['inspectXlsxFormula'];
+  // Reads added after the frozen D0.4 survey (SQL function help, B2 formula inspector) never had a record there; every other read must carry its own.
+  const later = ['getQueryFunctions', 'inspectXlsxFormula'];
   assert.deepEqual(reads.filter(op => !op.reuse).map(op => op.name), later, 'every read method carries its D0.4 reuse record');
   const check = committed.reuse_cross_check as Exclude<Inventory['reuse_cross_check'], { status: 'not_available' }>;
   assert.equal(check.read_methods_equal, true);

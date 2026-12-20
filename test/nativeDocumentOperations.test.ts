@@ -65,6 +65,10 @@ const cases: Record<string, Case> = {
   } },
   // No backup exists yet on a fresh copy: the reads that need one are exercised after createBackup in the combined case below.
   getQueryCatalog: { fixture: 'csv', call: d => d.getQueryCatalog(), check: r => { assert.equal(r.length, 1); assert.equal(r[0].name, 'rows'); } },
+  getQueryFunctions: { fixture: 'csv', call: d => d.getQueryFunctions(), check: r => {
+    assert.ok(r.some((f: any) => f.name === 'covar_samp'));
+    assert.ok(!r.some((f: any) => f.name.startsWith('read_')));
+  } },
   getQueryColumns: { fixture: 'csv', call: d => d.getQueryColumns('memory', 'main', 'rows'), check: r => assert.deepEqual(r, [{ name: 'id', type: 'BIGINT' }, { name: 'name', type: 'VARCHAR' }]) },
   locateXlsxEdit: { fixture: 'xlsx', call: (d, c) => d.locateXlsxEdit(c.detected, 'v', { id: 3, v: 4 }), check: r => {
     assert.equal(r.target.rowOrdinal, 3); assert.equal(r.target.columnName, 'B'); assert.match(r.sha256, /^[0-9a-f]{64}$/);

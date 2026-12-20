@@ -296,6 +296,11 @@ export class NativeDocument implements DocumentFile {
       };
     });
   }
+  async getQueryFunctions(): Promise<import('./types').QueryFunction[]> {
+    const { functions } = await this.read('getQueryFunctions');
+    if (!Array.isArray(functions) || functions.some((f: Obj) => !f || [f.name, f.kind, f.parameters, f.description].some(v => typeof v !== 'string'))) throw malformed();
+    return functions;
+  }
   async getQueryColumns(catalog: string, schema: string, name: string): Promise<QueryColumn[]> {
     const { columns } = await this.read('getQueryColumns', { catalog, schema, name });
     if (!Array.isArray(columns) || columns.some((c: Obj) => typeof c?.name !== 'string' || typeof c.source_type !== 'string')) throw malformed();

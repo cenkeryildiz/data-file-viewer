@@ -1,0 +1,8 @@
+#tool-finder { width: min(480px, calc(100vw - 24px)); margin: 48px auto auto; padding: 8px; box-sizing: border-box; color: var(--ink); background: var(--vscode-quickInput-background, var(--chrome-2)); border: 1px solid var(--ui-edge, var(--line)); border-radius: 4px; box-shadow: var(--ui-shadow); }
+#tool-finder::backdrop { background: transparent; }
+#tool-finder-query { box-sizing: border-box; width: 100%; padding: 5px 8px; color: var(--field-ink); background: var(--field-paper); border: 1px solid var(--control-line); border-radius: var(--radius, 2px); font: inherit; }
+#tool-finder-list { max-height: min(380px, calc(100dvh - 150px)); margin: 6px 0 0; padding: 0; overflow: auto; list-style: none; }
+#tool-finder-list li { display: flex; justify-content: space-between; gap: 16px; padding: 4px 8px; cursor: pointer; }
+#tool-finder-list li[aria-selected="true"] { color: var(--accent-strong); background: var(--accent-soft); outline: 1px solid var(--vscode-contrastActiveBorder, transparent); outline-offset: -1px; }
+#tool-finder-list li span + span { flex: 0 0 auto; }
+#tool-finder-empty { margin: 8px; color: var(--ink-dim); }

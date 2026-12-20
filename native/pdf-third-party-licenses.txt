@@ -185,7 +185,7 @@ Rust runtime dependency closure: dfv-pdf
   zune-core 0.5.3  MIT OR Apache-2.0 OR Zlib
   zune-jpeg 0.5.15  MIT OR Apache-2.0 OR Zlib
 
-(4 first-party workspace crates omitted; 182 third-party Rust packages)
+(5 first-party workspace crates omitted; 182 third-party Rust packages)
 
 npm runtime packages bundled or shipped in the extension:
 

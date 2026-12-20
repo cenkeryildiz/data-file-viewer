@@ -109,6 +109,7 @@ export const vscodeStub = {
     constructor() { super('Canceled'); this.name = 'Canceled'; }
   },
   Uri: StubUri,
+  ThemeIcon: class ThemeIcon { constructor(readonly id: string) {} },
   Disposable: StubDisposable,
 
   window: {
@@ -129,6 +130,24 @@ export const vscodeStub = {
         dispose: () => undefined,
       };
     },
+    createInputBox() {
+      const accept: (() => void)[] = [], hide: (() => void)[] = [];
+      const input = {
+        value: '', title: '', prompt: '', buttons: [], ignoreFocusOut: false,
+        onDidAccept(fn: () => void) { accept.push(fn); return new StubDisposable(); },
+        onDidHide(fn: () => void) { hide.push(fn); return new StubDisposable(); },
+        onDidTriggerButton() { return new StubDisposable(); },
+        show() {
+          void Promise.resolve((vscodeStub.window as any).showInputBox({ title: input.title, prompt: input.prompt })).then(value => {
+            if (value === undefined) hide.forEach(fn => fn());
+            else { input.value = value; accept.forEach(fn => fn()); }
+          });
+        },
+        dispose() {},
+      };
+      return input;
+    },
+    showQuickPick: async () => undefined,
     showInformationMessage: record('info'),
     showWarningMessage: record('warning'),
     showErrorMessage: record('error'),

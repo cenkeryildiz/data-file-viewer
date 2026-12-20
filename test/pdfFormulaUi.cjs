@@ -199,7 +199,7 @@ async function main() {
 
     // 8. Unarmed by leaving the Edit workspace; busy editor refuses.
     await tab.locator('#formula-insert').click();
-    await tab.evaluate(() => { PDFUI.workspaceChanged('read'); });
+    await tab.evaluate(() => { PDFUI.workspaceChanged('annotate'); });
     assert.equal(await tab.locator('#formula-insert').getAttribute('aria-pressed'), 'false');
     await tab.locator('#formula-insert').click();
     await tab.evaluate(() => { window.blockedBy = 'save or cancel the open editor first'; });

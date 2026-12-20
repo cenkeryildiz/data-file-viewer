@@ -21,7 +21,7 @@ const DRAFT = 'SELECT 42 AS saved_draft;';
 const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
 
 (async () => {
-  const executable = process.env.DFV_VSCODE_EXECUTABLE || '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+  const executable = (await import('../vsix_smoke/helpers.mjs')).vscodeExecutable();
   const vsix = process.env.DFV_VSIX || path.resolve(`data-file-viewer-${require('../../package.json').version}.vsix`);
   const developmentPath = process.env.DFV_EXTENSION_DEVELOPMENT_PATH && path.resolve(process.env.DFV_EXTENSION_DEVELOPMENT_PATH);
   const cli = process.platform === 'darwin'

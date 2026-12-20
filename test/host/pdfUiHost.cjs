@@ -37,7 +37,7 @@ const { scan } = require('../browser/a11yScan.cjs');
       assert.ok(box && box.x >= sidebar.x && box.x + box.width <= sidebar.x + sidebar.width + 1, `${selector}: fits narrow sidebar`);
     }
     await frame.locator('#sidebar-close').click();
-    for (const selector of ['#export', '#zoom-in', '[data-workspace-tab="read"]']) {
+    for (const selector of ['#export', '#zoom-in', '[data-workspace-tab="annotate"]']) {
       const box = await frame.locator(selector).boundingBox();
       assert.ok(box && box.height >= 24 && box.height <= 30, `${selector}: compact usable control`);
     }
@@ -62,10 +62,9 @@ const { scan } = require('../browser/a11yScan.cjs');
     await host.page.keyboard.press('Enter');
     await host.wait('zoom label changed by keyboard', async () => (await label()) !== start, 10000);
     console.log(`PASS PDF host keyboard: Enter on Zoom in moved ${start} -> ${await label()}.`);
-    for (const mode of ['read','annotate','edit','organize']) {
+    for (const mode of ['annotate','edit','organize','document']) {
       const tab=frame.locator(`[data-workspace-tab="${mode}"]`);
-      assert.equal((await tab.textContent()).trim(),'');
-      assert.ok(await tab.getAttribute('aria-label'));
+      assert.equal((await tab.textContent()).trim().toLowerCase(),mode);
       await tab.click();
       await frame.waitForFunction(mode=>PDFUI.workspace()===mode,mode);
       for (const id of ['export-compact','recover-drafts','cleanup-recoveries']) {
@@ -86,7 +85,7 @@ const { scan } = require('../browser/a11yScan.cjs');
     assert.equal(await frame.locator('#markup-toggle').getAttribute('aria-pressed'),'true');
     await frame.locator('#markup-toggle').click();
     assert.equal(await frame.locator('#markup-toggle').getAttribute('aria-pressed'),'false');
-    console.log('PASS Preview host: icon modes, top-right Export, Organize-only utilities, no popup/Read text, marking palette and mode toggle.');
+    console.log('PASS Preview host: named tabs, top-right Export, Organize-only utilities, no popup/Read text, marking palette and mode toggle.');
     assert.deepEqual(await fs.readFile(pdf), before, 'the PDF changed');
     host.stop(); await host.allExited(); await host.profileIsolation();
   } finally { await host.cleanup(); }

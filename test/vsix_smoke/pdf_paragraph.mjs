@@ -131,6 +131,26 @@ async function main() {
       return `${kind} editor, loaded document font ${family}, ${text.split('\n').length}-line paragraph ${JSON.stringify(text)}`;
     });
 
+    await step('P2b a paragraph that cannot fit offers this line only', async () => {
+      const line = f.locator('#ipline');
+      assert(await line.isHidden(), 'line editing is offered only after a refusal');
+      await f.locator('#editor .iptext').fill(' The quick brown fox jumps over the lazy dog.'.repeat(60).trim());
+      await waitFor('growth refused', async () => f.evaluate(() => S.draft?.refusal?.code === 'growth_needs_permission'), 20000);
+      assert(await line.isHidden(), 'growth is asked for first');
+      await f.locator('#ipgrowbox').check();
+      const code = await waitFor('paragraph refused', async () => f.evaluate(() => S.draft?.refusal?.code?.startsWith('paragraph_') && S.draft.refusal.code), 20000);
+      await line.click();
+      await f.locator('#editor-transition-discard').click();
+      await waitFor('line panel', async () => f.locator('#espan').isVisible(), 15000);
+      assert.equal(await f.locator('#epara').count(), 0, 'the panel edits the line, not the paragraph');
+      assert((await f.locator('#espan').inputValue()).trim(), 'the line text is there to edit');
+      await f.locator('#eclose').click();
+      await waitFor('panel closed', async () => !(await f.locator('#editor').count()), 10000);
+      await f.locator('.tspan').first().click();
+      await waitFor('paragraph editor again', async () => f.locator('#editor .iptext').count(), 15000);
+      return code;
+    });
+
     await step('P3 retype the paragraph so it wraps onto more lines, apply', async () => {
       await f.evaluate(() => {
         window.__pdfEditClicks = []; window.__pdfEditRefusals = [];

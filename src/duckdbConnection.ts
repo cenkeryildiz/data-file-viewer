@@ -15,7 +15,7 @@ import {
 import { basename, dirname, extname, join } from 'node:path';
 import { chmod, copyFile, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
-import { ReadSqlPolicy, QueryPolicyError, readerThreads, restrictQueryEngine, validateSqlSize, validateResultSize, referencedQueryTables, type QueryRelation } from './queryPolicy';
+import { ReadSqlPolicy, FUNCTION_CATALOG_SQL, deniedFunction, QueryPolicyError, readerThreads, restrictQueryEngine, validateSqlSize, validateResultSize, referencedQueryTables, type QueryRelation } from './queryPolicy';
 import { validateTableFilters } from './queryMessages';
 import type { QueryCatalogRelation, QueryColumn, SheetBounds } from './queryCatalog';
 import { WORKBOOK_LIMITS } from './xlsxBudget';
@@ -2140,6 +2140,16 @@ export class DuckDbFile {
         range: detected ? `${tableColumnLetters(detected.left)}${detected.top + 1}:${tableColumnLetters(detected.right - 1)}${detected.bottom}` : undefined,
       };
     });
+  }
+
+  async getQueryFunctions(): Promise<import('./backend/types').QueryFunction[]> {
+    const reader = await this.connection.runAndReadAll(`
+      select distinct f.function_name, f.function_type, cast(f.parameters as varchar), coalesce(f.description, '')
+      from system.main.duckdb_functions() f join (${FUNCTION_CATALOG_SQL}) allowed using (function_name)
+      where allowed.scalar_safe and regexp_full_match(f.function_name, '[A-Za-z_][A-Za-z_0-9]*')
+      order by 1, 2, 3, 4`);
+    return reader.getRows().map(row => ({ name: String(row[0]), kind: String(row[1]), parameters: String(row[2]), description: String(row[3]) }))
+      .filter(row => !deniedFunction(row.name.toLowerCase()));
   }
 
   async getQueryColumns(catalog: string, schema: string, name: string): Promise<QueryColumn[]> {

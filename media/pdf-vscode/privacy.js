@@ -4,8 +4,8 @@
   if (!request || !globalThis.PDFUI?.addTool) return;
   Object.assign(CHANGE_LABEL, { 'privacy.metadata': 'Replace document metadata', 'privacy.remove_hidden': 'Remove hidden information', 'privacy.redact': 'Apply redaction' });
   const categories = [['metadata', 'Info and XMP metadata'], ['attachments', 'File attachments'], ['comments', 'Comments and markups'], ['form-fields', 'Form fields (flatten appearances)'], ['hidden-text', 'Invisible and off-page text'], ['hidden-layers', 'Hidden layers'], ['bookmarks', 'Bookmarks'], ['links-actions-scripts', 'Links, actions and JavaScript'], ['private-data', 'Application private data']];
-  const button = document.createElement('button'); button.id = 'privacy-tools'; button.type = 'button'; button.className = 'tbtn wide'; button.textContent = 'Anonymise / redact'; button.disabled = true;
-  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'edit');
+  const button = document.createElement('button'); button.id = 'privacy-tools'; button.type = 'button'; button.className = 'tbtn wide'; button.textContent = 'Redact / anonymise'; button.disabled = true;
+  document.getElementById('workspace-parking').append(button); PDFUI.addTool(button.id, 'document');
   const dialog = document.createElement('dialog'); dialog.className = 'dfv-tool-dialog'; dialog.setAttribute('aria-labelledby', 'privacy-title');
   dialog.innerHTML = `<h2 id="privacy-title">Anonymise and redact a copy</h2>
     <label>Action <select id="pv-action"><option value="metadata">Replace or clear metadata</option><option value="remove_hidden">Remove chosen hidden information</option><option value="redact">Apply redaction rectangle</option></select></label>

@@ -10,7 +10,7 @@ const { xlsxFile } = require('../../out-test/test/stress/generators/_write');
 // DFV_VSCODE_EXECUTABLE selects a pinned downloaded VS Code in CI. The default
 // uses the local macOS application, always with disposable user/extension dirs.
 (async () => {
-  const executable = process.env.DFV_VSCODE_EXECUTABLE || '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+  const executable = (await import('../vsix_smoke/helpers.mjs')).vscodeExecutable();
   const vsix = process.env.DFV_VSIX || path.resolve(`data-file-viewer-${require('../../package.json').version}.vsix`);
   const developmentPath = process.env.DFV_EXTENSION_DEVELOPMENT_PATH && path.resolve(process.env.DFV_EXTENSION_DEVELOPMENT_PATH);
   let cli = process.platform === 'darwin'

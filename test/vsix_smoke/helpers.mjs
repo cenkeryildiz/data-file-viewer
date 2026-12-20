@@ -5,10 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** Real VS Code executable (not the `code` shell wrapper, which detaches and loses the pid). */
+/** VS Code for tests. On this Mac it runs unseen and never takes the focus; DFV_SHOW_WINDOW=1 shows it, to watch a test. */
 export function vscodeExecutable() {
   if (process.env.DFV_VSCODE_EXECUTABLE) return process.env.DFV_VSCODE_EXECUTABLE;
   const mac = '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
-  if (process.platform === 'darwin' && fs.existsSync(mac)) return mac;
+  if (process.platform === 'darwin' && fs.existsSync(mac)) return process.env.DFV_SHOW_WINDOW ? mac : fileURLToPath(new URL('hidden-code.sh', import.meta.url));
   throw new Error('Set DFV_VSCODE_EXECUTABLE to the VS Code binary (only macOS is auto-detected).');
 }
 

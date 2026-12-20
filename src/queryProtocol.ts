@@ -7,7 +7,7 @@ export const READ_METHODS = [
   'runSortedQuery', 'countMatchingRows', 'checkEditableSelect',
   'getColumnTopValues', 'getColumnDescriptiveStats',
   'compareToBackup', 'diffQueryAgainstBackup',
-  'getQueryCatalog', 'getQueryColumns', 'locateXlsxEdit', 'inspectXlsxFormula',
+  'getQueryCatalog', 'getQueryColumns', 'getQueryFunctions', 'locateXlsxEdit', 'inspectXlsxFormula',
   // SAFE-X1 (D1.7): reader-side re-preparation of one worksheet; writes nothing.
   'retrySheetPreparation',
 ] as const;

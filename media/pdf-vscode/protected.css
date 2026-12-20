@@ -1,0 +1,2 @@
+/* A protected PDF is view-only: leave reading, zoom, search, pages and comments. */
+body[data-protected] :is(#workspace-tabs, #workspace-tools, #history-actions, #export-actions, #properties-toggle, #tool-finder-open) { display: none !important; }
