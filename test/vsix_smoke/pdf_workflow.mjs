@@ -128,8 +128,8 @@ async function main() {
 
     await step('cancel Export is quiet and retains the edit', async () => {
       const before = await frame.evaluate(() => ({ revision: S.revision, dirty: UNDO.state.dirty, failures: S.failures?.length ?? 0 }));
-      assert.equal(await frame.locator('#export-compact').textContent(), 'Reduce file size…');
-      for (const selector of ['#export', '#export-compact']) {
+      assert.equal(await frame.locator('#export-compact').count(), 0, 'Export always writes the smaller copy; there is no separate button');
+      for (const selector of ['#export']) {
         if (!await frame.locator(selector).isVisible()) await frame.locator('#tools-more').click();
         await frame.locator(selector).click();
         const box = page().locator('.quick-input-widget input.input').first();

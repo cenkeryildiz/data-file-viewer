@@ -40,6 +40,9 @@ test('pdfHost: open, edit, export to a verified copy that reopens; original unto
     const out = join(dir, 'out.pdf');
     await host.exportTo(uri(out));
     assert.equal(((await host.request('get_state', {})) as any).dirty, false, 'exportTo acknowledges its receipt: Save leaves the tab clean');
+    const plain = join(dir, 'plain.pdf'); // Save As writes the smaller copy, or the ordinary one when no smaller copy exists
+    await host.request('export_verified', { path: plain, revision: ((await host.request('get_state', {})) as any).revision });
+    assert.ok((await stat(out)).size <= (await stat(plain)).size, 'Save As is never larger than the ordinary copy');
     host.dispose();
     assert.deepEqual(await readFile(source), before);
     assert.ok((await stat(out)).size > 0);

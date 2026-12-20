@@ -1,6 +1,7 @@
 /* PdfOutline.mount(container, ctx) owns one document's tree and analysis.
  * PdfOutline.unmount(container) releases timers/listeners and retained rows.
- * The panel owns visibility; hiding never cancels an analysis or loses state.
+ * The panel owns visibility; hiding never loses state. It has no controls: it shows the PDF's
+ * bookmarks, or else automatically detected headings (one detection per document revision).
  * No document text is persisted. Pure logic also runs under Node.
  */
 (function (root) {
@@ -23,20 +24,13 @@
         confidence: 'embedded', group: 'main', dest, reason, original_kind: legacy ? 'page' : raw.dest?.kind || 'none'};
     });
   }
-  function visibleRows(items, {expanded = new Set(), filter = ''} = {}) {
+  function visibleRows(items, {expanded = new Set()} = {}) {
     const byId = new Map(items.map(i => [i.id, i])), children = new Set(items.map(i => i.parent_id));
-    const needle = fold(filter.trim()), matches = new Set(), keep = new Set();
-    if (needle) for (const item of items) if (fold(item.title).includes(needle)) {
-      matches.add(item.id);
-      let at = item;
-      while (at && !keep.has(at.id)) { keep.add(at.id); at = byId.get(at.parent_id); }
-    }
     const shown = new Set(), rows = [];
     for (const item of items) {
-      if (needle ? !keep.has(item.id) : byId.has(item.parent_id) && (!shown.has(item.parent_id) || !expanded.has(item.parent_id))) continue;
+      if (byId.has(item.parent_id) && (!shown.has(item.parent_id) || !expanded.has(item.parent_id))) continue;
       shown.add(item.id);
-      rows.push({item, depth: Math.max(1, item.level || 1), hasChildren: children.has(item.id),
-        expanded: needle ? children.has(item.id) : expanded.has(item.id), match: matches.has(item.id)});
+      rows.push({item, depth: Math.max(1, item.level || 1), hasChildren: children.has(item.id), expanded: expanded.has(item.id)});
     }
     return rows;
   }
@@ -68,28 +62,23 @@
     if (!dest) return 'No destination';
     if (dest.kind === 'uri') return null;
     if (!doc || !Number.isInteger(dest.page) || !doc.pages?.[dest.page]) return 'Target is not in this document';
-    return dest.geo && dest.geo !== doc.pages[dest.page].geo ? 'Document geometry changed. Retry analysis.' : null;
+    return dest.geo && dest.geo !== doc.pages[dest.page].geo ? 'Document geometry changed.' : null;
   }
-  function statusText(r) {
-    if (!r) return 'Choose a source or detect headings.';
+  // A line only while detecting, when detection failed, or when there is nothing to show.
+  function statusText(r, count) {
+    if (count || !r) return '';
     const progress = `${r.pages_scanned || 0} of ${r.pages_total || 0} pages`;
     if (r.status === 'running') return `Detecting headings: ${progress}…`;
-    if (r.status === 'stale') return 'Document changed. Retry analysis.';
-    if (r.status === 'failed') return 'Heading analysis failed. Retry analysis.';
-    if (r.status === 'cancelled') return `Cancelled at ${progress}. Retained results may be incomplete.`;
-    if (r.status === 'partial') return `Partial results: ${progress} (${r.reason || 'analysis limit'}).`;
+    if (r.status === 'failed') return 'Headings could not be detected.';
+    if (r.status === 'stale') return '';
     if (r.reason === 'text_recognition_required') return 'This document needs text recognition before headings can be detected.';
-    return r.counts?.main ? `${r.counts.main} headings; ${r.counts.review || 0} uncertain candidates for review.` : 'No headings found.';
-  }
-  function rowWindow(rows, focus, limit = 300) {
-    const start = Math.max(0, Math.min(rows.length - limit, Math.max(0, focus) - Math.floor(limit / 2)));
-    return {start, end: Math.min(rows.length, start + limit)};
+    return 'No headings found.';
   }
   function createStore() {
     const states = new Map();
     return {get(id) {
-      if (!states.has(id)) states.set(id, {open: false, source: 'bookmarks', analysisId: null, generation: null,
-        filter: '', expandedIds: new Set(), focusedId: null, activeId: null});
+      if (!states.has(id)) states.set(id, {open: false, analysisId: null, generation: null, autoStamp: null,
+        expandedIds: new Set(), focusedId: null, activeId: null});
       return states.get(id);
     }, release(id) { states.delete(id); }};
   }
@@ -97,7 +86,7 @@
     return error?.code === 'generation_changed' || (error?.code === 'VERSION_GONE'
       && [error.reason, error.details?.reason, error.body?.reason].includes('generation_changed'));
   }
-  const logic = {SOURCE_LABELS, fromBookmarks, visibleRows, keyAction, activeId, staleReason, statusText, rowWindow, createStore, generationChanged};
+  const logic = {SOURCE_LABELS, fromBookmarks, visibleRows, keyAction, activeId, staleReason, statusText, createStore, generationChanged};
   const mounted = new WeakMap();
   function unmount(container) { mounted.get(container)?.destroy(); mounted.delete(container); }
   function mount(container, ctx) {
@@ -110,29 +99,20 @@
       for (const [key, value] of Object.entries(attrs)) e.setAttribute(key, value);
       return e;
     };
-    const source = element('select', '', {'aria-label': 'Outline source', id: 'outline-source'});
-    for (const [key, label] of Object.entries(SOURCE_LABELS)) { const opt = element('option', label, {value: key}); source.append(opt); }
-    const filter = element('input', '', {type: 'search', 'aria-label': 'Filter headings', placeholder: 'Filter headings', maxlength: 256, id: 'outline-filter'});
-    const retry = element('button', 'Detect headings', {type: 'button', id: 'outline-detect'});
-    const cancel = element('button', 'Cancel analysis', {type: 'button', id: 'outline-cancel'});
     const status = element('p', '', {role: 'status', class: 'outline-status', id: 'outline-status-live'});
-    const review = element('input', '', {type: 'checkbox', id: 'outline-review'});
-    const reviewLabel = element('label', 'Include uncertain candidates '); reviewLabel.prepend(review);
     const tree = element('div', '', {role: 'tree', 'aria-label': 'Document headings', id: 'outline-tree'});
-    const previous = element('button', 'Previous headings', {type: 'button', id: 'outline-previous-window'}), next = element('button', 'Next headings', {type: 'button', id: 'outline-next-window'});
-    const range = element('p', '', {class: 'outline-status', id: 'outline-range'}), paging = element('div', '', {class: 'outline-paging'});
-    paging.append(previous, next);
-    container.replaceChildren(source, filter, retry, cancel, status, reviewLabel, tree, range, paging);
+    container.replaceChildren(status, tree);
     const signature = d => d ? `${d.doc}|${d.layout}|${d.revision ?? ''}` : '';
     const current = token => !dead && token === epoch && ctx.getDocument()?.doc === docId;
     function syncDocument() {
       const d = ctx.getDocument(), nextStamp = signature(d);
       if (nextStamp === stamp) return;
+      // The old analysis belongs to a document that no longer exists: stop it, best effort.
+      if (state?.analysisId && report?.status === 'running') ctx.request('cancel_outline_analysis', {analysis_id: state.analysisId}).catch(() => {});
       epoch++; pending = false; clearTimeout(timer); timer = null;
       if (docId !== d?.doc) {
         store.release(docId); docId = d?.doc || null; state = store.get(docId);
         items = []; bookmarks = []; report = null; bookmarkLoaded = false;
-        filter.value = ''; source.value = state.source;
       } else {
         items = []; bookmarks = []; bookmarkLoaded = false;
         state.analysisId = null; state.generation = null;
@@ -142,16 +122,8 @@
       if (state) state.open = ctx.isVisible();
       paint();
     }
-    function chosenItems() {
-      if (state.source === 'bookmarks') return bookmarks;
-      const available = items.filter(i => review.checked || i.group !== 'review');
-      const byId = new Map(available.map(i => [i.id, i])), included = new Set();
-      for (const item of available) if (item.source === state.source) {
-        let at = item;
-        while (at && !included.has(at.id)) { included.add(at.id); at = byId.get(at.parent_id); }
-      }
-      return available.filter(i => included.has(i.id));
-    }
+    // Bookmarks win; otherwise the detected headings. Uncertain candidates are never shown.
+    function chosenItems() { return bookmarks.length ? bookmarks : items.filter(i => i.group !== 'review'); }
     function updateActive() {
       if (!state) return;
       const a = ctx.readingAnchor();
@@ -164,7 +136,7 @@
     }
     function activate(item) {
       const why = staleReason(item.dest, ctx.getDocument());
-      if (why || signature(ctx.getDocument()) !== stamp) { status.textContent = why || 'Document changed. Retry analysis.'; return; }
+      if (why || signature(ctx.getDocument()) !== stamp) { status.textContent = why || 'Document changed.'; return; }
       if (ctx.activateDestination) ctx.activateDestination(item.dest.kind ? item.dest : {...item.dest, kind: 'page'});
       else if (item.dest.kind !== 'uri') ctx.navigate(item.dest.page, item.dest.point && {x: item.dest.point[0], y: item.dest.point[1]});
       updateActive();
@@ -173,11 +145,10 @@
       if (!state || dead) return;
       const hadTreeFocus = tree.contains(document.activeElement);
       state.open = ctx.isVisible();
-      rows = visibleRows(chosenItems(), {expanded: state.expandedIds, filter: state.filter});
+      rows = visibleRows(chosenItems(), {expanded: state.expandedIds});
       if (!rows.some(r => r.item.id === state.focusedId)) state.focusedId = rows[0]?.item.id || null;
-      const at = Math.max(0, rows.findIndex(r => r.item.id === state.focusedId)), window = rowWindow(rows, at);
       tree.replaceChildren();
-      for (const row of rows.slice(window.start, window.end)) {
+      for (const row of rows) {
         const i = row.item, node = element('div', '', {role: 'treeitem', tabindex: i.id === state.focusedId ? 0 : -1,
           'aria-level': Math.min(100, row.depth), 'data-id': i.id, 'data-title': i.title});
         node.style.paddingLeft = `${Math.min(10, row.depth - 1) * 12}px`;
@@ -185,8 +156,7 @@
         const twist = element('span', row.hasChildren ? row.expanded ? '▾ ' : '▸ ' : '', {'aria-hidden': 'true'});
         node.append(twist, element('span', i.title));
         const p = i.dest?.page, label = ctx.getDocument()?.labels?.[p];
-        const annotation = i.group === 'review' ? ' · uncertain' : '';
-        node.append(element('span', Number.isInteger(p) ? ` · ${label && label !== String(p + 1) ? `${label} (p. ${p + 1})` : `p. ${p + 1}`}${annotation}` : annotation, {class: 'outline-page'}));
+        node.append(element('span', Number.isInteger(p) ? ` · ${label && label !== String(p + 1) ? `${label} (p. ${p + 1})` : `p. ${p + 1}`}` : '', {class: 'outline-page'}));
         const why = staleReason(i.dest, ctx.getDocument());
         node.dataset.kind = i.original_kind || 'page';
         if (why) node.setAttribute('aria-disabled', 'true');
@@ -200,11 +170,7 @@
         node.onfocus = () => { state.focusedId = i.id; for (const other of tree.children) other.tabIndex = other === node ? 0 : -1; };
         tree.append(node);
       }
-      range.textContent = rows.length ? `${window.start + 1}–${window.end} of ${rows.length}` : 'No matching headings.';
-      previous.disabled = window.start === 0; next.disabled = window.end >= rows.length;
-      status.textContent = state.source === 'bookmarks' ? `${bookmarks.length} PDF bookmarks.` : statusText(report);
-      retry.textContent = report?.status === 'running' ? 'Detecting…' : state.analysisId || report ? 'Retry analysis' : 'Detect headings';
-      retry.disabled = pending || report?.status === 'running'; cancel.disabled = report?.status !== 'running';
+      status.textContent = bookmarkLoaded ? statusText(report, rows.length) : '';
       updateActive();
       if (focus || hadTreeFocus) {
         const el = [...tree.children].find(n => n.dataset.id === state.focusedId);
@@ -220,7 +186,8 @@
         if (!current(token)) return;
         if (nav.layout !== ctx.getDocument().layout) { bookmarkLoaded = false; return; }
         bookmarks = fromBookmarks(nav.outline || [], ctx.getDocument().pages.length); paint();
-        if (!bookmarks.length && !state.analysisId && !report) { state.source = 'inferred'; source.value = state.source; await start(); }
+        // One detection per document revision: a failure is shown, never retried in a loop.
+        if (!bookmarks.length && state.autoStamp !== stamp) { state.autoStamp = stamp; await start(); }
       } catch (e) { if (current(token)) { bookmarkLoaded = false; status.textContent = `Bookmarks unavailable: ${e.message}`; } }
     }
     function later() { clearTimeout(timer); if (!dead && report?.status === 'running') timer = setTimeout(read, 250); }
@@ -250,7 +217,7 @@
     }
     async function start() {
       syncDocument(); if (!docId || pending || report?.status === 'running') return;
-      const token = epoch; pending = true; retry.disabled = true;
+      const token = epoch; pending = true;
       try {
         const answer = await ctx.request('start_outline_analysis', {expected_revision: ctx.getDocument().revision});
         if (!current(token)) return;
@@ -258,17 +225,6 @@
       } catch (e) { if (current(token)) report = {status: 'failed', reason: e.message}; }
       finally { if (current(token)) { pending = false; paint(); if (state.analysisId) read(); } }
     }
-    cancel.onclick = async () => {
-      const aid = state.analysisId; if (!aid) return;
-      const token = ++epoch; pending = false; clearTimeout(timer);
-      cancel.disabled = true;
-      try { const answer = await ctx.request('cancel_outline_analysis', {analysis_id: aid}); if (current(token)) { report = answer; clearTimeout(timer); paint(); } }
-      catch (e) { if (current(token)) status.textContent = `Cancellation failed: ${e.message}`; }
-    };
-    retry.onclick = () => { if (state.source === 'bookmarks') { state.source = 'inferred'; source.value = 'inferred'; } start(); };
-    source.onchange = () => { state.source = source.value; paint(); if (state.source !== 'bookmarks' && !state.analysisId) start(); };
-    filter.oninput = () => { state.filter = filter.value; paint(); };
-    review.onchange = () => paint();
     tree.onkeydown = e => {
       const action = keyAction(rows, state.focusedId, e.key, state.expandedIds); if (!action) return;
       e.preventDefault(); state.focusedId = action.focus;
@@ -277,8 +233,6 @@
       if (action.activate) activate(rows.find(r => r.item.id === action.activate).item);
       paint(true);
     };
-    const pageRows = direction => { const at = Math.max(0, rows.findIndex(r => r.item.id === state.focusedId)); state.focusedId = rows[Math.max(0, Math.min(rows.length - 1, at + direction * 250))]?.item.id; paint(true); };
-    previous.onclick = () => pageRows(-1); next.onclick = () => pageRows(1);
     const visibility = () => { syncDocument(); state.open = ctx.isVisible(); if (state.open) { loadBookmarks(); paint(); } };
     const stage = document.getElementById('stage');
     const scroll = () => { if (frame === null) frame = requestAnimationFrame(() => { frame = null; updateActive(); }); };

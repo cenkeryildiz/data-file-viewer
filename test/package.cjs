@@ -95,7 +95,7 @@ if (shipped.contributes?.customEditors?.some(editor => editor.viewType === 'data
   }
   for (const file of ['pdf/bin/dfv-pdf', 'pdf/web/static/index.html', 'pdf/web/static/viewer.js',
     'pdf/ui/nativeTransport.js', 'pdf/licenses/OFL-Inter.txt', 'pdf/licenses/font-manifest.json',
-    'pdf-vscode/theme.css', 'pdf-vscode/interface.css', 'pdf-vscode/surfaces.css', 'pdf-vscode/interface.js', 'pdf-vscode/formula.css', 'pdf-vscode/formula.js', 'pdf-vscode/drawing.css', 'pdf-vscode/drawing.js', 'pdf-vscode/bookmarks.js']) {
+    'pdf-vscode/theme.css', 'pdf-vscode/interface.css', 'pdf-vscode/surfaces.css', 'pdf-vscode/interface.js', 'pdf-vscode/formula.css', 'pdf-vscode/formula.js', 'pdf-vscode/privacy.js', 'pdf-vscode/word-count.js']) {
     const name = `extension/media/${file}`;
     check(names.includes(name), `missing ${name}`);
     if (entries[name]) check(fs.readFileSync(path.join(root, 'media', file)).equals(entries[name]), `packaged PDF asset differs from the tested file: ${file}`);

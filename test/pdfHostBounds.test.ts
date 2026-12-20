@@ -142,7 +142,7 @@ test('R-GATE: tools of unreleased PDF stages are absent from capabilities and re
     assert.ok(!f.calls().some(c => [...gated, ...formulas].includes(c.method) || [...gated, 'future.kind', ...formulas].includes(c.params?.command?.kind)), 'no gated request reached the worker');
     await f.host.request('page.rotate', { pages: [0], degrees: 90 }); // 0.1.x edits still pass
     const sent = f.calls(); assert.equal(sent[sent.length - 2].params.command.kind, 'page.rotate');
-    for (const id of ['#drawing-tools', '#bookmark-tools', '#link-tools', '#page-mark-tools', '#word-count-tool', '#privacy-tools', '#cleanup-recoveries'])
+    for (const id of ['#word-count-tool', '#redact-tool', '#clear-details', '#cleanup-recoveries'])
       assert.ok(!unreleasedTools().split(',').includes(id), `${id} is available in its workspace`);
     assert.ok(!unreleasedTools().includes('#formula-insert') && formulaTools().includes('#formula-insert'), 'formula tools are released but hidden with the setting');
   } finally { await f.close(); }

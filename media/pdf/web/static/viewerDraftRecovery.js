@@ -42,7 +42,7 @@
     if(ed && !ed.closed && !ed.composing && (draftDirty(ed) || editors.get(ed)?.generation>0)) {
       const entry=entryFor(ed,ed.kind==='formula'?'formula':'paragraph',ed.page,ed.original,ed.block);
       const ta=document.querySelector('#properties .ipsource');
-      queue(entry,{source:ed.text(),mode:ed.mode,options:{width:ed.width,grow:!!ed.grow},
+      queue(entry,{source:ed.text(),mode:ed.mode,options:{grow:!!ed.grow},
         caret:ed.mode==='latex' && ta ? [ta.selectionStart,ta.selectionEnd] : null});
     }
     for(const [ta,entry] of legacy) {

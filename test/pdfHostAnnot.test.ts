@@ -2,7 +2,7 @@ import vscodeStub from './stress/stubs/vscode';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPdfHost } from '../src/pdfHost';
@@ -17,11 +17,12 @@ const skip = !BIN || !existsSync(BIN) ? 'set DFV_PDF_BIN to the dfv-pdf binary' 
 const uri = (p: string) => vscodeStub.Uri.file(p) as any;
 
 /** Two pages, each with "Annotate me" in 18pt Helvetica at (20, 100). */
-function twoPagePdf(): Buffer {
+function twoPagePdf(junk = 0): Buffer {
   const stream = 'BT /F1 18 Tf 20 100 Td (Annotate me) Tj ET';
   const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>';
   const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>', page,
     `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', page];
+  if (junk) objs.push(`<< /Length ${junk} >>\nstream\n${'junk '.repeat(junk / 5)}\nendstream`); // unreferenced: only a rewrite that keeps used objects drops it
   let out = '%PDF-1.4\n';
   const offs = objs.map((o, i) => { const at = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return at; });
   const x = out.length;
@@ -34,16 +35,18 @@ const annotations = (pdf: string): { page: number; type: string; contents: strin
   'import sys,json,pymupdf\nd=pymupdf.open(sys.argv[1])\nprint(json.dumps([{"page":p.number,"type":a.type[1],"contents":a.info.get("content","")} for p in d for a in p.annots()]))', pdf], { encoding: 'utf8' }));
 const pageCount = (pdf: string): number => +execFileSync(PY, ['-I', '-c', 'import sys,pymupdf\nprint(len(pymupdf.open(sys.argv[1])))', pdf], { encoding: 'utf8' });
 
-async function withHost(fn: (h: Awaited<ReturnType<typeof createPdfHost>>, dir: string) => Promise<void>) {
+type Host = Awaited<ReturnType<typeof createPdfHost>>;
+async function withHost(fn: (h: Host, dir: string, reopen: (path: string) => Promise<Host>) => Promise<void>, junk = 0) {
   const dir = mkdtempSync(join(tmpdir(), 'dfv-pdf-annot-'));
   const ext = join(dir, 'ext');
   mkdirSync(join(ext, 'media', 'pdf', 'bin'), { recursive: true });
   symlinkSync(BIN!, join(ext, 'media', 'pdf', 'bin', 'dfv-pdf'));
   const source = join(dir, 'in.pdf');
-  writeFileSync(source, twoPagePdf());
+  writeFileSync(source, twoPagePdf(junk));
   const context = { extensionPath: ext, extensionUri: uri(ext), globalStorageUri: uri(join(dir, 'store')), subscriptions: [] } as any;
-  const host = await createPdfHost(context, uri(source));
-  try { await fn(host, dir); } finally { host.dispose(); rmSync(dir, { recursive: true, force: true }); }
+  const hosts: Host[] = [];
+  const reopen = async (path: string) => { const h = await createPdfHost(context, uri(path)); hosts.push(h); return h; };
+  try { await fn(await reopen(source), dir, reopen); } finally { for (const h of hosts) h.dispose(); rmSync(dir, { recursive: true, force: true }); }
 }
 
 const RECT = [[20, 84, 110, 104]];
@@ -139,3 +142,59 @@ test('pdfHost annotations: engine refusals keep their message and are not report
   assert.equal(closed.refused, true);
   assert.equal(closed.status, 409);
 }));
+
+// Preview-style notes: sent as viewerSelectionActions.js sends them (page, doc, geo, x/y or selection_kind+rects, color, contents, expected_revision).
+const listed = async (h: Host): Promise<any[]> => ((await h.request('list_annotations', {})) as any).annots;
+const near = (a: number[], b: number[]) => a.length === 3 && b.every((v, i) => Math.abs(a[i] - v) < 1e-3);
+
+test('pdfHost notes: a coloured note placed at a point with no text survives Save As and reopening', { skip }, () => withHost(async (host, dir, reopen) => {
+  const info: any = await host.request('get_document_info', {});
+  const color = info.palette[2]; // a highlight colour, as MARKUP.noteColor is
+  const base = { page: 0, doc: info.doc, geo: info.pages[0].geo, color, contents: 'point note', expected_revision: info.revision };
+  const noted: any = await host.request('annot.note', { ...base, x: 150, y: 20 }); // empty corner: no text under it
+  assert.equal(noted.annotation.kind, 'Text');
+  const mine = (await listed(host)).filter(a => a.kind === 'Text');
+  assert.equal(mine.length, 1);
+  assert.ok(near(mine[0].color, color), `colour ${mine[0].color} vs ${color}`);
+  const out = join(dir, 'point.pdf');
+  await host.exportTo(uri(out));
+  assert.equal(((await host.request('get_state', {})) as any).dirty, false);
+  const again = await reopen(out);
+  const back = (await listed(again)).filter(a => a.kind === 'Text');
+  assert.equal(back.length, 1);
+  assert.equal(back[0].contents, 'point note');
+  assert.ok(near(back[0].color, color));
+  assert.deepEqual(annotations(out).map(a => a.type), ['Text']);
+}));
+
+test('pdfHost notes: a text-anchored note keeps its colour; a point off the page is refused', { skip }, () => withHost(async (host, dir, reopen) => {
+  const info: any = await host.request('get_document_info', {});
+  const color = info.palette[3];
+  const base = { page: 0, doc: info.doc, geo: info.pages[0].geo, color, contents: 'anchored', expected_revision: info.revision };
+  await host.request('annot.note', { ...base, selection_kind: 'text', rects: RECT });
+  const out = join(dir, 'anchored.pdf');
+  await host.exportTo(uri(out));
+  const back = (await listed(await reopen(out))).filter(a => a.kind === 'Text');
+  assert.equal(back.length, 1);
+  assert.ok(near(back[0].color, color));
+  // Off the page: refused with the engine's reason, nothing added. (Fresh revision: the note above moved it on.)
+  const now: any = await host.request('get_document_info', {});
+  for (const at of [{ x: 500, y: 20 }, { x: 20, y: 500 }, { x: -5, y: 20 }]) {
+    const r: any = await host.request('annot.note', { ...base, ...at, expected_revision: now.revision }).then(() => null, e => e);
+    assert.ok(r, `${JSON.stringify(at)} must be refused`);
+    assert.equal(r.refused, true);
+    assert.equal(r.reason, 'unsupported_selection');
+  }
+  assert.equal((await listed(host)).filter(a => a.kind === 'Text').length, 1);
+}));
+
+test('pdfHost Save As: after an edit the copy is smaller than the ordinary export when the file holds unused objects, and the tab is clean', { skip }, () => withHost(async (host, dir) => {
+  const info: any = await host.request('get_document_info', {});
+  await host.request('annot.note', { page: 0, doc: info.doc, geo: info.pages[0].geo, x: 150, y: 20, color: info.palette[0], contents: 'n', expected_revision: info.revision });
+  const out = join(dir, 'saved.pdf'), plain = join(dir, 'plain.pdf');
+  await host.exportTo(uri(out));
+  assert.equal(((await host.request('get_state', {})) as any).dirty, false);
+  await host.request('export_verified', { path: plain, revision: ((await host.request('get_state', {})) as any).revision });
+  assert.ok(statSync(out).size < statSync(plain).size, `${statSync(out).size} !< ${statSync(plain).size}`);
+  assert.equal(annotations(out).length, 1);
+}, 20000));

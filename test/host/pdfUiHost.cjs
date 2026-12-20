@@ -62,12 +62,12 @@ const { scan } = require('../browser/a11yScan.cjs');
     await host.page.keyboard.press('Enter');
     await host.wait('zoom label changed by keyboard', async () => (await label()) !== start, 10000);
     console.log(`PASS PDF host keyboard: Enter on Zoom in moved ${start} -> ${await label()}.`);
-    for (const mode of ['annotate','edit','organize','document']) {
+    for (const mode of ['annotate','edit','organize']) {
       const tab=frame.locator(`[data-workspace-tab="${mode}"]`);
       assert.equal((await tab.textContent()).trim().toLowerCase(),mode);
       await tab.click();
       await frame.waitForFunction(mode=>PDFUI.workspace()===mode,mode);
-      for (const id of ['export-compact','recover-drafts','cleanup-recoveries']) {
+      for (const id of ['recover-drafts','cleanup-recoveries']) {
         assert.equal(await frame.locator('#'+id).evaluate(el=>!!el.closest('#workspace-parking')),mode!=='organize');
       }
     }
@@ -78,7 +78,7 @@ const { scan } = require('../browser/a11yScan.cjs');
     assert.ok(exportBox && modesBox && Math.abs(exportBox.y-modesBox.y)<15 && exportBox.x>modesBox.x+modesBox.width);
     await frame.locator('[data-workspace-tab="annotate"]').click();
     await frame.locator('#markup-menu-toggle').click();
-    assert.deepEqual(await frame.locator('#markup-menu button').allTextContents(),['Yellow','Green','Blue','Pink','Purple','Underline','Strikethrough']);
+    assert.deepEqual(await frame.locator('#markup-menu button').allTextContents(),['Yellow','Green','Blue','Pink','Purple','More colours…','Underline','Strikethrough']);
     await frame.getByRole('menuitemradio',{name:'Purple',exact:true}).click();
     assert.equal(await frame.locator('#markup-toggle').getAttribute('aria-pressed'),'false');
     await frame.locator('#markup-toggle').click();

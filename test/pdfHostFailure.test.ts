@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib';
 import vscodeStub from './stress/stubs/vscode';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -79,6 +80,10 @@ const within = <T>(p: Promise<T>, ms: number, what: string) =>
 /** Files below `dir` other than `keep`, for "no partial output" checks. */
 const strays = (dir: string, keep: string[]) => readdirSync(dir).filter(n => !keep.includes(n));
 
+// Save As writes the smaller copy, which keeps page dictionaries in compressed object streams: search those too.
+const pdfText = (file: string) => { const raw = readFileSync(file).toString('latin1');
+  return raw + [...raw.matchAll(/stream\r?\n([\s\S]*?)endstream/g)].map(m => { try { return inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1'); } catch { return ''; } }).join('\n'); };
+
 test('SIGKILL mid-session: honest error, original untouched, restart recovers the unsaved edit from extension storage', { skip, timeout: 60000 }, async () => {
   const fx = fixture();
   try {
@@ -122,7 +127,7 @@ test('SIGKILL mid-session: honest error, original untouched, restart recovers th
     await host.exportTo(uri(target));
     assert.equal(readFileSync(target).subarray(0, 5).toString('latin1'), '%PDF-');
     assert.notEqual(sha(target), fx.sourceSha, 'the recovered export carries the edit');
-    assert.match(readFileSync(target).toString('latin1'), /\/Rotate\s+90/);
+    assert.match(pdfText(target), /\/Rotate\s+90/);
     assert.equal(sha(fx.source), fx.sourceSha, 'original bytes unchanged');
   } finally { fx.close(); }
 });
@@ -151,7 +156,7 @@ test('Save straight after an edit (no get_state in between) exports the edit', {
     await host.request('page.rotate', { pages: [0], degrees: 90, layout: s.layout });
     const target = join(fx.dir, 'now.pdf');
     await host.exportTo(uri(target));
-    assert.match(readFileSync(target).toString('latin1'), /\/Rotate\s+90/);
+    assert.match(pdfText(target), /\/Rotate\s+90/);
   } finally { fx.close(); }
 });
 

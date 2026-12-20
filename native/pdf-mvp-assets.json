@@ -3,7 +3,7 @@
   "scope": "0.3.0 candidate: integrated PDF engine (37 apply_edit kinds; stage P1 formula and paragraph tools released, P2-P5 gated in src/pdfHost.ts)",
   "engine": {
     "branch": "work/dfv-integration-20261125",
-    "commit": "d8e16ad387cc33757982ad6ca03295acbfa99796",
+    "commit": "96e21692a0efe4985d845bf2a65f685af5256e01",
     "update": "scripts/stage-vsix.sh build-pdf <commit> --repin (the one place the engine pin changes)"
   },
   "provenance": {
@@ -60,7 +60,7 @@
     {
       "path": "bin/dfv-pdf",
       "bytes": 14064608,
-      "sha256": "b5bc0b6653b4505d6db65e8d2f71bfd998d7ae7be677b984d2e716c1de945326"
+      "sha256": "0b6feae7c6db0d9cab685b61ba7482e90f33edd884124908adb1f23d3b4942f0"
     },
     {
       "path": "licenses/OFL-Inter.txt",
@@ -79,38 +79,38 @@
     },
     {
       "path": "web/static/editorTransport.js",
-      "bytes": 12302,
-      "sha256": "2722f6a55b435a34a0886e21d04417c620442146ef3b92f2317b4c499c93c552"
+      "bytes": 12296,
+      "sha256": "5ad9ecf557f76ae0202ff8073a5c360e92d1fdba144f5c9887682f52cee654f2"
     },
     {
       "path": "web/static/index.html",
-      "bytes": 9624,
-      "sha256": "19a746a6d72e470716879c8c05836cd08b45d911024eec0513b6dc305399e9e1"
+      "bytes": 9448,
+      "sha256": "1eed79f7c58ef7c4d88347b7bdf3efb0bdd52e2093014c68a5cdf57b21d2683a"
     },
     {
       "path": "web/static/outline.js",
-      "bytes": 19827,
-      "sha256": "18ec38f0c6f64e2c0319a70b3bca08c7c0b2f527009dddb7b1afdc6853a6849c"
+      "bytes": 15764,
+      "sha256": "6cd5a6109ec1a2d6c2a6cf0b04d92cba6c0285bc459c785ada311616c0dad0d6"
     },
     {
       "path": "web/static/style.css",
-      "bytes": 52022,
-      "sha256": "bcc2c9ab701ea5ff62b9c201e8c0f7641d6e2c8ba1296ae6ae97bc49e826431b"
+      "bytes": 51166,
+      "sha256": "98c4b321a0821878936cbc77b33474111be57b1c64cee4cbf3457e4ceb95c027"
     },
     {
       "path": "web/static/viewer.js",
-      "bytes": 246805,
-      "sha256": "2020410943e21e14de5cb6d6c5873651760bcdd2517721e947e5d2f3e36080b9"
+      "bytes": 243272,
+      "sha256": "524df74670706edeacde488e8d3b90279d6dfc8e7d0e3e871741e848ffa4e6de"
     },
     {
       "path": "web/static/viewerDraftRecovery.js",
-      "bytes": 10600,
-      "sha256": "1cc9ea0386e81c9620287150d4185b5b41ab9fd7fa3f5602eb81e678a0e1cd7e"
+      "bytes": 10585,
+      "sha256": "4454d909574a0bd5907b006689374323f02139bd48004559f353f405fb77986b"
     },
     {
       "path": "web/static/viewerInspector.js",
-      "bytes": 7642,
-      "sha256": "67bf55b28205a1abe480d3d5d317a683ac6190332e7df99c96dfda04061ef529"
+      "bytes": 4562,
+      "sha256": "483fdef24aba23a09f4a3a109aec4de30819174b59f373e8360cb9228dcb518b"
     },
     {
       "path": "web/static/viewerOrganize.js",
@@ -129,13 +129,13 @@
     },
     {
       "path": "web/static/viewerSelectionActions.js",
-      "bytes": 4204,
-      "sha256": "187b484c316f3fa913dc77fc02585cde55f15d24ccf4ff677940f354aa793c4f"
+      "bytes": 5399,
+      "sha256": "85b4c965ba3d7b0d02c6e34fe4cd5d747d4cf64a4b5337f96da3c8ae64b0e601"
     },
     {
       "path": "web/static/workspace.js",
-      "bytes": 62612,
-      "sha256": "10c06b10a4f715b62328950cd5fc19f4fb476fbda08c1fe1bb19a37c130e5edf"
+      "bytes": 55395,
+      "sha256": "281d83cce88884bf2cb7ee9cac0e3a5a9752d6474ade3cf4fb673122155a096d"
     }
   ]
 }

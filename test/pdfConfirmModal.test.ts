@@ -160,3 +160,36 @@ test('recovery cleanup confirms trusted host inventory; cancel and raw discard r
     assert.equal(calls.length, before, 'the webview cannot bypass confirmation');
   } finally { fx.close(); rmSync(empty, { recursive: true, force: true }); }
 });
+
+test('Export asks for the smaller copy once and falls back to the ordinary copy, without asking again, when it is signed or not smaller', { skip }, async () => {
+  const empty = mkdtempSync(join(tmpdir(), 'dfv-export-compact-'));
+  const fx = await setup(empty);
+  const savedDialog = stub.window.showSaveDialog;
+  try {
+    const script = readFileSync(join(bundle, 'workspace.js'), 'utf8');
+    assert.ok(script.includes("post('export_verified',{compact:true}"), 'Export requests the smaller copy');
+    assert.ok(!script.includes('export-compact'), 'there is no separate Reduce file size button');
+    let dialogs = 0;
+    stub.window.showSaveDialog = async () => { dialogs++; return uri('/tmp/out.pdf'); };
+    const run = async (id: number, answers: any[]) => {
+      const calls: any[] = [];
+      const doc = { uri: uri('/tmp/in.pdf'), host: { request: async (op: string, params: any) => {
+        calls.push({ op, params }); const a = answers.shift(); if (a instanceof Error) throw a; return a; } } };
+      await fx.provider.onMessage(doc, fx.webview, { type: 'req', id, op: 'export_verified', params: { compact: true } });
+      return { calls, reply: fx.posted.filter(m => m.id === id).pop() };
+    };
+    const refusal = (reason: string) => Object.assign(new Error('refused'), { reason, refused: true });
+    const copy = { path: '/tmp/out.pdf', length: 10, receipt: { state_id: 's' } };
+    let r = await run(1, [{ ...copy, compact: true }]);
+    assert.equal(r.calls.length, 1); assert.equal(r.calls[0].params.compact, true); assert.equal(r.reply.value.compact, true);
+    for (const [id, reason] of [[2, 'compact_fidelity'], [3, 'compact_not_smaller']] as const) {
+      dialogs = 0;
+      r = await run(id, [refusal(reason), copy]);
+      assert.deepEqual(r.calls.map(c => [c.op, c.params.compact, c.params.path]), [['export_verified', true, '/tmp/out.pdf'], ['export_verified', false, '/tmp/out.pdf']]);
+      assert.equal(dialogs, 1, 'one save dialog, not one per attempt');
+      assert.equal(r.reply.value, copy);
+    }
+    r = await run(4, [refusal('destination_protected')]);
+    assert.equal(r.calls.length, 1, 'other refusals are not retried'); assert.equal(r.reply.error.message, 'refused');
+  } finally { stub.window.showSaveDialog = savedDialog; fx.close(); rmSync(empty, { recursive: true, force: true }); }
+});

@@ -206,6 +206,20 @@ function section(source, start, end) {
     assert.deepEqual(errors,[]);
     console.log('PASS toolbar notes: no selection popup, empty-note guard, retained source after refusal and failed recovery, one attempt');
     await page.locator('#selection-note-discard').click();
+    // No selection: the note is placed where the page is clicked, in the highlight colour.
+    await page.evaluate(()=>{
+      SEL.range=null;SEL.page=null;window.calls=[];MARKUP.noteColor=[.45,.74,.98];
+      window.toast=()=>{};window.pagePoint=()=>({index:0,x:30,y:40});window.mutate=async(op,body)=>{calls.push({op,body});return {};};
+    });
+    await page.evaluate(()=>PDFSelectionActions.openNote());
+    assert(!await page.locator('#selection-note').isVisible(),'No selection waits for a click on the page');
+    await page.locator('#stage').click({position:{x:20,y:20},force:true});
+    assert(await page.locator('#selection-note').isVisible());
+    await page.locator('#selection-note-source').fill('Placed note');
+    await page.locator('#selection-note-apply').click();
+    await page.waitForFunction(()=>calls.length===1);
+    assert.deepEqual(await page.evaluate(()=>({...calls[0].body,doc:calls[0].body.doc===S.doc.doc,expected_revision:calls[0].body.expected_revision===S.revision})),{page:0,doc:true,geo:'geo',x:30,y:40,color:[.45,.74,.98],contents:'Placed note',expected_revision:true});
+    assert(!await page.locator('#selection-note').isVisible());
     await page.evaluate(()=>{
       document.getElementById('sidebar').classList.remove('hidden');document.getElementById('sidebar-resize').classList.remove('panel-collapsed');
       document.getElementById('pages-panel').hidden=true;document.getElementById('outline-panel').hidden=false;
@@ -226,10 +240,7 @@ function section(source, start, end) {
     await page.waitForFunction(()=>document.querySelectorAll('#outline-tree [role="treeitem"]').length===3);
     await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
     assert.deepEqual(await page.evaluate(()=>outlineDestinations),[1]);
-    await page.locator('#outline-filter').fill('α');
-    assert.equal(await page.locator('#outline-tree [role="treeitem"]').count(),1);
-    assert((await page.locator('#outline-tree').textContent()).includes('α + β'));
-    await page.locator('#outline-filter').fill('');
+    assert.equal(await page.locator('#outline-panel input,#outline-panel select,#outline-panel button').count(),0,'Outline has no controls');
     for(const sidebarWidth of [128,144,192,300]) {
       await page.evaluate(width=>document.documentElement.style.setProperty('--left-panel-w',width+'px'),sidebarWidth);
       assert.equal(Math.round((await page.locator('#sidebar').boundingBox()).width),sidebarWidth);
@@ -239,7 +250,34 @@ function section(source, start, end) {
     if(shots){await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await page.screenshot({path:path.join(shots,'outline-live-light.png')});}
     assert.deepEqual(await page.evaluate(()=>outlineRequests),['get_navigation']);
     assert.deepEqual(errors,[]);
-    console.log('PASS original outline: nested keyboard navigation, Unicode filter and 128–300px sidebar without analysis calls');
+    console.log('PASS original outline: nested keyboard navigation, no controls and 128–300px sidebar without analysis calls');
+    // No bookmarks: headings are detected on their own, once per revision; uncertain ones stay hidden.
+    await page.evaluate(()=>PdfOutline.unmount(document.getElementById('outline-panel')));
+    await page.evaluate(()=>{
+      window.detectRevision=0;window.detectCalls=[];window.failDetect=false;
+      PdfOutline.mount(document.getElementById('outline-panel'),{
+        getDocument:()=>({...S.doc,revision:detectRevision,layout:'layout',labels:[]}),isVisible:()=>true,readingAnchor:()=>({page:0,x:0,y:0}),
+        navigate:()=>{},request:async(op,args)=>{
+          detectCalls.push(op);
+          if(op==='get_navigation')return{layout:'layout',outline:[]};
+          if(op==='start_outline_analysis'){if(failDetect)throw Error('engine busy');return{analysis_id:'a'+detectRevision,status:'running'};}
+          if(op==='read_outline_analysis')return{layout:'layout',revision:detectRevision,generation:1,status:'complete',counts:{main:1,review:1},next_cursor:null,items:[
+            {id:'h0',parent_id:null,level:1,title:'Detected heading',source:'inferred',confidence:'high',group:'main',dest:{kind:'page',page:0,point:[0,0]}},
+            {id:'h1',parent_id:null,level:1,title:'Maybe a heading',source:'inferred',confidence:'low',group:'review',dest:{kind:'page',page:1,point:[0,0]}}]};
+          return{};
+        }});
+    });
+    await page.waitForFunction(()=>document.querySelectorAll('#outline-tree [role="treeitem"]').length===1);
+    assert.equal(await page.locator('#outline-tree').textContent().then(t=>t.includes('Detected heading')&&!t.includes('Maybe')),true);
+    assert.equal(await page.locator('#outline-panel input,#outline-panel select,#outline-panel button').count(),0);
+    assert.equal(await page.evaluate(()=>detectCalls.filter(o=>o==='start_outline_analysis').length),1);
+    await page.evaluate(()=>{detectRevision=1;failDetect=true;});
+    await page.waitForFunction(()=>document.getElementById('outline-status-live').textContent.includes('could not be detected'));
+    await page.waitForTimeout(800);
+    assert.equal(await page.evaluate(()=>detectCalls.filter(o=>o==='start_outline_analysis').length),2,'one detection per revision, no retry loop');
+    await page.evaluate(()=>PdfOutline.unmount(document.getElementById('outline-panel')));
+    assert.deepEqual(errors,[]);
+    console.log('PASS outline without bookmarks: headings detected automatically, uncertain hidden, one attempt per revision');
     await page.evaluate(()=>{
       document.getElementById('sidebar').classList.add('hidden');document.getElementById('sidebar-resize').classList.add('panel-collapsed');
       const panel=document.getElementById('notes');panel.classList.remove('hidden');
@@ -280,7 +318,7 @@ function section(source, start, end) {
       section(source,'async function applyMark(','/* ----------------------------- text editing')});
     await marks.evaluate(()=>buildMarkGroup());
     await marks.locator('#markup-menu-toggle').click();
-    assert.deepEqual(await marks.locator('#markup-menu button').allTextContents(),['Yellow','Green','Blue','Pink','Purple','Underline','Strikethrough']);
+    assert.deepEqual(await marks.locator('#markup-menu button').allTextContents(),['Yellow','Green','Blue','Pink','Purple','More colours…','Underline','Strikethrough']);
     await marks.getByRole('menuitemradio',{name:'Green',exact:true}).click();
     await marks.waitForFunction(()=>markCalls.length===1 && !MARKUP.busy);
     assert.equal(await marks.evaluate(()=>MARKUP.active),null,'One-shot choice does not arm repeated markup');
@@ -308,11 +346,26 @@ function section(source, start, end) {
     await marks.setViewportSize({width:1000,height:750});
     await marks.evaluate(()=>{const event=new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:new DataTransfer()});document.getElementById('stage').dispatchEvent(event);window.copied=event.clipboardData.getData('text/plain');});
     assert.equal(await marks.evaluate(()=>copied),'Selected text');
+    // Any colour from the picker, for the selection it was opened with, and offered again afterwards.
+    const pick=(id,hex)=>marks.evaluate(([id,hex])=>{SEL.range=[0,1];syncMarkGroup();const p=document.getElementById(id);p.onclick();SEL.range=null;p.value=hex;return p.onchange();},[id,hex]);
+    await pick('markup-color','#ff8800');
+    assert.deepEqual(await marks.evaluate(()=>markCalls.at(-1).body.color.map(v=>Math.round(v*255))),[255,136,0]);
+    await pick('markup-color','#ff8800');
+    assert.deepEqual((await marks.locator('#markup-menu [data-color]').allTextContents()).slice(5),['#ff8800'],'a colour picked twice is offered once');
+    await marks.evaluate(()=>{window.styled=[];window.applyStyle=async body=>{styled.push({...body,range:SEL.range});};});
+    await pick('text-color','#123456');
+    assert.deepEqual(await marks.evaluate(()=>[styled[0].color.map(v=>Math.round(v*255)),styled[0].range]),[[18,52,86],[0,1]]);
+    assert.equal(await marks.locator('#stylegroup [data-tcolor]').count(),1);
+    await marks.evaluate(()=>{markCalls.length=3;SEL.range=[0,1];syncMarkGroup();});
     assert.equal(await marks.evaluate(()=>{
       const input=document.createElement('textarea');document.body.append(input);
       const event=new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:new DataTransfer()});
       input.dispatchEvent(event);input.remove();return event.defaultPrevented;
     }),false,'Copying an editor/input keeps its native clipboard behavior');
+    await marks.evaluate(()=>{SEL.range=null;syncMarkGroup();});
+    assert(await marks.locator('#markup-note').isEnabled(),'The note button works without a selection');
+    assert.equal(await marks.locator('#markup-note path').evaluate(el=>el.style.fill),'rgb(255, 136, 0)','The note button shows the last highlight colour');
+    await marks.evaluate(()=>{SEL.range=[0,1];syncMarkGroup();});
     await marks.locator('#markup-toggle').click();
     await marks.evaluate(()=>{refuse=true;finishSelection();});
     await marks.waitForFunction(()=>markCalls.length===4 && !MARKUP.busy);

@@ -15,6 +15,8 @@ export interface PdfHost {
   dispose(): void;
 }
 
+// The engine's typed refusals of the smaller-copy rewrite: a signed PDF, or a rewrite that is not smaller.
+export const NO_SMALLER_COPY = new Set(['compact_fidelity', 'compact_not_smaller']);
 const PROTOCOL_VERSION = 1;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const MAX_RESOURCE_BYTES = 32 * 1024 * 1024;
@@ -40,13 +42,13 @@ export const RELEASED_STAGES = new Set<number>([1, 2, 3, 4, 5]);
 export const TOOL_STAGES: Record<string, { stage: number; ops: string[]; tools: string }> = {
   formula: { stage: 1, ops: ['formula.insert', 'formula.replace', 'list_formulas', 'analyze_formula', 'prepare_formula'], tools: '#formula-insert,#formula-edit,#formula-toggle' },
   formula_source: { stage: 1, ops: ['formula.replace_pdftex'], tools: '' },
-  drawing: { stage: 3, ops: ['annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review'], tools: '#drawing-tools,[data-drawing-tools]' },
-  bookmarks: { stage: 3, ops: ['bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote'], tools: '#bookmark-tools' },
-  links: { stage: 3, ops: ['link.add', 'link.set', 'link.delete'], tools: '#link-tools' },
-  header_footer: { stage: 4, ops: ['page.header_footer', 'page.remove_header_footer'], tools: '#page-mark-tools' },
-  watermark: { stage: 4, ops: ['page.watermark', 'page.remove_watermark'], tools: '#page-mark-tools' },
+  drawing: { stage: 3, ops: ['annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review'], tools: '' },
+  bookmarks: { stage: 3, ops: ['bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote'], tools: '' },
+  links: { stage: 3, ops: ['link.add', 'link.set', 'link.delete'], tools: '' },
+  header_footer: { stage: 4, ops: ['page.header_footer', 'page.remove_header_footer'], tools: '' },
+  watermark: { stage: 4, ops: ['page.watermark', 'page.remove_watermark'], tools: '' },
   word_count: { stage: 4, ops: [], tools: '#word-count-tool' }, // counts in the webview from get_page_lines (0.1.x); hidden only
-  anonymise_redact: { stage: 5, ops: ['privacy.metadata', 'privacy.remove_hidden', 'privacy.redact'], tools: '#privacy-tools' },
+  anonymise_redact: { stage: 5, ops: ['privacy.metadata', 'privacy.remove_hidden', 'privacy.redact'], tools: '#redact-tool,#clear-details' },
   recovery_cleanup: { stage: 5, ops: ['list_obsolete_recoveries', 'discard_obsolete_recoveries'], tools: '#cleanup-recoveries' },
 };
 // The engine knows 37 apply_edit kinds. apply_edit and get_capabilities.edit_kinds pass only these 0.1.x kinds and the ops of released
@@ -397,16 +399,24 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
     finally { if (mutation) ownMutations--; }
   }
 
-  // Save As: the worker writes a verified copy into extension storage, the host re-verifies it
+  // Save As: the worker writes a verified (smaller, when possible) copy into extension storage, the host re-verifies it
   // against the receipt, copies it to the target, reads the target back and acknowledges the receipt (mark_saved). The original is never written.
   async function exportTo(target: vscode.Uri): Promise<void> {
     if (target.scheme === 'file' && path.resolve(target.fsPath) === path.resolve(source)) throw hostError('REFUSED', 'Export to a different file; the original PDF is never overwritten.', { status: 422 });
     const staging = path.join(dirs.work, `export-${crypto.randomUUID()}.pdf`);
     try {
-      const result = await request('export_verified', { path: staging, revision: state.revision }) as any;
+      let result: any;
+      try { result = await request('export_verified', { path: staging, revision: state.revision, compact: true }); }
+      catch (e: any) {
+        // Signed, or the rewrite is not smaller: the engine wrote nothing, so stage the ordinary copy instead.
+        if (!NO_SMALLER_COPY.has(e?.reason)) throw e;
+        result = await request('export_verified', { path: staging, revision: state.revision });
+      }
       const bytes = fs.readFileSync(staging);
       const receipt = result?.receipt;
-      if (!receipt || bytes.length !== receipt.length || sha256(bytes) !== receipt.digest || bytes.subarray(0, 5).toString('latin1') !== '%PDF-')
+      // A smaller copy is checked against its own size and digest; the receipt's state fields name the edit it rewrites.
+      const [length, digest] = receipt?.compact ? [receipt.file_length, receipt.file_digest] : [receipt?.length, receipt?.digest];
+      if (!receipt || bytes.length !== length || sha256(bytes) !== digest || bytes.subarray(0, 5).toString('latin1') !== '%PDF-')
         throw hostError('INTEGRITY_FAILED', 'The exported copy did not match the worker receipt; nothing was written to the target.', { status: 422 });
       let back: Buffer;
       if (target.scheme === 'file') {

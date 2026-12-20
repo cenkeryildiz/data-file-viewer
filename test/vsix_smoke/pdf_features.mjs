@@ -166,11 +166,9 @@ async function main() {
     console.log(`loaded ${JSON.stringify(await snap())}`);
 
     await run('consolidated PDF tools are reachable', async () => {
-      await tab('document');
-      await clickTool('#word-count-tool');
-      await $('#wc-run').click();
-      await until('document word count', async () => /12 words on 4 pages/.test(await text('#wc-result')));
-      await $('#wc-close').click();
+      assert.equal(await $('[data-workspace-tab]').count(), 3, 'Annotate, Edit and Organize');
+      await tab('annotate'); await clickTool('#word-count-tool');
+      await until('one click counts the document', async () => /^12 words$/.test((await text('#word-count-tool')).trim()));
       await openFinder();
       await until('heading search scope', () => F.evaluate(() => {
         const scope = document.querySelector('#find-scope option[value="headings"]');
@@ -178,9 +176,9 @@ async function main() {
       }));
       await closeFinder();
       for (const [workspace, tools] of [
-        ['annotate', ['#drawing-tools']],
-        ['document', ['#bookmark-tools', '#link-tools', '#page-mark-tools', '#privacy-tools', '#word-count-tool']],
-        ['organize', ['#cleanup-recoveries']],
+        ['annotate', ['#word-count-tool']],
+        ['edit', ['#redact-tool']],
+        ['organize', ['#clear-details', '#cleanup-recoveries']],
       ]) {
         await tab(workspace);
         for (const tool of tools) {
@@ -255,6 +253,36 @@ async function main() {
         await until('palette undo',async()=>(await $('#notes .note').count())===0 && /No edits/.test(await text('#editinfo')));
       }
       return 'five colors, underline and strikethrough applied from the real menu and individually undone';
+    });
+    await run('redact the selection, and a dragged box', async () => {
+      const edited = n => until(`${n} edits`, async () => new RegExp(n ? `${n} verified edit` : 'No edits').test(await text('#editinfo')), 20000);
+      await tab('edit'); await dblWord(1, 72 + 40, PH - 700 - 9); // "Betatwo"
+      await until('selection held', () => F.evaluate(() => SEL.page === 1 && !!SEL.range));
+      await clickTool('#redact-tool'); await edited(1);
+      assert.deepEqual(await search(WORDS[1]), [], 'the word is gone from the text'); assert.deepEqual(await search('sample'), [1, 2, 3, 4], 'the words beside it stay'); await closeFinder();
+      await $('#page-2').scrollIntoViewIfNeeded(); await until('page 3 image', () => F.evaluate(() => !!document.querySelector('#page-2 img, #page-2 canvas')));
+      await clickTool('#redact-tool'); assert.equal(await $('#redact-tool').getAttribute('aria-pressed'), 'true');
+      const b = await $('#page-2').boundingBox(), at = (x, y) => [b.x + x * b.width / PW, b.y + y * b.height / PH], m = page().mouse;
+      await m.move(...at(60, PH - 730)); await m.down(); await m.move(...at(200, PH - 705), { steps: 4 }); await m.move(...at(330, PH - 690), { steps: 4 }); await m.up();
+      await edited(2); assert.equal(await $('#redact-tool').getAttribute('aria-pressed'), 'false', 'one box, then the tool is off');
+      assert.deepEqual(await search(WORDS[2]), []); assert.deepEqual(await search('sample'), [1, 2, 4]); await closeFinder();
+      await tab('organize'); await clickTool('#clear-details'); await edited(3);
+      for (const left of [2, 1, 0]) { await $('#undo').click(); await edited(left); }
+      assert.deepEqual(await search(WORDS[1]), [2], 'Undo brings it back'); await closeFinder();
+      return 'a word, a box and the document details removed, neighbours kept, all undone';
+    });
+    await run('any colour for text and highlight', async () => {
+      const pick = (id, hex) => F.evaluate(([id, hex]) => { const p = document.getElementById(id); p.onclick(); p.value = hex; p.dispatchEvent(new Event('change')); }, [id, hex]);
+      for (const [id, space, again] of [['text-color', 'edit', '#stylegroup [data-tcolor]'], ['markup-color', 'annotate', '#markgroup [data-color]']]) {
+        await tab(space); await dblWord(0, 72 + 40, PH - 700 - 9);
+        await until('selection held', () => F.evaluate(() => SEL.page === 0 && !!SEL.range));
+        const before = await $(again).count();
+        await pick(id, '#d81b9a');
+        await until(`${id} applied`, async () => /1 verified edit/.test(await text('#editinfo')), 20000);
+        await until(`${id}: the colour is offered again`, async () => (await $(again).count()) === before + 1);
+        await $('#undo').click(); await until('colour undone', async () => /No edits/.test(await text('#editinfo')));
+      }
+      return '#d81b9a set on text and as a highlight, offered again, undone';
     });
     await run('highlight annotation', async () => {
       await tab('annotate'); await $('#page-number').fill('1'); await $('#page-number').press('Enter'); await sleep(400);

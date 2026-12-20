@@ -1,7 +1,7 @@
-/* Notes use the current selection; no floating selection toolbar. */
+/* Notes, as in Preview: anchored to the selected text, or placed where the page is clicked. No floating selection toolbar. */
 (() => {
   const dialog=document.createElement('dialog');dialog.id='selection-note';
-  dialog.setAttribute('aria-label','Add note to selected text');
+  dialog.setAttribute('aria-label','Add note');
   dialog.innerHTML=`<h2>Add note</h2><label for="selection-note-source">Comment</label>
     <textarea id="selection-note-source" rows="7" maxlength="65536"></textarea>
     <p id="selection-note-status" role="status"></p>
@@ -11,7 +11,7 @@
   document.body.append(dialog);
   const source=dialog.querySelector('textarea'),status=dialog.querySelector('p');
   const apply=dialog.querySelector('#selection-note-apply'),keep=dialog.querySelector('#selection-note-keep'),discard=dialog.querySelector('#selection-note-discard');
-  let note=null;
+  let note=null,placing=false;
   function freshNote() {return note && note.doc===S.doc?.doc && note.revision===S.revision && note.geo===S.doc.pages[note.page]?.geo;}
   function syncNote() {
     const size=new TextEncoder().encode(source.value).length;
@@ -21,15 +21,33 @@
       'The selection changed. Keep this draft, then select the intended text again.':
       `${size.toLocaleString()} / 65,536 bytes`;
   }
-  function openNote() {
-    if(note || !S.doc || SEL.page === null || !SEL.range || !SEL.chars ||
-       SEL.chars.geo !== S.doc.pages[SEL.page]?.geo || MARKUP.busy || editorOpen()) return;
-    const rects=selectionRects(SEL.chars,SEL.range);if(!rects.length)return;
-    note={doc:S.doc.doc,page:SEL.page,geo:SEL.chars.geo,revision:S.revision,rects,
+  function place(on) {
+    placing=on;document.getElementById('pages')?.classList.toggle('boxing',on);
+    const button=document.getElementById('markup-note');
+    if(button){button.setAttribute('aria-pressed',String(on));button.classList.toggle('on',on);}
+    if(on)toast('Click the page where the note goes. Esc cancels.');
+  }
+  // `anchor` is {rects} for selected text, or {x,y} for a point of the page; the colour is the highlight colour.
+  function startNote(page,geo,anchor) {
+    note={doc:S.doc.doc,page,geo,revision:S.revision,...anchor,color:MARKUP.noteColor||null,
       contents:'',busy:false,attempted:false};
     globalThis.PDFNoteDraft=note;source.value='';
     PDFDraftRecovery.newNoteOpened(note);clearSelection();syncNote();dialog.showModal();source.focus();
   }
+  function openNote() {
+    if(note || !S.doc || MARKUP.busy || editorOpen()) return;
+    if(SEL.page === null || !SEL.range) return place(!placing);
+    if(!SEL.chars || SEL.chars.geo !== S.doc.pages[SEL.page]?.geo) return;
+    const rects=selectionRects(SEL.chars,SEL.range);if(!rects.length)return;
+    place(false);startNote(SEL.page,SEL.chars.geo,{rects});
+  }
+  document.addEventListener('pointerdown',ev=>{
+    if(!placing || ev.button!==0 || !S.doc || !ev.target.closest('#stage')) return;
+    const pt=pagePoint(ev);if(!pt)return;
+    ev.stopPropagation();ev.preventDefault();place(false);
+    if(!MARKUP.busy && !editorOpen()) startNote(pt.index,S.doc.pages[pt.index]?.geo,{x:pt.x,y:pt.y});
+  },true);
+  document.addEventListener('keydown',ev=>{if(placing && ev.key==='Escape'){ev.stopPropagation();place(false);}},true);
   function closeNote() {note=null;globalThis.PDFNoteDraft=null;dialog.close();document.getElementById('stage').focus({preventScroll:true});}
   source.addEventListener('input',()=>{if(!note)return;note.contents=source.value;PDFDraftRecovery.changed();syncNote();});
   async function retainNote() {
@@ -50,8 +68,9 @@
     let result=null;
     try {
       await PDFDraftRecovery.flush();
-      result=await mutate('annot.note',{page:draft.page,doc:draft.doc,geo:draft.geo,
-        selection_kind:'text',rects:draft.rects,contents:draft.contents,expected_revision:draft.revision},r=>r.reason);
+      const where=draft.rects?{selection_kind:'text',rects:draft.rects}:{x:draft.x,y:draft.y};
+      result=await mutate('annot.note',{page:draft.page,doc:draft.doc,geo:draft.geo,...where,color:draft.color,
+        contents:draft.contents,expected_revision:draft.revision},r=>r.reason);
     } catch { /* Preserve source and do not replay an ambiguous submission. */ }
     if(result) {PDFDraftRecovery.newNoteClosed(draft);closeNote();}
     else {draft.busy=false;syncNote();status.textContent='The note was refused or its outcome could not be confirmed. Your source is retained. Keep the draft and inspect comments before selecting text again; this submission will not be retried.';}

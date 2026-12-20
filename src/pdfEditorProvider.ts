@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
-import { createPdfHost, formulaTools, PdfHost, unreleasedTools } from './pdfHost';
+import { createPdfHost, formulaTools, NO_SMALLER_COPY, PdfHost, unreleasedTools } from './pdfHost';
 
 // Operations that change the document: each success marks the VS Code document dirty.
 const CHANGES = new Set(['commit_edit', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker',
@@ -214,7 +214,13 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
       }
       let params = m.params ?? {};
       if (m.op === 'export_verified') params = { ...params, path: await this.pickExport(doc.uri, params.path) };
-      const value = await doc.host.request(m.op, params);
+      let value: unknown;
+      try { value = await doc.host.request(m.op, params); }
+      catch (e: any) {
+        // Signed, or the rewrite is not smaller: the engine wrote nothing, so write the ordinary copy to the same destination without asking.
+        if (m.op !== 'export_verified' || !params.compact || !NO_SMALLER_COPY.has(e?.reason)) throw e;
+        value = await doc.host.request(m.op, { ...params, compact: false });
+      }
       if (CHANGES.has(m.op)) this.markEdited(doc);
       reply = { type: 'res', id: m.id, value };
     } catch (e: any) {

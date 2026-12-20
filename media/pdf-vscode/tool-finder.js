@@ -1,23 +1,18 @@
 /* Find a tool: type what you want to do and open that tool, whichever tab it is in. Reads the live toolbar, so it lists only what this build offers. */
 (() => {
   if (!globalThis.PDFUI?.setWorkspace || document.getElementById('tool-finder')) return;
-  const TABS = { annotate: 'Annotate', edit: 'Edit', organize: 'Organize', document: 'Document' };
+  const TABS = { annotate: 'Annotate', edit: 'Edit', organize: 'Organize' };
   // Clearer names and the other words people search for. Tools not listed here use their own label.
   const WORDS = {
     'markup-toggle': ['Highlight', 'mark marker colour'],
     'markup-menu-toggle': ['Marking style', 'underline strikethrough cross out highlight colour'],
     'markup-note': ['Add note', 'comment sticky'],
-    'drawing-create': ['Draw comment', 'box rectangle ellipse circle line arrow ink pen text box callout stamp shape'],
-    'drawing-edit': ['Comment tools', 'move resize restyle reply review drawing'],
     'text-toggle': ['Edit text', 'change rewrite word paragraph'],
     'formula-insert': ['Insert formula', 'latex math equation'],
     'formula-edit': ['Edit formula', 'latex math equation'],
     'organize-pages': [null, 'reorder rearrange'],
-    'export-compact': [null, 'smaller compress reduce size'],
-    'bookmark-tools': ['Bookmarks', 'outline headings contents chapters'],
-    'link-tools': ['Links', 'url web address hyperlink'],
-    'page-mark-tools': ['Header, footer, watermark', 'page numbers draft preprint stamp'],
-    'privacy-tools': ['Redact / anonymise', 'remove hide black out metadata author hidden private'],
+    'redact-tool': ['Redact', 'remove hide black out private cover'],
+    'clear-details': ['Clear document details', 'metadata author title anonymise private'],
     'word-count-tool': ['Word count', 'number of words length'],
     'find-toggle': ['Search in this PDF', 'find text'],
     'notes-toggle': ['Show comments', 'notes highlights list'],
@@ -36,7 +31,7 @@
 
   const dialog = document.createElement('dialog');
   dialog.id = 'tool-finder'; dialog.setAttribute('aria-label', 'Find a tool');
-  dialog.innerHTML = `<input id="tool-finder-query" type="text" role="combobox" aria-label="Tool name" aria-expanded="true" aria-controls="tool-finder-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="What do you want to do? For example: watermark">
+  dialog.innerHTML = `<input id="tool-finder-query" type="text" role="combobox" aria-label="Tool name" aria-expanded="true" aria-controls="tool-finder-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="What do you want to do? For example: redact">
     <ul id="tool-finder-list" role="listbox" aria-label="Tools"></ul><p id="tool-finder-empty" role="status"></p>`;
   document.body.append(dialog);
   const query = dialog.querySelector('input'), list = dialog.querySelector('ul'), empty = dialog.querySelector('p');

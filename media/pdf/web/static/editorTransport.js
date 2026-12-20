@@ -131,7 +131,7 @@ const EditorTransport = (() => {
     // Not a change to the document, but ordered with them: it writes the
     // state every change asked for before it produced.
     export_verified: { kind: "change", path: fixed("/api/export"),
-                       body: p => ({...p, defer_saved: !p.compact}) },
+                       body: p => ({...p, defer_saved: true}) },
     mark_saved: { kind: "change", path: fixed("/api/mark-saved") },
     // Resources. A page, a thumbnail (thumb) or one tile of a page's render
     // ([col, row]), under the page's appearance version; a font under its

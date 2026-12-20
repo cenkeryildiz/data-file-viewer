@@ -18,7 +18,7 @@ The table interface is based on
   rotate, reorder or delete pages. Every change is written to a new, verified
   copy; the original PDF is never modified.
 
-This is version **0.3.1**.
+This is version **0.3.2**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-0.3.1-darwin-arm64.vsix
+code --install-extension data-file-viewer-0.3.2-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -381,12 +381,15 @@ updated on every poll beside a `*.duckdb` of finalised rows:
 ## PDF editor
 
 Open a PDF with **Open With… → PDF Viewer (Data File Viewer)**. The toolbar has
-four tabs: **Annotate**, **Edit**, **Organize** and **Document**, with
+three tabs: **Annotate**, **Edit** and **Organize**, with
 **Export** at the top right. A PDF opens in **Annotate**, where nothing in the
-page text can be changed. **Find a tool** takes a word such as "watermark" and
+page text can be changed. **Find a tool** takes a word such as "redact" and
 opens the matching tool, whichever tab it is in. Every change goes through undo/redo history and is
 saved by exporting a new PDF, which is re-read to verify it; the original file
-is never written. Anything the editor cannot change correctly is refused with a
+is never written. **Export** and **Save As** write the smaller copy: objects no
+longer in use are left out, and images and text stay byte for byte the same. A
+signed PDF, or one where nothing can be saved, gets the ordinary copy.
+Anything the editor cannot change correctly is refused with a
 message naming the construct, never applied with a visually wrong result.
 
 ### How pages look and what can be edited
@@ -426,9 +429,7 @@ searching formula sources is unsupported.
 
 The marking menu applies Yellow, Green, Blue, Pink, Purple, Underline or
 Strikethrough to the selected text. **Add note** attaches a note to a selected
-passage; notes can be edited and deleted. Drawing comments include shapes, lines,
-arrows, freehand ink, text boxes, callouts and stamps. Existing drawing comments
-can be moved, resized, restyled, replied to and reviewed where supported.
+passage; notes can be edited and deleted. Existing drawing comments in a PDF are kept as they are.
 
 ### Edit
 
@@ -446,7 +447,10 @@ can be moved, resized, restyled, replied to and reviewed where supported.
 - **Edit this line only** appears when a paragraph edit is refused. It changes
   that line and leaves the rest of the paragraph where it is.
 - **Style:** bold, italic and colour apply to selected text where the document's
-  fonts allow it.
+  fonts allow it. Beside the quick colours, the colour wheel opens a palette with
+  every colour. Highlights start with the colours of macOS Preview and have the
+  same palette under **More colours…**. The last few colours picked stay in the
+  toolbar.
 - An edit is refused when the new text would run into other text, a box edge or
   a picture, or when a line or picture drawn with the text would stay behind.
   This is common in table cells, boxed text and slide title bars.
@@ -456,12 +460,8 @@ can be moved, resized, restyled, replied to and reviewed where supported.
 
 ### Document
 
-- **Bookmarks and links:** manage page bookmarks and add selected detected headings
-  to the outline. Add or edit links to a page, a web address or an email address.
-- **Page text and watermarks:** add, replace or remove headers, footers, page
-  numbers and watermarks on selected pages. Unsupported fonts, characters and
-  page units are refused.
-- **Word count:** count text on the document, a page range or the selection.
+- **Word count:** one click in **Annotate** shows the number of words in the
+  selection, or in the whole document.
 
 ### Formulas
 
@@ -492,25 +492,20 @@ formula request.
 ### Organize
 
 - **Pages:** rotate, reorder and delete.
-- **Reduce file size…** saves a separate verified copy without lowering image
-  quality; the size may stay the same.
 - **Recover drafts:** unsaved edits are kept in extension-owned storage and
   offered again after a restart or worker crash; individual drafts can be
   discarded. Power-loss durability is not guaranteed.
 
 ### Privacy and storage
 
-**Redact / anonymise**, in the **Document** tab, works on a fully rewritten
-copy that you then export:
+- **Redact**, in the **Edit** tab, removes the selected text for good and draws a
+  black box. With nothing selected, drag a box over anything else that should go:
+  the text, images and drawings inside it are removed. The edit is refused when
+  the editor cannot verify the removal, including for some drawings.
+- **Clear document details**, in **Organize**, removes the title, author, keywords
+  and other details stored in the file.
 
-- **Metadata:** replace or clear the document information.
-- **Hidden information:** remove the kinds you choose, such as attachments,
-  comments, form fields, invisible text, hidden layers, bookmarks, links and
-  scripts.
-- **Redaction:** give a page and the left, top, right and bottom edges of a
-  rectangle in points. The text, images and drawings inside it are removed and
-  a black box is drawn. The edit is refused when the editor cannot verify the
-  removal, including for some drawings.
+Both change the working copy; export it to save the result.
 
 In **Organize**, review and remove obsolete recovery data from ended sessions.
 Active drafts remain available.
@@ -575,7 +570,7 @@ cargo test --manifest-path native/Cargo.toml --offline --locked --release --work
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.3.1-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.3.2-darwin-arm64.vsix
 ```
 
 The PDF engine is pinned in one place: `engine.commit` in

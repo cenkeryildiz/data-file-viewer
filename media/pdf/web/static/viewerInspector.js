@@ -42,71 +42,22 @@
 
   function sync() {
     if (!current) return;
-    const {ed,host,width,area,editText,grip} = current;
+    const {ed,host,area,editText} = current;
     fields.disabled = !!host.dataset.sending;
     if (area) area.contentEditable = fields.disabled ? 'false' : 'plaintext-only';
-    if (width) {
-      const value = ed.width ?? ed.layout?.width ?? current.initialWidth;
-      if (document.activeElement !== width && Number.isFinite(value)) width.value = String(Math.round(value*100)/100);
-      width.min = String(ed.layout?.min_width ?? 1);
-      if (Number.isFinite(ed.layout?.max_width)) width.max = String(ed.layout.max_width);
-      else width.removeAttribute('max');
-      width.disabled = ed.composing || !!host.dataset.stale;
-      if (grip) {
-        grip.setAttribute('aria-valuenow',width.value); grip.setAttribute('aria-valuemin',width.min);
-        if (width.max) grip.setAttribute('aria-valuemax',width.max); else grip.removeAttribute('aria-valuemax');
-        grip.setAttribute('aria-disabled',String(width.disabled || fields.disabled));
-      }
-    }
-    if (current.widthPending) current.bar.querySelector('#ipsave').disabled = true;
     if (editText) editText.classList.toggle('hidden', ed.mode !== 'text');
   }
   globalThis.PDFInspector = {
-    attach({host,bar,ed,area,source,initialWidth}) {
+    attach({host,bar,ed,area,source}) {
       this.close();
-      current = {host,bar,ed,area,source,initialWidth};
+      current = {host,bar,ed,area,source};
       document.getElementById('properties-object').textContent = `${ed.kind === 'formula' ? 'Formula replacement' : 'Paragraph'} · page ${ed.page + 1}`;
       bar.style.left = ''; fields.append(bar);
-      const mode = bar.querySelector('.ipmode');
-      if (mode) bar.prepend(mode);
       if (area) {
-        const label = document.createElement('label'); label.className = 'properties-width';
-        label.innerHTML = 'Paragraph width (pt) <input id="properties-width" type="number" min="1" step="0.1" inputmode="decimal">';
-        const input = label.querySelector('input'); current.width = input;
-        if (mode) mode.after(label); else bar.prepend(label);
-        input.onchange = () => {
-          const value = input.valueAsNumber;
-          if (fields.disabled || ed.composing || host.dataset.stale) return;
-          if (!Number.isFinite(value) || value <= 0) {
-            current.widthPending = true; sync();
-            input.setCustomValidity('Enter a positive width in PDF points.'); input.reportValidity(); return;
-          }
-          input.setCustomValidity(''); current.widthPending = false;
-          const next = Math.round(clampWidth(ed,value)*100)/100;
-          input.value = String(next);
-          if (next !== (ed.width ?? ed.layout?.width ?? initialWidth)) { ed.width = next; draftChanged(ed,0); }
-          else ed.render();
-        };
-        const grip = host.querySelector('.ipgrip'); current.grip=grip;
-        if (grip) {
-          grip.tabIndex=0; grip.setAttribute('role','separator'); grip.setAttribute('aria-orientation','vertical');
-          grip.setAttribute('aria-label','Paragraph width in PDF points');
-          grip.onkeydown = ev => {
-            if (!['ArrowLeft','ArrowRight'].includes(ev.key)) return;
-            ev.preventDefault();
-            if (fields.disabled || widthDisabled()) return;
-            const value=ed.width ?? ed.layout?.width ?? initialWidth;
-            input.value=String(value+(ev.key==='ArrowRight'?1:-1)*(ev.shiftKey?10:1));
-            input.dispatchEvent(new Event('change'));
-          };
-        }
-        function widthDisabled() { return ed.composing || !!host.dataset.stale; }
-        input.oninput = () => { input.setCustomValidity(''); current.widthPending=true; sync(); };
-        input.onkeydown = ev => { if (ev.key === 'Enter') {ev.preventDefault();input.dispatchEvent(new Event('change'));} };
         const editText = document.createElement('button'); editText.type='button'; editText.className='ebtn ghost';
         editText.id='properties-edit-text'; editText.textContent='Edit text on page';
         editText.onclick = () => {host.scrollIntoView({block:'center',inline:'nearest'});area.focus({preventScroll:true});};
-        label.after(editText); current.editText=editText;
+        bar.prepend(editText); current.editText=editText;
       }
       const actions = document.createElement('div'); actions.className='properties-actions';
       actions.append(bar.querySelector('#ipcancel'),bar.querySelector('#ipsave')); bar.append(actions);

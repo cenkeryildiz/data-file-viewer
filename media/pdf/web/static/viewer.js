@@ -1991,7 +1991,7 @@ document.addEventListener("click", (ev) => {
  * takes a colour you read AGAINST rather than through, which Config_PDF.py
  * chooses (UNDERLINE_COLOR, STRIKEOUT_COLOR), so there is nothing to pick.
  */
-const MARKUP = { active: null, choice: {kind:"Highlight", color:null}, busy: false, doc: null };
+const MARKUP = { active: null, choice: {kind:"Highlight", color:null}, noteColor: null, busy: false, doc: null };
 function setActiveMarkup(kind) {
   MARKUP.active = kind ? {kind, color:kind === "Highlight" ? MARKUP.choice.color : null} : null;
   syncMarkGroup();
@@ -2008,6 +2008,32 @@ const MARKS = [
   ["StrikeOut", "Strikethrough", "M3 9.3h14v1.6H3zM10 3c2.6 0 4.2 1.2 4.5 3.1h-1.9C12.3 5.2 11.4 4.6 10 4.6c-1.6 0-2.6.7-2.6 1.7 0 .7.4 1.2 1.4 1.6H6.2A2.7 2.7 0 0 1 5.6 6C5.6 4.2 7.3 3 10 3zm3 9.4c0 2-1.7 3.2-4.2 3.2-2.7 0-4.4-1.3-4.6-3.4h1.9c.2 1.2 1.2 1.9 2.8 1.9 1.6 0 2.5-.6 2.5-1.6 0-.6-.3-1-1-1.4h2.1c.3.4.5.8.5 1.3z"],
 ];
 
+/* Any colour, from the picker the system provides. The last few picked stay beside the fixed ones. */
+const RECENT_COLORS_KEY = "pdf.recentColors";
+const RECENT_COLORS = (() => { try { return JSON.parse(localStorage.getItem(RECENT_COLORS_KEY)) || {}; } catch { return {}; } })();
+const recentColors = (kind) => (Array.isArray(RECENT_COLORS[kind]) ? RECENT_COLORS[kind] : [])
+  .filter((c) => Array.isArray(c) && c.length === 3 && c.every((v) => Number.isFinite(v) && v >= 0 && v <= 1)).slice(0, 4);
+// Four decimals: what the engine writes into the page, so the colour it reads back is the one asked for.
+const fromHex = (hex) => [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) / 255 * 1e4) / 1e4);
+const toHex = (c) => "#" + c.map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
+const markColors = () => [...(S.doc?.palette || []), ...recentColors("mark")];
+
+function wirePicker(input, kind, fixed, use) {
+  let held = null;
+  // Opening the picker or clicking beside it to close it may change the selection; the colour is for this one.
+  input.onclick = () => { held = { page: SEL.page, chars: SEL.chars, range: SEL.range }; };
+  input.onchange = async () => {
+    const color = fromHex(input.value);
+    if (held?.range) Object.assign(SEL, held);
+    if (!fixed.some((c) => toHex(c) === input.value)) {
+      RECENT_COLORS[kind] = [color, ...recentColors(kind).filter((c) => toHex(c) !== input.value)].slice(0, 4);
+      try { localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(RECENT_COLORS)); } catch {}
+    }
+    await use(color);
+    buildMarkGroup();
+  };
+}
+
 /* Preview-style single-selection markup and persistent marking share applyMark. */
 function buildMarkGroup() {
   const host = $("#markgroup");
@@ -2016,6 +2042,7 @@ function buildMarkGroup() {
   if (MARKUP.doc !== S.doc?.doc) {
     MARKUP.active = null; MARKUP.doc = S.doc?.doc;
     MARKUP.choice = {kind:'Highlight', color:palette[0] || null};
+    MARKUP.noteColor = palette[0] || null;
   }
   const colors = ['Yellow', 'Green', 'Blue', 'Pink', 'Purple'];
   host.innerHTML = `
@@ -2024,19 +2051,23 @@ function buildMarkGroup() {
     </button>
     <button id="markup-menu-toggle" type="button" class="tbtn" aria-label="Marking style" aria-haspopup="menu" aria-expanded="false" aria-controls="markup-menu">⌄</button>
     <div id="markup-menu" role="menu" aria-label="Marking style" hidden>
-      ${palette.map((c,i)=>`<button type="button" role="menuitemradio" aria-checked="false" data-color="${i}"><span class="mark-swatch" style="background:${rgb(c)}" aria-hidden="true"></span>${colors[i] || 'Color '+(i+1)}</button>`).join('')}
+      ${markColors().map((c,i)=>`<button type="button" role="menuitemradio" aria-checked="false" data-color="${i}"><span class="mark-swatch" style="background:${rgb(c)}" aria-hidden="true"></span>${i < palette.length && colors[i] || toHex(c)}</button>`).join('')}
+      <button type="button" role="menuitem" id="markup-more"><span class="mark-swatch any-color" aria-hidden="true"></span>More colours…</button>
       <hr role="separator">
       ${MARKS.map(([kind,label,path])=>`<button type="button" role="menuitemradio" aria-checked="false" data-kind="${kind}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="${path}"/></svg>${label}</button>`).join('')}
     </div>
-    <button id="markup-note" type="button" class="tbtn" aria-label="Add note" title="Add note to selected text"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h14v10h-7l-4 4v-4H3z"/></svg></button>
+    <input type="color" id="markup-color" value="#facd5a" tabindex="-1" aria-label="Highlight colour">
+    <button id="markup-note" type="button" class="tbtn" aria-label="Add note" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h14v10h-7l-4 4v-4H3z" stroke="currentColor" stroke-width="1.2"/></svg></button>
     <span id="repeat-mark-status" class="sr-only" role="status"></span>`;
   // Text styling changes the content, so it lives with the Edit tools (UI-01).
   const styles = `
     <button class="tbtn" data-style="bold" disabled><b>B</b></button>
     <button class="tbtn" data-style="italic" disabled><i>I</i></button>
-    ${TEXT_COLORS.map(([c]) =>
+    ${[...TEXT_COLORS.map(([c]) => c), ...recentColors("text")].map((c) =>
       `<button class="tbtn mtswatch" data-tcolor="${c.join(",")}" disabled
-               style="background:${rgb(c)}"></button>`).join("")}`;
+               style="background:${rgb(c)}"></button>`).join("")}
+    <input type="color" class="tbtn mtswatch any-color" id="text-color" value="#c7170f" disabled
+           title="More colours: choose any colour for the selected words" aria-label="More text colours">`;
   const styleHost = $("#stylegroup");
   if (styleHost) styleHost.innerHTML = styles; else host.insertAdjacentHTML("beforeend", styles);
 
@@ -2077,17 +2108,22 @@ function buildMarkGroup() {
     items[next].focus();
   };
   host.onfocusout = ev => { if (!host.contains(ev.relatedTarget)) closeMenu(); };
+  async function chooseMark(kind, color) {
+    if (!(await prepareMarkup())) return;
+    MARKUP.choice = {kind,color};
+    if (kind === 'Highlight' && color) MARKUP.noteColor = color;   // notes take the highlight colour
+    if (MARKUP.active) setActiveMarkup(kind); else syncMarkGroup();
+    closeMenu(true);
+    if (SEL.range && SEL.page !== null) await applyMark(kind,color);
+  }
+  const shown = markColors();
   host.querySelectorAll('[data-color],[data-kind]').forEach(button => {
-    button.onclick = async () => {
-      if (!(await prepareMarkup())) return;
-      const kind = button.dataset.kind || 'Highlight';
-      const color = kind === 'Highlight' ? palette[Number(button.dataset.color)] : null;
-      MARKUP.choice = {kind,color};
-      if (MARKUP.active) setActiveMarkup(kind); else syncMarkGroup();
-      closeMenu(true);
-      if (SEL.range && SEL.page !== null) await applyMark(kind,color);
-    };
+    button.onclick = () => chooseMark(button.dataset.kind || 'Highlight', button.dataset.kind ? null : shown[Number(button.dataset.color)]);
   });
+  const picker = host.querySelector('#markup-color');
+  wirePicker(picker, 'mark', palette, color => chooseMark('Highlight', color));
+  host.querySelector('#markup-more').onclick = () => { closeMenu(true); picker.click(); };
+  wirePicker(document.getElementById('text-color'), 'text', TEXT_COLORS.map(([c]) => c), color => applyStyle({ color }));
   host.querySelector('#markup-note').onclick = () => globalThis.PDFSelectionActions?.openNote();
   markControls("[data-style]").forEach((el) => {
     el.onclick = () => applyStyle({ [el.dataset.style]: true });
@@ -2110,15 +2146,18 @@ function syncMarkGroup() {
   const live = SEL.page !== null && !!SEL.range;
   const say = (el, when, without) => { el.title = live ? when : without; };
 
-  document.querySelectorAll('#stylegroup button').forEach(el => { el.disabled = !live || MARKUP.busy; });
-  host.querySelectorAll('button').forEach(el => { el.disabled = !S.doc || MARKUP.busy || (el.id === 'markup-note' && !live); });
+  document.querySelectorAll('#stylegroup button, #text-color').forEach(el => { el.disabled = !live || MARKUP.busy; });
+  host.querySelectorAll('button').forEach(el => { el.disabled = !S.doc || MARKUP.busy; });
+  const noteButton = host.querySelector('#markup-note');
+  noteButton.title = live ? 'Add a note to the selected text' : 'Add a note: click here, then click the page where it goes';
+  noteButton.querySelector('path').style.fill = MARKUP.noteColor ? rgb(MARKUP.noteColor) : 'none';
   host.querySelector('#markup-toggle').setAttribute('aria-pressed',String(!!MARKUP.active));
   const label = MARKUP.choice.kind === 'Highlight' ? 'Highlight' : MARKUP.choice.kind === 'StrikeOut' ? 'Strikethrough' : 'Underline';
   host.querySelector('#markup-toggle').title = label+' mode'+(MARKUP.active ? ' · click to stop' : '');
   host.querySelector('#markup-toggle').setAttribute('aria-label',label+' mode');
   host.querySelector('#repeat-mark-status').textContent = MARKUP.busy ? 'Applying mark…' : MARKUP.active ? label+' mode on · Esc stops' : '';
   host.querySelectorAll('[data-color],[data-kind]').forEach(el => {
-    const checked = el.dataset.kind ? MARKUP.choice.kind === el.dataset.kind : MARKUP.choice.kind === 'Highlight' && (S.doc?.palette?.[Number(el.dataset.color)] || []).join(',') === MARKUP.choice.color?.join(',');
+    const checked = el.dataset.kind ? MARKUP.choice.kind === el.dataset.kind : MARKUP.choice.kind === 'Highlight' && (markColors()[Number(el.dataset.color)] || []).join(',') === MARKUP.choice.color?.join(',');
     el.setAttribute('aria-checked',String(checked));
   });
   host.querySelectorAll("[data-color]").forEach((el) =>
@@ -2135,7 +2174,7 @@ function syncMarkGroup() {
     say(el, `${el.dataset.style === "bold" ? "Bold" : "Italic"} the selected words`,
         `${el.dataset.style === "bold" ? "Bold" : "Italic"} — select some text first`));
   markControls("[data-tcolor]").forEach((el) => {
-    const label = TEXT_COLORS.find(([c]) => c.join(",") === el.dataset.tcolor)?.[1] || "";
+    const label = TEXT_COLORS.find(([c]) => c.join(",") === el.dataset.tcolor)?.[1] || toHex(el.dataset.tcolor.split(",").map(Number));
     say(el, `Set the selected words in ${label}`,
         `Text colour — select some text first`);
   });
@@ -2174,9 +2213,9 @@ document.addEventListener('copy', event => {
 
 /* Text colours offered for the selected words.
  *
- * Deliberately few, and deliberately not the highlight palette: those colours
- * are chosen to be read THROUGH, and text set in pale yellow cannot be read at
- * all. Black first, because the common use is putting something back. */
+ * The quick ones; #text-color beside them picks any other. Deliberately not the
+ * highlight palette: those colours are chosen to be read THROUGH. Black first,
+ * because the common use is putting something back. */
 const TEXT_COLORS = [
   [[0, 0, 0], "black"],
   [[0.78, 0.09, 0.06], "red"],
@@ -2232,6 +2271,8 @@ async function annotateStyleButtons() {
 }
 
 async function applyStyle(body) {
+  // Double-clicking a word in Edit also opens its text editor, which would leave Undo blocked: close it first (asks if it was changed).
+  if (editorOpen() && !(await requestEditorTransition("style"))) return;
   // Captured before the selection is cleared: clearSelection() drops the
   // character list these rectangles are derived from.
   const rects = selectionRects(SEL.chars, SEL.range);
@@ -2443,21 +2484,15 @@ async function openInPlace(pageIndex, x, y, probe) {
     background: paper,
   });
   preview.appendChild(document.createElement("img")).alt = "";
-  // Drag to set the block's width; checked by the server like everything else.
-  const grip = document.createElement("div");
-  grip.className = "ipgrip";
-  grip.title = "Drag to change the width";
 
   const bar = document.createElement("div");
   bar.className = "ipbar";
   bar.innerHTML = `
     <span class="ipwas">${escapeHtml(probe.font_name || "?")} · ${para.size}pt</span>
     <span class="ipsep"></span>
-    ${MODE_SWITCH}
     <span class="iplines"></span>
     <span class="ipstatus"></span>
     <button class="ebtn ghost hidden" id="ipgoto" type="button">Show</button>
-    <button class="ebtn ghost hidden" id="ipoffer"></button>
     <label class="ipgrow hidden"><input type="checkbox" id="ipgrowbox"> allow it to grow taller</label>
     <button class="ebtn ghost hidden" id="ipline" type="button" title="Leave the rest of the paragraph where it is">Edit this line only</button>
     ${probe.marker ? `<button class="ebtn ghost" id="edemark">Remove the ${escapeHtml(probe.marker.kind)}</button>` : ""}
@@ -2470,7 +2505,6 @@ async function openInPlace(pageIndex, x, y, probe) {
   bar.prepend(source.wrap);
 
   host.appendChild(area);
-  host.appendChild(grip);
   host.appendChild(bar);
   wrapEl.appendChild(preview);
   wrapEl.appendChild(host);
@@ -2493,27 +2527,17 @@ async function openInPlace(pageIndex, x, y, probe) {
   globalThis.PDFDraftRecovery?.opened(ed);
   ed.render = () => showDraft(ed, { host, area, bar, preview, wrapEl, pageInfo, source,
                                     paper, fontSize:para.size, leading:para.leading, padding:pad/k });
-  globalThis.PDFInspector?.attach({host,bar,ed,area,source,initialWidth:para.box[2]-para.box[0]});
+  globalThis.PDFInspector?.attach({host,bar,ed,area,source});
   ed.render();
-  // Whether formulas can be drawn here at all; until it is known, LaTeX is
-  // offered, and a preparation that finds the renderer missing says so too.
-  mathCaps().then(() => { if (!ed.closed) ed.render(); });
 
   area.addEventListener("input", () => draftChanged(ed));
   area.addEventListener("compositionstart", () => startComposition(ed));
   area.addEventListener("compositionend", () => { ed.composing = false; draftChanged(ed); });
   wireSource(ed, source, bar);
-  bar.querySelector("#ipmode-text").addEventListener("click", () => setMode(ed, "text", area, source));
-  bar.querySelector("#ipmode-latex").addEventListener("click", () => setMode(ed, "latex", area, source));
   bar.querySelector("#ipgrowbox").addEventListener("change", (ev) => {
     ed.grow = ev.target.checked;
     draftChanged(ed, 0);
   });
-  bar.querySelector("#ipoffer").addEventListener("click", () => {
-    const offer = widenOffer(ed);
-    if (offer) { ed.width = offer.width; draftChanged(ed, 0); }
-  });
-  dragWidth(grip, host, ed, () => wrapEl.getBoundingClientRect().width / pageInfo.width);
 
   // What Apply commits, from the bar or from a transition (requestEditorTransition).
   ed.apply = () => sendEdit("commit_edit", { token: ed.token, ...fallbackAccept(ed) });
@@ -2565,8 +2589,7 @@ async function openInPlace(pageIndex, x, y, probe) {
       sel.addRange(r);
     }
   }
-  // Prepared at once, unchanged: the bounds the width can be dragged within,
-  // and a first look at what the server will draw.
+  // Prepared at once, unchanged: a first look at what the server will draw.
   schedulePrepare(ed, 0);
   return true;
 }
@@ -2623,10 +2646,6 @@ function showDraft(ed, v) {
   lines.textContent = now == null ? "" : now === was || was == null
     ? `${now} line${now === 1 ? "" : "s"}` : `${was} → ${now} lines`;
   lines.classList.toggle("warn", now > was);
-  const offer = widenOffer(ed);
-  const offerBtn = bar.querySelector("#ipoffer");
-  offerBtn.classList.toggle("hidden", !offer);
-  if (offer) offerBtn.textContent = `Widen to ${Math.round(offer.width)}pt`;
   const growing = ed.refusal?.code === "growth_needs_permission" || ed.grow;
   bar.querySelector(".ipgrow").classList.toggle("hidden", !growing);
   bar.querySelector("#ipgrowbox").checked = ed.grow;
@@ -2654,35 +2673,6 @@ function placeBar(bar) {
   if (r.right > hi) shift = hi - r.right;
   if (r.left + shift < lo) shift = lo - r.left;
   if (shift) bar.style.left = `${shift}px`;
-}
-
-/* The resize handle: dragging sets the width the next preparation asks for,
- * held between the longest word and the free space the server reported. */
-function dragWidth(grip, host, ed, scale) {
-  grip.addEventListener("pointerdown", (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    const k = scale();
-    const start = ev.clientX;
-    const from = ed.width ?? ed.layout?.width ?? host.getBoundingClientRect().width / k - 6;
-    grip.setPointerCapture?.(ev.pointerId);
-    const move = (e) => {
-      const want = clampWidth(ed, from + (e.clientX - start) / k);
-      host.style.width = `${((want + 6) * k)}px`;
-      ed.dragging = want;
-    };
-    const up = () => {
-      grip.removeEventListener("pointermove", move);
-      grip.removeEventListener("pointerup", up);
-      if (ed.dragging != null) {
-        ed.width = Math.round(ed.dragging * 100) / 100;
-        ed.dragging = null;
-        draftChanged(ed, 0);
-      }
-    };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", up);
-  });
 }
 
 async function openEditor(pageIndex, x, y, anchor, lineOnly = false) {
@@ -2843,7 +2833,7 @@ const TRANSITION = { pending: null, ui: null, source: null, caret: null };
 const TRANSITION_WHAT = {
   open: "editing another block", "edit-text": "turning off Edit Text", workspace: "changing the workspace",
   rotate: "rotating pages", delete: "deleting pages", reorder: "moving pages", formula: "replacing a formula",
-  markup: "starting markup", zoom: "zooming",
+  markup: "starting markup", zoom: "zooming", redact: "redacting", style: "styling text",
 };
 
 // An editor is open, or one is being opened (its probe is out).
@@ -3192,7 +3182,7 @@ async function staleGeometry() {
 /* ----------------------------- prepared edits -----------------------------
  *
  * The in-place editor's draft, and the server's preparation of it. Every
- * change to the draft (typing, the width handle, the growth checkbox) bumps
+ * change to the draft (typing, the growth checkbox) bumps
  * `gen` and, PREPARE_DELAY after it settles -- never during IME composition --
  * sends prepare_edit. An answer is taken only for the draft it was asked
  * for; an older one is let go. Save is on only while the current draft has a
@@ -3212,23 +3202,15 @@ const PREPARE_DELAY = 250;
 let draftSeq = 0;
 
 function newDraft(at) {
-  return { mode: "text", editor: `${REQUEST_TAG}.${++draftSeq}`, width: null, grow: false, gen: 0, readyGen: -1,
+  return { mode: "text", editor: `${REQUEST_TAG}.${++draftSeq}`, grow: false, gen: 0, readyGen: -1,
            token: null, result: null, layout: null, refusal: null, pending: false,
-           composing: false, closed: false, ctrl: null, timer: 0, dragging: null,
+           composing: false, closed: false, ctrl: null, timer: 0,
            render: () => {}, ...at };
 }
 
 const draftReady = (ed) => !ed.closed && !ed.composing && !!ed.token && ed.readyGen === ed.gen;
-const draftDirty = (ed) => ed.text() !== ed.original || ed.width != null || ed.grow
+const draftDirty = (ed) => ed.text() !== ed.original || ed.grow
   || (ed.mode || "text") !== (ed.originalMode || ed.mode || "text");
-const widenOffer = (ed) => (ed.refusal?.offers || []).find((o) => o.kind === "widen") || null;
-
-function clampWidth(ed, w) {
-  const lo = ed.layout?.min_width ?? 1;
-  const hi = ed.layout?.max_width ?? Infinity;
-  return Math.min(Math.max(w, lo), Math.max(lo, hi));
-}
-
 function startComposition(ed) {
   ed.composing = true;
   draftChanged(ed);  // invalidate the preview and clear any pending debounce
@@ -3280,7 +3262,7 @@ async function runPrepare(ed) {
   const common = { geo: S.editGeo, dpi: Math.round(renderDpi()), supersedes,
                    ...(ed.editor ? { editor: ed.editor, generation: gen } : {}) };
   const body = ed.body ? ed.body(common)
-    : { page: ed.page, new_text: ed.text(), width: ed.width, allow_growth: ed.grow,
+    : { page: ed.page, new_text: ed.text(), allow_growth: ed.grow,
         mode: ed.mode || "text", ...common,
         ...(ed.block ? { block: ed.block } : { x: ed.x, y: ed.y }) };
   let r = null, err = null;
@@ -3338,15 +3320,11 @@ function dropDraft(ed) {
   ed.token = null;
 }
 
-/* ----------------------------- LaTeX mode (8D.7) -----------------------------
+/* ----------------------------- LaTeX source (8D.7) -----------------------------
  *
- * The in-place editor has two modes. Text, the default, never reads a dollar
- * sign. LaTeX edits SOURCE: prose with $...$ or \(...\) inline formulas and
- * $$...$$ or \[...\] displays, typed into a plain text field so the offsets
- * the server reports are offsets into exactly what was typed. Nothing in the
- * browser typesets: the draft is prepared like any other (prepare_edit,
- * mode "latex"), and what shows over the page is the server's rendering of
- * the prepared candidate -- the thing Save commits.
+ * The in-place editor opens as plain text, which never reads a dollar sign.
+ * Only a block saved from LaTeX source reopens as that source; formulas have
+ * tools of their own (pdf-vscode/formula.js).
  *
  * A refusal names its code and, when the parser knows it, its source range
  * (`range16`, UTF-16 offsets); the range is marked behind the text, without
@@ -3357,15 +3335,6 @@ function dropDraft(ed) {
 const MATH = { caps: null, pending: null };
 let editorSeq = 0;
 const newEditorId = () => `${REQUEST_TAG}-e${++editorSeq}`;
-
-const MODE_SWITCH = `
-    <span class="ipmode" role="group" aria-label="Editing mode">
-      <button class="ebtn ghost" id="ipmode-text" type="button">Text</button>
-      <button class="ebtn ghost" id="ipmode-latex" type="button">LaTeX</button>
-    </span>
-    <button class="ebtn ghost hidden" id="ipinsert" type="button"
-            title="Put $ delimiters around the selected source">Insert formula</button>
-    <button class="ebtn ghost hidden" id="ipcopy" type="button">Copy formula</button>`;
 
 /* get_math_capabilities, asked once. A failure to ask is not an answer: it
  * is forgotten, so the next editor asks again. */
@@ -3447,17 +3416,9 @@ function wireSource(ed, source, bar) {
   });
 }
 
-/* The mode buttons, the source field, and the marks behind it. */
+/* The source field, and the marks behind it. */
 function showSource(ed, bar, source) {
   const latex = ed.mode === "latex";
-  bar.querySelector("#ipmode-text")?.classList.toggle("on", !latex);
-  const lbtn = bar.querySelector("#ipmode-latex");
-  if (lbtn) {
-    lbtn.classList.toggle("on", latex);
-    lbtn.classList.toggle("off", mathOff());
-    lbtn.disabled = mathOff();
-    lbtn.title = mathOff() ? mathReason() : "Edit as LaTeX source: $...$ inline, $$...$$ display";
-  }
   bar.querySelector("#ipinsert")?.classList.toggle("hidden", !latex);
   const copy = bar.querySelector("#ipcopy");
   if (copy) {
@@ -3535,31 +3496,6 @@ function drawNodes(wrapEl, pageInfo, nodes) {
     });
     wrapEl.appendChild(el);
   }
-}
-
-/* Switch the editor between Text and LaTeX. The words carry over as they
- * are -- nothing is escaped or rewritten -- so a dollar sign typed as text
- * becomes a delimiter in LaTeX mode, and the preparation says so if it is
- * one that does not close. */
-function setMode(ed, mode, area, source) {
-  if (mode === ed.mode) return;
-  if (mode === "latex" && mathOff()) {
-    ed.refusal = { message: mathReason(), code: MATH.caps.code || "renderer_unavailable" };
-    return ed.render();
-  }
-  if (mode === "latex") {
-    source.ta.value = ed.text();
-    area.classList.add("hidden");
-    ed.mode = "latex";
-    source.wrap.classList.remove("hidden");
-    source.ta.focus();
-  } else {
-    area.textContent = source.ta.value;
-    area.classList.remove("hidden");
-    ed.mode = "text";
-    area.focus();
-  }
-  draftChanged(ed, 0);
 }
 
 /* ----------------------------- fallback offer (8C) -----------------------------
@@ -4729,19 +4665,6 @@ function mountChunk(k) {
   }
 }
 
-function focusNoteResult(index) {
-  const rows=NOTES.filteredTop;
-  if(!rows.length || NOTES.doc!==S.doc?.doc || NOTES.layout!==S.doc?.layout)return;
-  const rec=rows[(index%rows.length+rows.length)%rows.length];
-  NOTES.sel=rec.xref;
-  mountChunk(Math.floor(rows.indexOf(rec)/NOTE_CHUNK));
-  const panel=$("#notes"),row=panel.querySelector(`[data-xref="${rec.xref}"]`);
-  panel.querySelectorAll('.note.sel').forEach(el=>el.classList.remove('sel'));
-  if(row){row.classList.add('sel');panel.scrollTop+=row.getBoundingClientRect().top-panel.getBoundingClientRect().top-NOTES.controls.offsetHeight;}
-  revealAnnot(rec);
-  globalThis.PDFUI?.notesRendered?.(panel,groupNotes(NOTES.all).top.length);
-}
-
 // Row heights, remembered by xref, so a chunk given back keeps its place and a
 // redraw puts every box where its rows were. Only while the panel is shown: a
 // hidden panel measures everything as zero.
@@ -4996,7 +4919,7 @@ const PANELS = {
   opener: { left: null, right: null },
   used: { left: false, right: false },   // opened by the reader in this page
   fitZoom: null,       // the zoom a chosen fit mode produced (panelRefitAllowed)
-  outline: { mounted: false, doc: null, layout: null, rows: null, labels: [], page: 0, query: "",
+  outline: { mounted: false, doc: null, layout: null, rows: null, labels: [],
              generation: 0, loading: false, error: "", visible: false },
 };
 {
@@ -5218,24 +5141,15 @@ function showOutline() {
 function buildOutlineFallback(container) {
   const box = document.createElement("div");
   box.className = "outline-fallback";
-  box.innerHTML = `<p class="outline-status">PDF bookmarks</p>
-    <label>Filter outline <input id="outline-panel-query" type="search" maxlength="256"></label>
-    <p id="outline-panel-status" class="outline-status" role="status"></p>
-    <div id="outline-panel-rows" class="outline-rows"></div>
-    <div class="outline-paging"><button type="button" id="outline-panel-previous">Previous</button><button type="button" id="outline-panel-next">Next</button></div>`;
+  box.innerHTML = `<p id="outline-panel-status" class="outline-status" role="status"></p>
+    <div id="outline-panel-rows" class="outline-rows"></div>`;
   container.replaceChildren(box);
-  const query = box.querySelector("#outline-panel-query");
-  query.value = PANELS.outline.query;
-  query.oninput = () => { PANELS.outline.query = query.value; PANELS.outline.page = 0; paintOutlineFallback(); };
-  box.querySelector("#outline-panel-previous").onclick = () => { PANELS.outline.page--; paintOutlineFallback(); };
-  box.querySelector("#outline-panel-next").onclick = () => { PANELS.outline.page++; paintOutlineFallback(); };
 }
 
 async function loadOutlineFallback() {
   const o = PANELS.outline;
   if (!S.doc) return;
   const held = S.doc.doc, layout = S.doc.layout, generation = ++o.generation;
-  if (o.doc !== held) { o.query = ""; o.page = 0; const q = document.getElementById("outline-panel-query"); if (q) q.value = ""; }
   o.loading = true; o.error = ""; o.rows = null;
   paintOutlineFallback();
   try {
@@ -5256,11 +5170,8 @@ function paintOutlineFallback() {
   if (!list) return;
   const status = document.getElementById("outline-panel-status");
   const all = o.rows || [], limit = 200;
-  const rows = typeof filterOutline === "function" ? filterOutline(all, o.query) : all;
-  o.page = Math.max(0, Math.min(o.page, Math.ceil(rows.length / limit) - 1));
-  const start = o.page * limit;
   list.replaceChildren();
-  for (const [level, title, page] of rows.slice(start, start + limit)) {
+  for (const [level, title, page] of all.slice(0, limit)) {
     const button = document.createElement("button");
     button.type = "button";
     button.style.paddingLeft = `${Math.max(1, Math.min(level, 10)) * 12}px`;
@@ -5274,10 +5185,7 @@ function paintOutlineFallback() {
     list.append(button);
   }
   status.textContent = o.loading ? "Loading bookmarks…" : o.error ? o.error : !all.length ? "This document has no bookmarks." :
-    !rows.length ? "No matching bookmarks." :
-    `${start + 1}–${Math.min(start + limit, rows.length)} of ${rows.length} bookmarks${o.query.trim() ? " (including parent headings)" : ""}.`;
-  document.getElementById("outline-panel-previous").disabled = o.page === 0;
-  document.getElementById("outline-panel-next").disabled = start + limit >= rows.length;
+    all.length > limit ? `The first ${limit} of ${all.length} bookmarks.` : `${all.length} bookmarks.`;
 }
 
 function wireSeparator(sep, side) {

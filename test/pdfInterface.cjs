@@ -42,7 +42,6 @@ async function main() {
       for (const [name, value] of Object.entries(vars)) document.documentElement.style.setProperty(`--vscode-${name}`, value);
       window.scheduleMaintain = () => {};
       window.toast = () => {};
-      window.clampWidth = (_ed, width) => width;
       window.draftChanged = () => {};
       window.S = { editOn: false };
       window.PDFUI = { documentChanged() {} };
@@ -65,20 +64,20 @@ async function main() {
     await page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, '../media/pdf-vscode/tool-finder.js'), 'utf8') });
     // Find a tool: a related word finds it, Enter goes to its tab and opens it once, a disabled tool explains itself, Escape closes.
     await page.evaluate(() => {
-      const b = document.createElement('button'); b.id = 'page-mark-tools'; b.type = 'button'; b.className = 'tbtn wide'; b.textContent = 'Header, footer, watermark';
+      const b = document.createElement('button'); b.id = 'redact-tool'; b.type = 'button'; b.className = 'tbtn wide'; b.textContent = 'Redact';
       window.marks = 0; b.onclick = () => window.marks++;
-      document.getElementById('workspace-parking').append(b); PDFUI.addTool(b.id, 'document');
+      document.getElementById('workspace-parking').append(b); PDFUI.addTool(b.id, 'edit');
       window.said = []; window.toast = text => window.said.push(text);
       document.getElementById('del').disabled = true;
     });
     await page.locator('#tool-finder-open').click();
-    await page.locator('#tool-finder-query').fill('preprint');
-    assert.deepEqual(await page.locator('#tool-finder-list li').allTextContents(), ['Header, footer, watermarkDocument']);
+    await page.locator('#tool-finder-query').fill('black out');
+    assert.deepEqual(await page.locator('#tool-finder-list li').allTextContents(), ['RedactEdit']);
     if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, 'tool-finder.png'), animations: 'disabled' }); }
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => window.marks === 1);
-    assert.equal(await page.evaluate(() => PDFUI.workspace()), 'document');
-    assert(await page.locator('#page-mark-tools').isVisible());
+    assert.equal(await page.evaluate(() => PDFUI.workspace()), 'edit');
+    assert(await page.locator('#redact-tool').isVisible());
     await page.locator('#tool-finder-open').click();
     await page.locator('#tool-finder-query').fill('delete selected');
     await page.keyboard.press('Enter');
@@ -95,16 +94,16 @@ async function main() {
       document.getElementById('sidebar-resize').classList.add('panel-collapsed');
       const paper = document.createElement('article');
       paper.style.cssText = 'width:620px;max-width:100%;margin:24px auto;padding:54px;background:white;color:#252a34;box-shadow:0 4px 18px #0002;font:16px/1.7 Georgia,serif';
-      paper.innerHTML = '<p style="font:12px system-ui;letter-spacing:2px;color:#697386">SAMPLE DOCUMENT · UI PREVIEW</p><h1 style="font-size:30px;line-height:1.2">A clearer space<br>for your ideas.</h1><p>Edit the selected paragraph on the page. The settings and actions stay alongside it, so the document remains the centre of your work.</p><div id="sample-host" class="inplace" style="position:relative;padding:12px;background:white"><div id="sample-text" class="iptext" contenteditable="plaintext-only">Good tools let you focus on the document. Make your change here, review the preview, and apply it when you are ready.</div><div class="ipgrip"></div></div><p style="color:#697386">This page is a visual fixture. It is not rendered PDF output.</p>';
+      paper.innerHTML = '<p style="font:12px system-ui;letter-spacing:2px;color:#697386">SAMPLE DOCUMENT · UI PREVIEW</p><h1 style="font-size:30px;line-height:1.2">A clearer space<br>for your ideas.</h1><p>Edit the selected paragraph on the page. The settings and actions stay alongside it, so the document remains the centre of your work.</p><div id="sample-host" class="inplace" style="position:relative;padding:12px;background:white"><div id="sample-text" class="iptext" contenteditable="plaintext-only">Good tools let you focus on the document. Make your change here, review the preview, and apply it when you are ready.</div></div><p style="color:#697386">This page is a visual fixture. It is not rendered PDF output.</p>';
       document.getElementById('pages').append(paper);
       const host = document.getElementById('sample-host'), area = document.getElementById('sample-text');
       const bar = document.createElement('div'); bar.className = 'ipbar';
-      bar.innerHTML = '<span class="ipwas">Helvetica · 12pt</span><span class="ipmode" role="group" aria-label="Editing mode"><button id="ipmode-text" class="ebtn on">Text</button><button id="ipmode-latex" class="ebtn" disabled title="Native math is not available">LaTeX</button></span><span class="iplines">3 lines</span><span class="ipstatus">Preview ready. Review the change on the page before applying.</span><label class="ipgrow hidden"><input type="checkbox">Allow taller content</label><button id="ipcancel">Cancel</button><button id="ipsave" disabled>Apply</button>';
+      bar.innerHTML = '<span class="ipwas">Helvetica · 12pt</span><span class="iplines">3 lines</span><span class="ipstatus">Preview ready. Review the change on the page before applying.</span><label class="ipgrow hidden"><input type="checkbox">Allow taller content</label><button id="ipcancel">Cancel</button><button id="ipsave" disabled>Apply</button>';
       const source = { ta: document.createElement('textarea') };
       window.originalApply = bar.querySelector('#ipsave');
       window.applies = 0; window.originalApply.onclick = () => window.applies++;
-      window.testDraft = { kind: 'text', page: 0, mode: 'text', width: 320, render() {} };
-      PDFInspector.attach({ host, bar, ed: window.testDraft, area, source, initialWidth: 320 });
+      window.testDraft = { kind: 'text', page: 0, mode: 'text', render() {} };
+      PDFInspector.attach({ host, bar, ed: window.testDraft, area, source });
       window.testDraftOpen = true;
     });
     assert.equal(await page.locator('#editing-help').count(), 1);
@@ -112,22 +111,7 @@ async function main() {
     assert.equal(await page.locator('#editing-kicker').count(), 1);
     assert.equal(await page.locator('#properties-title').textContent(), 'Edit selection');
     assert(await page.locator('#ipsave').isDisabled(), 'UI must preserve Apply readiness');
-    assert(await page.locator('#ipmode-latex').isDisabled(), 'UI must preserve unsupported-tool state');
-    await page.locator('.ipgrip').focus();
-    await page.keyboard.press('ArrowRight');
-    await page.evaluate(()=>PDFInspector.sync());
-    assert.equal(await page.locator('.ipgrip').getAttribute('aria-valuenow'),'321');
-    assert.equal(await page.locator('.ipgrip').evaluate(el=>getComputedStyle(el).outlineStyle),'solid');
-    await page.keyboard.press('Shift+ArrowLeft');
-    assert.equal(await page.evaluate(()=>testDraft.width),311);
-    await page.evaluate(()=>{document.getElementById('sample-host').dataset.sending='true';PDFInspector.sync();});
-    await page.keyboard.press('ArrowRight');
-    assert.equal(await page.evaluate(()=>testDraft.width),311,'Busy drafts must keep their width');
-    assert.equal(await page.locator('.ipgrip').getAttribute('aria-disabled'),'true');
-    await page.evaluate(()=>{delete document.getElementById('sample-host').dataset.sending;testDraft.composing=true;PDFInspector.sync();});
-    await page.keyboard.press('ArrowRight');
-    assert.equal(await page.evaluate(()=>testDraft.width),311,'IME composition must keep its width');
-    await page.evaluate(()=>{testDraft.width=320;testDraft.composing=false;PDFInspector.sync();});
+    assert.equal(await page.locator('#properties input[type=number], #properties .ipmode, .ipgrip').count(), 0, 'The width is automatic and there is no mode to switch');
     assert.equal(await page.evaluate(() => PDFUI.setWorkspace('annotate')), false, 'Workspace change must preserve the draft guard');
     assert.equal(await page.locator('[data-workspace-tab="edit"]').getAttribute('aria-pressed'), 'true');
     await page.evaluate(() => { originalApply.disabled = false; });
@@ -141,7 +125,7 @@ async function main() {
     await page.locator('#properties-hide').click();
     assert(await page.locator('#properties').isVisible(), 'Hiding must retain an active IME composition');
     await page.evaluate(() => { testDraft.composing = false; });
-    console.log('PASS original inspector: readiness, unsupported tools, draft guard, action identity and hide/reopen');
+    console.log('PASS original inspector: readiness, draft guard, action identity and hide/reopen');
     const footprint = await page.locator('#properties').evaluate(el => {
       const s = getComputedStyle(el);
       return el.getBoundingClientRect().width + parseFloat(s.marginLeft) + parseFloat(s.marginRight);
@@ -168,7 +152,6 @@ async function main() {
         assert.equal(await page.locator('#properties').evaluate(el => getComputedStyle(el).boxShadow), 'none');
       }
       await page.locator('#ipsave').click({ trial: true });
-      assert(await page.locator('#ipmode-latex').isDisabled());
       assert.equal(await page.locator('#pages article h1').evaluate(el => getComputedStyle(el).color), 'rgb(37, 42, 52)', 'Host theme must not recolour document text');
       if (shots) {
         // Capture the document separately too: this Chromium build can omit its raster in the first whole-page capture after a theme switch.
@@ -189,7 +172,7 @@ async function main() {
       await page.waitForFunction(() => document.getElementById('toolbar').scrollWidth <= innerWidth);
       assert(await page.locator('#page-fit').isHidden());
       assert(await page.locator('#page-fit').isDisabled());
-      for (const mode of ['annotate','edit','organize','document']) {
+      for (const mode of ['annotate','edit','organize']) {
         const tab = page.locator(`[data-workspace-tab="${mode}"]`);
         assert.equal((await tab.textContent()).trim().toLowerCase(), mode, 'Every tab shows its name');
       }
@@ -262,14 +245,14 @@ async function main() {
     await page.evaluate(() => PDFUI.setWorkspace('annotate'));
     await page.evaluate(() => {
       const parking = document.getElementById('workspace-parking');
-      for (const id of ['export-compact','recover-drafts']) {
+      for (const id of ['recover-drafts']) {
         const button=document.createElement('button');button.id=id;button.textContent=id;parking.append(button);
       }
       PDFUI.toolsChanged();
     });
-    for (const mode of ['annotate','edit','organize','document']) {
+    for (const mode of ['annotate','edit','organize']) {
       await page.evaluate(mode=>PDFUI.setWorkspace(mode), mode);
-      await page.waitForFunction(mode => ['export-compact','recover-drafts'].every(id=>
+      await page.waitForFunction(mode => ['recover-drafts'].every(id=>
         document.getElementById(id).closest('#workspace-parking') ? mode!=='organize' : mode==='organize'),mode);
     }
     await page.evaluate(() => PDFUI.setWorkspace('annotate'));

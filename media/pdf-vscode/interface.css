@@ -264,34 +264,6 @@ body[class*="vscode-"] #properties .ipbar {
   background: none;
 }
 body[class*="vscode-"] #properties .ipbar > * { flex: 0 0 auto; width: 100%; }
-/* Text / LaTeX: tabs with an underline, as in VS Code's panel. */
-body[class*="vscode-"] #properties .ipmode {
-  display: flex;
-  gap: 12px;
-  padding: 0;
-  border: 0;
-  border-bottom: 1px solid var(--ui-edge);
-  border-radius: 0;
-  background: none;
-}
-body[class*="vscode-"] #properties .ipmode button {
-  flex: 0 0 auto;
-  min-height: 0;
-  padding: 4px 0;
-  border: 0;
-  border-bottom: 1px solid transparent;
-  margin-bottom: -1px;
-  border-radius: 0;
-  background: none;
-  color: var(--ink-dim);
-  white-space: nowrap;
-}
-body[class*="vscode-"] #properties .ipmode .ebtn.on {
-  color: var(--ink);
-  border-bottom-color: var(--accent-line);
-  background: none;
-  box-shadow: none;
-}
 body[class*="vscode-"] #properties .ipwas {
   color: var(--ink-dim);
   font-size: var(--text-meta);
@@ -299,12 +271,6 @@ body[class*="vscode-"] #properties .ipwas {
   padding: 0;
   border-radius: 0;
   background: none;
-}
-body[class*="vscode-"] #properties .properties-width {
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
 }
 body[class*="vscode-"] #properties input,
 body[class*="vscode-"] #properties select,
@@ -314,7 +280,6 @@ body[class*="vscode-"] #properties textarea {
   background: var(--field-paper);
   color: var(--field-ink);
 }
-body[class*="vscode-"] #properties-width { width: 72px; height: 24px; padding: 1px 6px; text-align: end; font-variant-numeric: tabular-nums; }
 body[class*="vscode-"] #properties #properties-edit-text {
   width: auto;
   align-self: flex-start;
@@ -372,23 +337,11 @@ body[class*="vscode-"] #properties .properties-actions button:last-child:hover {
 body[class*="vscode-"] #properties .ipgrow { line-height: 1.45; }
 body[class*="vscode-"] #properties .ipgrow input { flex-shrink: 0; }
 
-/* A plain focus edge around real PDF geometry, with a larger drag target. */
+/* A plain focus edge around real PDF geometry. */
 body[class*="vscode-"] .inplace { border-radius: 0; box-shadow: 0 0 0 1px var(--accent-line); }
-body[class*="vscode-"] .ipgrip { width: 12px; right: -6px; background: transparent; }
-body[class*="vscode-"] .ipgrip::after {
-  content: '';
-  position: absolute;
-  top: calc(50% - 10px);
-  left: 5px;
-  width: 2px;
-  height: 20px;
-  border-radius: 0;
-  background: var(--accent-line);
-}
 
 body.vscode-high-contrast, body.vscode-high-contrast-light { --ui-edge: var(--vscode-contrastBorder, var(--focus)); --ui-shadow: none; }
-body.vscode-high-contrast #properties .ipmode .ebtn.on,
-body.vscode-high-contrast-light #properties .ipmode .ebtn.on,
+
 body.vscode-high-contrast #toolbar #workspace-tabs .wtab[aria-pressed="true"],
 body.vscode-high-contrast-light #toolbar #workspace-tabs .wtab[aria-pressed="true"] { border-color: var(--focus); box-shadow: inset 0 -2px var(--focus); }
 body.vscode-high-contrast #toolbar .tbtn:hover:not(:disabled),
@@ -417,14 +370,6 @@ body.vscode-high-contrast-light #toolbar .tbtn:hover:not(:disabled) { outline: 1
 @media (prefers-reduced-motion: reduce) {
   body[class*="vscode-"] .tbtn { transition: none; }
 }
-
-/* A paper-colored outer edge keeps keyboard focus visible on any page image. */
-body[class*="vscode-"] .ipgrip:focus-visible {
-  outline: 2px solid var(--paper-ink);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 4px var(--paper);
-}
-
 body[class*="vscode-"] #outline-panel > select {
   display: block;
   width: calc(100% - 16px);

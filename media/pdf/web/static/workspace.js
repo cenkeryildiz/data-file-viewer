@@ -12,30 +12,6 @@ function parsePageSelection(value, count) {
   return chosen;
 }
 
-// Filter whole threads; a matching reply retains its parent, and drafts stay visible.
-function commentColorKey(color) {
-  return Array.isArray(color) && color.length === 3
-    ? '#' + color.map(c => Math.round(Math.max(0, Math.min(1, c)) * 255).toString(16).padStart(2, '0')).join('') : 'none';
-}
-function filterCommentThreads(top, all, drafts, filter) {
-  const query = filter.query.trim().toLocaleLowerCase();
-  const byId = new Map(all.map(a => [a.xref, a])), included = new Set();
-  for (const a of all) {
-    const matches = (!filter.kind || a.kind === filter.kind) && (!filter.author || a.author === filter.author)
-      && (!filter.color || commentColorKey(a.color) === filter.color)
-      && (!filter.pages || filter.pages.has(a.page))
-      && (!query || [a.contents, a.quoted, a.author].some(v => String(v || '').toLocaleLowerCase().includes(query)));
-    if (!matches && !drafts.has(a.xref)) continue;
-    let record = a;
-    while (record && !included.has(record.xref)) { included.add(record.xref); record = byId.get(record.reply_to); }
-  }
-  const result = top.filter(a => included.has(a.xref));
-  // Stable ties retain document order. Canonical records are never reordered.
-  if (filter.sort === 'newest') result.sort((a,b) => String(b.created || '').localeCompare(String(a.created || '')));
-  if (filter.sort === 'author') result.sort((a,b) => String(a.author || '').localeCompare(String(b.author || '')));
-  return result;
-}
-
 // Fenced literal blocks preserve Unicode, whitespace, LaTeX and Markdown punctuation.
 function notesMarkdown(name, labels, records) {
   const literal = value => {
@@ -181,7 +157,7 @@ function exportStatus(model, live) {
 }
 
 // UI-01: the four workspaces; the viewer holds exactly one of them.
-const WORKSPACES = ['annotate', 'edit', 'organize', 'document'];
+const WORKSPACES = ['annotate', 'edit', 'organize'];
 // How many tool units stay in the bar, in order, before the rest move into
 // More. Everything fits: all of them, and no More button. Otherwise More's own
 // width is reserved first; a unit that does not fit and every unit after it
@@ -402,21 +378,20 @@ function visiblePageChoice(viewport, candidates, fallback) {
   function unsentDraft() {
     return !!globalThis.PDFNoteDraft?.contents || !!globalThis.PDFNoteDraft?.busy || !!(S.draft && draftDirty(S.draft)) || !!globalThis.PDFDraftRecovery?.legacyDirty() || NOTES.drafts.size > 0;
   }
-  let saved = {doc:null,last:null,compact:null,pending:null,error:'',busy:null};
+  let saved = {doc:null,last:null,pending:null,error:'',busy:null};
   const exportDetails=document.createElement('details');exportDetails.id='export-details';
-  exportDetails.innerHTML='<summary>Export details</summary><p id="last-export">No export confirmed in this view.</p><p id="last-compact-export"></p><p id="export-outcome"></p><button id="export-reconcile" type="button" hidden>Confirm exported checkpoint</button>';
+  exportDetails.innerHTML='<summary>Export details</summary><p id="last-export">No export confirmed in this view.</p><p id="export-outcome"></p><button id="export-reconcile" type="button" hidden>Confirm exported checkpoint</button>';
   document.getElementById('statusbar').append(exportDetails);
   function syncSaveStatus() {
-    if(saved.doc!==S.doc?.doc) {saved={doc:S.doc?.doc,last:null,compact:null,pending:null,error:'',busy:null};exportSize.textContent='';}
+    if(saved.doc!==S.doc?.doc) {saved={doc:S.doc?.doc,last:null,pending:null,error:'',busy:null};exportSize.textContent='';}
     const text=exportStatus(saved,{doc:S.doc?.doc,revision:S.revision,state:UNDO.state,draft:unsentDraft(),applying:NET.changes>0,uncertain:!!S.unverified});
     if(status.textContent!==text)status.textContent=text;
     status.classList.toggle('recovery-warning',!!UNDO.state?.recovery_warning);
     const detail=record=>`${record.path} · confirmed ${record.time}`;
     exportDetails.querySelector('#last-export').textContent=saved.last?detail(saved.last):'No export confirmed in this view.';
-    exportDetails.querySelector('#last-compact-export').textContent=saved.compact?'Smaller copy: '+detail(saved.compact):'';
     exportDetails.querySelector('#export-outcome').textContent=saved.pending ? `Written copy: ${saved.pending.path}. Checkpoint not confirmed.${saved.error?' '+saved.error:''}` : saved.error;
     const retry=exportDetails.querySelector('#export-reconcile');retry.hidden=!saved.pending;retry.disabled=!!saved.busy;
-    for(const id of ['export','export-compact']){const button=document.getElementById(id);if(button)button.disabled=!!saved.busy || !!saved.pending;}
+    {const button=document.getElementById('export');if(button)button.disabled=!!saved.busy || !!saved.pending;}
   }
   function savedState() {syncSaveStatus();}
   function confirmExport(owner, st) {
@@ -437,25 +412,21 @@ function visiblePageChoice(viewport, candidates, fallback) {
     finally {owner.busy=null;syncSaveStatus();}
   }
   exportDetails.querySelector('#export-reconcile').onclick=()=>{if(saved.pending && !saved.busy)void acknowledgeExport(saved,true);};
-  async function exportDocument(compact=false) {
+  async function exportDocument() {
     syncSaveStatus();if(!S.doc || saved.busy || saved.pending)return;
     if(unsentDraft() && !confirm('Unapplied text and comment drafts are not included. Export the verified document anyway?'))return;
     const owner=saved;owner.busy='export';owner.error='';syncSaveStatus();
     // PERF-01: pressed -> verified copy written -> its receipt acknowledged.
-    const timing=globalThis.PDFPerf?.begin(compact?'export_compact':'export');
+    const timing=globalThis.PDFPerf?.begin('export');
     try {
-      const result=await post('export_verified',compact?{compact:true}:{},timing);
+      const result=await post('export_verified',{compact:true},timing); // the smaller copy; the host falls back to the ordinary one when it is signed or not smaller
       globalThis.PDFPerf?.mark(timing,'written');
       if(saved!==owner || S.doc?.doc!==owner.doc)return;
       PDFUI.exported(result);
-      if(compact)owner.compact={path:result.path,time:new Date().toISOString()};
-      else {
-        if(!result.receipt){owner.error=`Copy exported to ${result.path}, but no checkpoint receipt was returned.`;toast(owner.error,'warn');return;}
-        owner.pending={path:result.path,receipt:result.receipt};
-        await acknowledgeExport(owner);
-      }
+      if(!result.receipt){owner.error=`Copy exported to ${result.path}, but no checkpoint receipt was returned.`;toast(owner.error,'warn');return;}
+      owner.pending={path:result.path,receipt:result.receipt};
+      await acknowledgeExport(owner);
       globalThis.PDFPerf?.end(timing,owner.pending?'unacknowledged':'ok');
-      if(compact){toast(`Smaller copy exported to ${result.path} · ${(Math.max(0,result.verified_length-result.length)/1024).toFixed(1)} KiB removed.${result.note?' '+result.note:''}`,'ok');return;}
       if(owner.pending){toast('Copy exported; confirm its checkpoint in Export details.','warn');return;}
       toast(result.note?`${result.note} Exported to ${result.path}`:`Exported to ${result.path}`,'ok');
     } catch(e) {
@@ -487,10 +458,10 @@ function visiblePageChoice(viewport, candidates, fallback) {
     },
     savedState, syncSaveStatus, exportDocument,
     exported(result) {
-      const bytes = result?.receipt?.length ?? result?.length, source = S.doc?.source_bytes;
+      const bytes = result?.length ?? result?.receipt?.length, source = S.doc?.source_bytes;
       if (Number.isFinite(bytes)) {
         const kb = n => `${(n / 1024).toFixed(1)} KiB`;
-        exportSize.textContent = `${result?.compact ? 'Smaller copy' : 'Export'}: ${kb(bytes)}${Number.isFinite(source) ? ` · opened: ${kb(source)} · change: ${bytes >= source ? '+' : '−'}${kb(Math.abs(bytes-source))}` : ''}`;
+        exportSize.textContent = `Export: ${kb(bytes)}${Number.isFinite(source) ? ` · opened: ${kb(source)} · change: ${bytes >= source ? '+' : '−'}${kb(Math.abs(bytes-source))}` : ''}`;
         exportSize.title = 'Verified export size. Incremental PDF saves retain earlier revisions, so shortening text may not shrink the file.';
       }
     },
@@ -502,13 +473,6 @@ function visiblePageChoice(viewport, candidates, fallback) {
   for (const button of toolbar.querySelectorAll('button[title]')) {
     if (!button.hasAttribute('aria-label')) button.setAttribute('aria-label', button.title);
   }
-  const compactExport = document.createElement('button');
-  compactExport.id = 'export-compact'; compactExport.className = 'tbtn wide'; compactExport.type = 'button';
-  compactExport.textContent = 'Reduce file size…';
-  compactExport.title = 'Save a separate PDF without lowering image quality. The file may stay the same size; the original is unchanged.';
-  compactExport.dataset.workspace = 'all';
-  document.getElementById('workspace-parking').append(compactExport);
-  compactExport.onclick = () => exportDocument(true);
   const finder = document.createElement('dialog');
   finder.id = 'document-finder';
   finder.setAttribute('aria-label', 'Find text and navigate');
@@ -781,15 +745,7 @@ function visiblePageChoice(viewport, candidates, fallback) {
 
   const noteFilters = document.createElement('div');
   noteFilters.id = 'comment-filters';
-  noteFilters.innerHTML = `<input id="comment-query" type="search" maxlength="256" placeholder="Search comments" aria-label="Search comments and quoted text">
-    <select id="comment-kind" aria-label="Comment type"><option value="">All types</option></select>
-    <select id="comment-author" aria-label="Comment author"><option value="">All authors</option></select>
-    <select id="comment-color" aria-label="Comment color"><option value="">All colors</option></select>
-    <input id="comment-pages" aria-label="Comment page range" placeholder="Pages: 1, 3-5" maxlength="2048" aria-describedby="comment-page-error">
-    <span id="comment-page-error" role="status"></span>
-    <select id="comment-sort" aria-label="Sort comments"><option value="document">Document order</option><option value="newest">Newest first</option><option value="author">Author</option></select>
-    <button id="comment-previous" type="button">Previous result</button><button id="comment-next" type="button">Next result</button>
-    <button id="comment-clear" type="button">Clear filters</button><button id="notes-export" type="button">Export all notes</button><span id="comment-filter-count" role="status"></span>`;
+  noteFilters.innerHTML = `<button id="notes-export" type="button">Export all notes</button><span id="comment-filter-count" role="status"></span>`;
   const notesExport = noteFilters.querySelector('#notes-export');
   notesExport.onclick = async () => {
     if (!S.doc || notesExport.disabled) return;
@@ -810,51 +766,9 @@ function visiblePageChoice(viewport, candidates, fallback) {
     } catch (e) { toast(explain(e), 'err'); }
     finally { notesExport.disabled = false; notesExport.textContent = 'Export all notes'; }
   };
-  const commentQuery = noteFilters.querySelector('#comment-query');
-  const commentKind = noteFilters.querySelector('#comment-kind');
-  const commentAuthor = noteFilters.querySelector('#comment-author');
-  const commentColor = noteFilters.querySelector('#comment-color');
-  const commentPages = noteFilters.querySelector('#comment-pages');
-  const commentSort = noteFilters.querySelector('#comment-sort');
-  let pageFilter = null;
-  let noteTimer = 0, noteFocus = null, noteFilterDoc = null;
-  const refreshFilter = () => { clearTimeout(noteTimer); renderNotes(); };
-  commentQuery.oninput = () => { clearTimeout(noteTimer); noteTimer = setTimeout(refreshFilter, 120); };
-  commentKind.onchange = commentAuthor.onchange = commentColor.onchange = commentSort.onchange = refreshFilter;
-  commentPages.oninput = () => {
-    try {
-      pageFilter = commentPages.value.trim() ? parsePageSelection(commentPages.value, S.doc.pages.length) : null;
-      commentPages.removeAttribute('aria-invalid');noteFilters.querySelector('#comment-page-error').textContent='';refreshFilter();
-    } catch(e) {commentPages.setAttribute('aria-invalid','true');noteFilters.querySelector('#comment-page-error').textContent=e.message+' Previous valid range retained.';}
-  };
-  noteFilters.querySelector('#comment-clear').onclick = () => { commentQuery.value = commentKind.value = commentAuthor.value = commentColor.value = commentPages.value = '';pageFilter=null;commentSort.value='document';commentPages.removeAttribute('aria-invalid');noteFilters.querySelector('#comment-page-error').textContent='';refreshFilter();commentQuery.focus(); };
-  for(const [id,delta] of [['comment-previous',-1],['comment-next',1]]) noteFilters.querySelector('#'+id).onclick=()=>{
-    const i=NOTES.filteredTop.findIndex(a=>a.xref===NOTES.sel);
-    focusNoteResult(i<0?(delta>0?0:NOTES.filteredTop.length-1):i+delta);
-  };
-  PDFUI.beforeNotesRender = () => { noteFocus = noteFilters.contains(document.activeElement) ? document.activeElement : null; };
-  PDFUI.filterNotes = top => {
-    if (noteFilterDoc !== NOTES.doc) { commentQuery.value = commentKind.value = commentAuthor.value = commentColor.value = commentPages.value = '';pageFilter=null;commentSort.value='document';commentPages.removeAttribute('aria-invalid');noteFilters.querySelector('#comment-page-error').textContent='';noteFilterDoc = NOTES.doc; }
-    return filterCommentThreads(top, NOTES.all, NOTES.drafts, {query:commentQuery.value,kind:commentKind.value,author:commentAuthor.value,color:commentColor.value,pages:pageFilter,sort:commentSort.value});
-  };
-  function noteOptions(select, field, title) {
-    const values = [...new Set(NOTES.all.map(a => field==='color'?commentColorKey(a.color):a[field]).filter(Boolean))].sort();
-    const held = select.value;
-    if (held && !values.includes(held)) values.push(held);
-    const key = JSON.stringify(values);
-    if (select.dataset.options === key) return;
-    select.replaceChildren(new Option(title, ''));
-    for (const value of values) select.add(new Option(field === 'kind' ? (KIND_LABEL[value] || value) : value, value));
-    select.value = held; select.dataset.options = key;
-  }
   PDFUI.notesRendered = (panel, total) => {
-    noteOptions(commentKind, 'kind', 'All types'); noteOptions(commentAuthor, 'author', 'All authors');
-    noteOptions(commentColor, 'color', 'All colors');
-    const count=NOTES.filteredTop.length,index=NOTES.filteredTop.findIndex(a=>a.xref===NOTES.sel);
-    noteFilters.querySelector('#comment-filter-count').textContent = `${count} / ${total} ${NOTES.complete ? 'threads' : 'loaded threads (incomplete)'}${index>=0?' · result '+(index+1):''}${NOTES.drafts.size ? ' · drafts kept visible' : ''}`;
-    for(const id of ['comment-previous','comment-next'])noteFilters.querySelector('#'+id).disabled=!count;
+    noteFilters.querySelector('#comment-filter-count').textContent = `${total} ${NOTES.complete ? 'threads' : 'loaded threads (incomplete)'}${NOTES.drafts.size ? ' · drafts kept visible' : ''}`;
     if(noteFilters.parentElement!==panel.querySelector('.nhead'))panel.querySelector('.nhead').append(noteFilters);
-    noteFocus?.focus({preventScroll:true}); noteFocus = null;
   };
 
   let checkedRecovery = false;
@@ -913,7 +827,7 @@ function visiblePageChoice(viewport, candidates, fallback) {
     ['text-toggle', 'edit'], ['formula-toggle', 'edit'], ['stylegroup', 'edit'],
     ['organize-pages', 'organize'], ['select-pages', 'organize'], ['rot-l', 'organize'], ['rot-r', 'organize'], ['del', 'organize'],
     ['move-earlier', 'organize'], ['move-later', 'organize'],
-    ['export-compact', 'organize'], ['recover-drafts', 'organize'],
+    ['recover-drafts', 'organize'],
   ];
   const extra = [];
   let current = 'annotate', switching = false, signature = '', frame = 0;
@@ -1023,7 +937,7 @@ function visiblePageChoice(viewport, candidates, fallback) {
   globalThis.PDFUI.setWorkspace = setWorkspace;
   globalThis.PDFUI.toolsChanged = () => schedule(true);
   // A later controller (UI-04's Organize grid) adds its own tool unit here.
-  globalThis.PDFUI.addTool = (id, ws, beforeId = 'export-compact') => {
+  globalThis.PDFUI.addTool = (id, ws, beforeId = 'recover-drafts') => {
     const at = ORDER.findIndex(([name]) => name === beforeId);
     if (at >= 0) ORDER.splice(at, 0, [id, ws]); else extra.push([id, ws]);
     schedule(true);
