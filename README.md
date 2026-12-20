@@ -18,7 +18,7 @@ The table interface is based on
   rotate, reorder or delete pages. Every change is written to a new, verified
   copy; the original PDF is never modified.
 
-This is version **0.3.2**.
+This is version **0.3.3**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-0.3.2-darwin-arm64.vsix
+code --install-extension data-file-viewer-0.3.3-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -413,12 +413,9 @@ the author's setting. A PDF that needs a password to open is not supported yet.
 Page navigation, zoom (buttons, percentage entry, trackpad), page thumbnails,
 text selection and copying, and a list of the document's comments.
 
-**Outline.** Shows the PDF's own bookmarks, the detected contents page or
-headings inferred from the text. **Detect headings** analyses the text;
-uncertain candidates are marked for review and can be included or left out, and
-a filter narrows long outlines. Scanned pages without text need text
-recognition first. Detected headings are navigation aids, never edits to the
-PDF's bookmarks, and may miss or misread some headings.
+**Outline.** Shows the PDF's own bookmarks or automatically detects headings
+from its text. Detected headings may miss or misread some headings. Scanned
+pages without a text layer cannot be analysed.
 
 **Search** (Command-F) can be limited to **Text**, **Headings** or **Comments**, with
 case-sensitive and whole-word options. Heading search uses the detected outline and
@@ -427,23 +424,33 @@ searching formula sources is unsupported.
 
 ### Annotate
 
-The marking menu applies Yellow, Green, Blue, Pink, Purple, Underline or
-Strikethrough to the selected text. **Add note** attaches a note to a selected
-passage; notes can be edited and deleted. Existing drawing comments in a PDF are kept as they are.
+The marking menu highlights, underlines or strikes through selected text. Use
+its colour palette for highlights and notes. **Add note** attaches a note to
+a selection, or lets you click a location on the page. The comments panel
+lists notes and marks and supports editing or deletion.
+
+Use **Shapes**, **Sketch** or **Text box**, then drag on the page. The shapes
+menu includes rectangles, ovals, lines, arrows and callouts. Use the colour
+and thickness controls to choose their appearance. Select a drawing to move
+or resize it. Rectangles, ovals and polygons support changing their interior
+fill. Text boxes and callouts currently support ASCII text.
 
 ### Edit
 
 - **Paragraphs:** turn on **Edit Text** and click a paragraph to change it on
   the page. Its lines are wrapped again in the document's own font, with a
   preview before you apply. Formulas inside the text move as one piece, and
-  links and underlines go with their words. A paragraph that would grow taller
-  asks for permission first. When the document's font lacks a letter, Inter
-  Regular is offered and used only if you accept it.
+  links and underlines go with their words. Allow the paragraph to grow taller
+  when it needs extra rows. If objects below it must move, **Make room below**
+  prepares a preview of the affected area. The operation stays in the same
+  column and page, up to the bottom margin. It can extend an isolated plain
+  rectangular text box. Apply commits the edit and movement in one undo step.
+  When a supported font lacks a letter, a font offer may be shown.
 - **Lines:** text that is not part of a paragraph opens as a single line. The
   rest of the line moves with a changed word, and text in another column stays.
   A full line closes up its word spaces slightly; a heading or other line on its
-  own can also grow into the empty space beside it. A centred title grows to the
-  right, so it can end up slightly off-centre.
+  own can also grow into the empty space beside it. Recognised centred and
+  right-aligned rows keep their alignment.
 - **Edit this line only** appears when a paragraph edit is refused. It changes
   that line and leaves the rest of the paragraph where it is.
 - **Style:** bold, italic and colour apply to selected text where the document's
@@ -461,7 +468,7 @@ passage; notes can be edited and deleted. Existing drawing comments in a PDF are
 ### Document
 
 - **Word count:** one click in **Annotate** shows the number of words in the
-  selection, or in the whole document.
+  document's text layer.
 
 ### Formulas
 
@@ -570,7 +577,7 @@ cargo test --manifest-path native/Cargo.toml --offline --locked --release --work
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.3.2-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.3.3-darwin-arm64.vsix
 ```
 
 The PDF engine is pinned in one place: `engine.commit` in

@@ -42,7 +42,7 @@ export const RELEASED_STAGES = new Set<number>([1, 2, 3, 4, 5]);
 export const TOOL_STAGES: Record<string, { stage: number; ops: string[]; tools: string }> = {
   formula: { stage: 1, ops: ['formula.insert', 'formula.replace', 'list_formulas', 'analyze_formula', 'prepare_formula'], tools: '#formula-insert,#formula-edit,#formula-toggle' },
   formula_source: { stage: 1, ops: ['formula.replace_pdftex'], tools: '' },
-  drawing: { stage: 3, ops: ['annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review'], tools: '' },
+  drawing: { stage: 3, ops: ['annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review'], tools: '#shapes-tools' },
   bookmarks: { stage: 3, ops: ['bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote'], tools: '' },
   links: { stage: 3, ops: ['link.add', 'link.set', 'link.delete'], tools: '' },
   header_footer: { stage: 4, ops: ['page.header_footer', 'page.remove_header_footer'], tools: '' },

@@ -33,7 +33,8 @@ const opt = n => { const i = args.indexOf(n); return i < 0 ? undefined : args[i 
 const vsix = path.resolve(args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--pdf' && args[i - 1] !== '--shots') ?? '');
 const timeout = +(process.env.DFV_SMOKE_TIMEOUT_MS || 90000);
 const pdftex = args.includes('--pdftex');
-const FIXTURE = fileURLToPath(new URL(pdftex ? './fixtures/pdftex_paragraph.pdf' : './fixtures/unicode.pdf', import.meta.url));
+const below = args.includes('--below');
+const FIXTURE = fileURLToPath(new URL(below ? './fixtures/paragraph_below.pdf' : pdftex ? './fixtures/pdftex_paragraph.pdf' : './fixtures/unicode.pdf', import.meta.url));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const sha = async f => createHash('sha256').update(await fs.readFile(f)).digest('hex');
 const results = [];
@@ -44,12 +45,15 @@ const step = async (name, fn) => { try { report(name, 'PASS', await fn() ?? '');
 const READER = `import sys,json,pymupdf
 d=pymupdf.open(sys.argv[1]);p=d[0]
 print(json.dumps({"pages":len(d),"rect":list(p.rect),"text":"".join(q.get_text() for q in d),
+ "links":[list(l["from"]) for l in p.get_links()], "images":[list(i["bbox"]) for i in p.get_image_info()],
+ "notes":[list(a.rect) for a in p.annots() or []],
  "lines":[[round(l["bbox"][0],1),round(l["bbox"][1],1),"".join(s["text"] for s in l["spans"]),l["spans"][0]["font"]] for b in p.get_text("dict")["blocks"] for l in b.get("lines",[])]}))`;
 const python = process.env.DFV_PYTHON || '/Users/macc/miniforge3/envs/myproject/bin/python3';
 const readPdf = f => JSON.parse(execFileSync(python, ['-I', '-c', READER, f], { stdio: ['ignore', 'pipe', 'pipe'] }).toString());
 
 const OLD2 = 'This source face stays exact.', FOOTER = pdftex ? 'A second short line stays untouched.' : 'Unrelated footer stays unchanged.';
-let NEW = 'Own font İstanbul sigma σ café paragraph now carries a noticeably longer sentence that has to wrap onto several more lines than before.';
+const BELOW_NEW = 'aaaa bbbb cccc dddd eeee ffff gg aaaa bbbb cccc dddd eeee fff aaaa bbbb cccc dddd eeee fff aaaa bbbb pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz';
+let NEW = below ? BELOW_NEW : 'Own font İstanbul sigma σ café paragraph now carries a noticeably longer sentence that has to wrap onto several more lines than before.';
 
 async function main() {
   const manifest = vsixManifest(vsix);
@@ -61,7 +65,7 @@ async function main() {
   const src = path.join(ws, 'para.pdf'), out = path.join(ws, 'para_edited.pdf');
   samplePdf(src, opt('--pdf') ?? FIXTURE);
   const baseline = await sha(src), before = readPdf(src);
-  assert.ok(pdftex ? before.lines.length > 3 : before.lines.some(l => l[2] === OLD2), `fixture lacks the expected paragraph; pass --pdf with a compatible fixture`);
+  assert.ok(below ? before.lines.some(l => l[2] === "below one") : pdftex ? before.lines.length > 3 : before.lines.some(l => l[2] === OLD2), `fixture lacks the expected paragraph; pass --pdf with a compatible fixture`);
   await fs.writeFile(path.join(user, 'User', 'settings.json'), JSON.stringify({
     'workbench.startupEditor': 'none', 'security.workspace.trust.enabled': false, 'extensions.autoUpdate': false,
     'extensions.ignoreRecommendations': true, 'update.mode': 'none', 'telemetry.telemetryLevel': 'off',
@@ -117,6 +121,10 @@ async function main() {
       const kind = (await f.locator('#editor .iptext').count()) ? 'in-place' : 'panel';
       assert.equal(kind, 'in-place', 'the qualified own-font paragraph must expose on-page editing geometry');
       const text = await f.locator('#editor .iptext').innerText();
+      if (below) {
+        assert.ok(text.includes('aaaa bbbb') && !text.includes('below one'), 'only the first paragraph is offered');
+        return 'first paragraph selected';
+      }
       assert.ok(pdftex ? text.includes('Typesetting') && text.includes('final prize.') : text.includes('Own font') && text.includes(OLD2), `paragraph text: ${JSON.stringify(text)}`);
       if (pdftex) NEW = text.replace(/\s+/g, ' ').trim() + ' The quick brown fox jumps over the lazy dog.'.repeat(3);
       const family = await waitFor('document font loads inside the packaged webview', async () => f.evaluate(async sample => {
@@ -131,7 +139,7 @@ async function main() {
       return `${kind} editor, loaded document font ${family}, ${text.split('\n').length}-line paragraph ${JSON.stringify(text)}`;
     });
 
-    await step('P2b a paragraph that cannot fit offers this line only', async () => {
+    if (!below) await step('P2b a paragraph that cannot fit offers this line only', async () => {
       const line = f.locator('#ipline');
       assert(await line.isHidden(), 'line editing is offered only after a refusal');
       await f.locator('#editor .iptext').fill(' The quick brown fox jumps over the lazy dog.'.repeat(60).trim());
@@ -167,6 +175,15 @@ async function main() {
         assert.notEqual(await f.locator('.ippreview').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)', 'The original paragraph must stay covered while growth is refused');
         await f.locator('#ipgrowbox').check();
       }
+      if (below) {
+        await waitFor('make room offered', () => f.locator('#ipmovebelow').isVisible(), 20000);
+        assert(await f.locator('#ipsave').isDisabled());
+        assert.equal(await f.evaluate(() => S.revision), 0);
+        await f.locator('#ipmovebelow').click();
+        await waitFor('move preview', () => f.evaluate(() => S.draft?.result?.moved_below?.height > 0 && S.draft.readyGen === S.draft.gen), 20000);
+        const covers = await f.evaluate(() => { const r = S.draft.result; return r.moved_below.box.every((v, i) => i < 2 ? r.preview.box[i] <= v : r.preview.box[i] >= v); });
+        assert(covers, 'preview covers all moved objects');
+      }
       await waitFor('Apply enabled (prepared preview matches the draft)', async () => !(await f.locator('#ipsave').isDisabled()), 20000)
         .catch(async () => { const diagnostics = await f.evaluate(() => ({ draft: typeof S === 'undefined' ? null : S.draft && { mode:S.draft.mode, kind:S.draft.kind, gen:S.draft.gen, ready:S.draft.readyGen, refusal:S.draft.refusal, token:S.draft.token }, clicks:window.__pdfEditClicks, refusals:window.__pdfEditRefusals })); throw new Error(`Apply stayed disabled: ${JSON.stringify(diagnostics)}; status: ${await f.locator('.ipstatus').innerText().catch(() => '')}`); });
       assert.equal(await f.evaluate(() => S.draft.text()), NEW, 'the editable source must be the text typed into this paragraph');
@@ -176,6 +193,13 @@ async function main() {
       const state = await f.evaluate(() => ({ revision:S.revision, undo:UNDO.state, clicks:window.__pdfEditClicks, refusals:window.__pdfEditRefusals }));
       assert.equal(state.revision, 1, 'Apply must publish a real document edit');
       return `in-place Apply; revision ${state.revision}, dirty ${state.undo?.dirty}`;
+    });
+
+    if (below) await step('undo and redo the single expanded paragraph edit', async () => {
+      await f.locator('#undo').click();
+      await waitFor('undo revision', () => f.evaluate(() => S.revision === 2));
+      await f.locator('#redo').click();
+      await waitFor('redo revision', () => f.evaluate(() => S.revision === 3));
     });
 
     await step('P4 paragraph edit marks the VS Code tab dirty', async () => { await waitFor('dirty tab', async () => isDirty('para.pdf')); });
@@ -193,6 +217,27 @@ async function main() {
       const e = readPdf(out);
       assert.equal(await sha(src), baseline, 'original sha256 changed');
       const flat = s => s.replace(/\s+/g, ' ').trim();
+      if (below) {
+        const names = ['below one', 'below two', 'caption', 'right top', 'right low', 'page 1'];
+        const line = (d, t) => d.lines.find(l => l[2] === t);
+        const body = e.lines.filter(l => !names.includes(l[2])).sort((a,b) => a[1]-b[1]);
+        assert.equal(flat(body.map(l => l[2]).join(' ')), NEW);
+        const dy = line(e, 'below one')[1] - line(before, 'below one')[1];
+        assert(dy > 0, 'lower rows move down');
+        for (const t of names.slice(0,3)) assert(Math.abs(line(e,t)[1] - line(before,t)[1] - dy) < 0.2);
+        for (const t of names.slice(3)) assert.deepEqual(line(e,t),line(before,t));
+        for (const field of ['links','images','notes']) {
+          assert.equal(e[field].length,before[field].length);
+          assert(e[field].length > 0);
+          for (let j=0;j<e[field].length;j++) for (let i=0;i<4;i++) assert(Math.abs(e[field][j][i]-before[field][j][i]-(i%2?dy:0))<0.2);
+        }
+        assert.deepEqual(e.rect,before.rect);
+        execFileSync(codeCli(), [...profileArgs, '-r', out], { stdio: 'pipe', timeout: 30000 });
+        await waitFor('export reopened in viewer', async () => {
+          for (const frame of page().frames()) if (await frame.evaluate(() => typeof S !== 'undefined' && S.doc?.name === 'para_edited.pdf' && !!document.querySelector('#page-0 img')).catch(() => false)) return true;
+        });
+        return `lower text, link, image and note moved ${dy.toFixed(1)} points; other column and footer match`;
+      }
       const body = e.lines.filter(l => l[2] !== FOOTER);
       assert.equal(flat(body.map(l => l[2]).join(' ')), NEW, `paragraph text differs: ${JSON.stringify(body.map(l => l[2]))}`);
       if (!pdftex) assert.ok(!e.text.includes(OLD2), 'old second line still present');
@@ -204,7 +249,7 @@ async function main() {
       assert.deepEqual(e.rect, before.rect, 'page size changed'); assert.equal(e.pages, before.pages, 'page count changed');
       return `in-place editor; ${body.length} lines now: ${JSON.stringify(body.map(l => l[2]))}`;
     });
-    for (const separate of pdftex ? [] : [false, true]) {
+    for (const separate of (pdftex || below) ? [] : [false, true]) {
       const markerName = separate ? 'marker_separate.pdf' : 'markers.pdf';
       const expectedText = separate ? 'Separately positioned body.' : 'Numbered source item.';
       const markerSource = path.join(ws, markerName), markerOut = path.join(ws, markerName.replace('.pdf', '_edited.pdf'));

@@ -3,7 +3,7 @@
   "displayName": "Data File Viewer",
   "description": "Browse and query DuckDB, Parquet, CSV, Arrow, SQLite, Excel (including .xlsb, .ods, .xls and password-protected workbooks, read-only), Stata and kdb+ data in VS Code. Scroll large results, inspect workbook formulas, plot and reduce large series, add calculated columns with SQL and save them into CSV, Parquet and Arrow files, copy results as LaTeX tables, and edit supported cells with Safe Mode backups. Includes a read-only MATLAB Level-5 and v7.3 browser and a PDF viewer with heading outline, scoped search, bounded text editing and verified-copy export. macOS Apple silicon.",
   "publisher": "cenker-local",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -267,7 +267,7 @@
     "test:fuzz": "tsc -p tsconfig.test.json && node test/fuzz.cjs",
     "test:resources": "tsc -p tsconfig.test.json && node --test --test-timeout=600000 \"out-test/test/resources/*.test.js\"",
     "test:package": "node test/package.cjs",
-    "test:pdf-ui": "node test/pdfFormulaUi.cjs media/pdf/web/static",
+    "test:pdf-ui": "node test/pdfFormulaUi.cjs media/pdf/web/static && node test/pdfDrawingUi.cjs",
     "test:upstream-drift": "node --test test/upstreamDrift.test.mjs && node test/upstreamDrift.mjs",
     "stress": "tsc -p tsconfig.test.json && node out-test/test/stress/run_stress.js",
     "stress:foreign": "python3 test/stress/foreign/build_corpus.py",

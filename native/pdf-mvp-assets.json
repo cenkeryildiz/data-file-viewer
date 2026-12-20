@@ -3,7 +3,7 @@
   "scope": "0.3.0 candidate: integrated PDF engine (37 apply_edit kinds; stage P1 formula and paragraph tools released, P2-P5 gated in src/pdfHost.ts)",
   "engine": {
     "branch": "work/dfv-integration-20261125",
-    "commit": "96e21692a0efe4985d845bf2a65f685af5256e01",
+    "commit": "b15d493561cb8fc89e33d7c7041d29a5ae752bf1",
     "update": "scripts/stage-vsix.sh build-pdf <commit> --repin (the one place the engine pin changes)"
   },
   "provenance": {
@@ -59,8 +59,8 @@
   "files": [
     {
       "path": "bin/dfv-pdf",
-      "bytes": 14064608,
-      "sha256": "0b6feae7c6db0d9cab685b61ba7482e90f33edd884124908adb1f23d3b4942f0"
+      "bytes": 14198864,
+      "sha256": "d161880a32c149dbef10b775b05dcfdb3de7920a54eb54f0a62938b9bd3cc51e"
     },
     {
       "path": "licenses/OFL-Inter.txt",
@@ -79,8 +79,8 @@
     },
     {
       "path": "web/static/editorTransport.js",
-      "bytes": 12296,
-      "sha256": "5ad9ecf557f76ae0202ff8073a5c360e92d1fdba144f5c9887682f52cee654f2"
+      "bytes": 12515,
+      "sha256": "b9dd75178eec160b87f70b19340c281e796cee6e695b35f9d1ce6f67b04b9ade"
     },
     {
       "path": "web/static/index.html",
@@ -99,8 +99,8 @@
     },
     {
       "path": "web/static/viewer.js",
-      "bytes": 243272,
-      "sha256": "524df74670706edeacde488e8d3b90279d6dfc8e7d0e3e871741e848ffa4e6de"
+      "bytes": 244154,
+      "sha256": "e8b8a3582ea374e2403658c5b072c90f50423977190f0a0b33d1d02d611f5886"
     },
     {
       "path": "web/static/viewerDraftRecovery.js",

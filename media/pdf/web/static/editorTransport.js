@@ -143,6 +143,11 @@ const EditorTransport = (() => {
     get_font: { kind: "resource", path: (p) => `/api/font/${p.xref}?${version(p.v)}` },
   };
 
+  // These drawing operations are implemented by the native host only.
+  if (globalThis.dfvRequest) {
+    for (const op of ["annot.draw", "annot.move", "annot.resize", "annot.style"]) OPS[op] = { kind: "change" };
+  }
+
   function entry(op) {
     const e = Object.prototype.hasOwnProperty.call(OPS, op) ? OPS[op] : null;
     if (!e) throw new Error(`Unknown engine operation: ${op}`);

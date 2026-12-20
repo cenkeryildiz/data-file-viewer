@@ -2494,6 +2494,7 @@ async function openInPlace(pageIndex, x, y, probe) {
     <span class="ipstatus"></span>
     <button class="ebtn ghost hidden" id="ipgoto" type="button">Show</button>
     <label class="ipgrow hidden"><input type="checkbox" id="ipgrowbox"> allow it to grow taller</label>
+    <button class="ebtn hidden" id="ipmovebelow" type="button" title="Preview moving items below this paragraph">Make room below</button>
     <button class="ebtn ghost hidden" id="ipline" type="button" title="Leave the rest of the paragraph where it is">Edit this line only</button>
     ${probe.marker ? `<button class="ebtn ghost" id="edemark">Remove the ${escapeHtml(probe.marker.kind)}</button>` : ""}
     <span class="ipspacer"></span>
@@ -2536,8 +2537,14 @@ async function openInPlace(pageIndex, x, y, probe) {
   wireSource(ed, source, bar);
   bar.querySelector("#ipgrowbox").addEventListener("change", (ev) => {
     ed.grow = ev.target.checked;
+    ed.moveBelowText = null;
     draftChanged(ed, 0);
   });
+  bar.querySelector("#ipmovebelow").onclick = () => {
+    if (ed.answered !== ed.gen || !ed.refusal?.canMoveBelow) return;
+    ed.moveBelowText = ed.text();
+    draftChanged(ed, 0);
+  };
 
   // What Apply commits, from the bar or from a transition (requestEditorTransition).
   ed.apply = () => sendEdit("commit_edit", { token: ed.token, ...fallbackAccept(ed) });
@@ -2649,6 +2656,7 @@ function showDraft(ed, v) {
   const growing = ed.refusal?.code === "growth_needs_permission" || ed.grow;
   bar.querySelector(".ipgrow").classList.toggle("hidden", !growing);
   bar.querySelector("#ipgrowbox").checked = ed.grow;
+  bar.querySelector("#ipmovebelow").classList.toggle("hidden", !ed.refusal?.canMoveBelow || ed.answered !== ed.gen || ed.pending);
   // A paragraph that cannot be rewritten can still have this one line changed.
   bar.querySelector("#ipline").classList.toggle("hidden", latex || !ed.refusal?.code?.startsWith("paragraph_"));
   status.classList.toggle("bad", !!ed.refusal);
@@ -3202,7 +3210,7 @@ const PREPARE_DELAY = 250;
 let draftSeq = 0;
 
 function newDraft(at) {
-  return { mode: "text", editor: `${REQUEST_TAG}.${++draftSeq}`, grow: false, gen: 0, readyGen: -1,
+  return { mode: "text", editor: `${REQUEST_TAG}.${++draftSeq}`, grow: false, moveBelowText: null, gen: 0, readyGen: -1,
            token: null, result: null, layout: null, refusal: null, pending: false,
            composing: false, closed: false, ctrl: null, timer: 0,
            render: () => {}, ...at };
@@ -3217,6 +3225,7 @@ function startComposition(ed) {
 }
 
 function draftChanged(ed, delay = PREPARE_DELAY) {
+  if (ed.moveBelowText !== null && ed.moveBelowText !== ed.text()) ed.moveBelowText = null;
   ed.gen++;
   ed.render();
   schedulePrepare(ed, delay);
@@ -3263,6 +3272,7 @@ async function runPrepare(ed) {
                    ...(ed.editor ? { editor: ed.editor, generation: gen } : {}) };
   const body = ed.body ? ed.body(common)
     : { page: ed.page, new_text: ed.text(), allow_growth: ed.grow,
+        ...(ed.moveBelowText !== null && ed.moveBelowText === ed.text() ? { allow_move_below: true } : {}),
         mode: ed.mode || "text", ...common,
         ...(ed.block ? { block: ed.block } : { x: ed.x, y: ed.y }) };
   let r = null, err = null;
@@ -3286,6 +3296,7 @@ async function runPrepare(ed) {
   if (err) {
     ed.result = null;
     ed.refusal = { message: explain(err), code: err.code, offers: err.body?.offers || [],
+                   canMoveBelow: err.body?.details?.can_move_below === true,
                    ranges: sourceRanges(err.body) };
     if (err.body?.layout) ed.layout = err.body.layout;
     if (err.code === "renderer_unavailable") mathUnavailable(err);
@@ -4116,7 +4127,10 @@ async function refreshUndo() {
   try {
     st = await api("get_state", {}, { priority: "edit" });
   } catch {
-    if (ticket === UNDO.asked) { UNDO.state = null; syncUndo(); globalThis.PDFUI?.syncSaveStatus?.(); }
+    if (ticket === UNDO.asked) {
+      if (UNDO.state?.document_id !== S.doc?.doc || UNDO.state?.revision !== S.revision) UNDO.state = null;
+      syncUndo(); globalThis.PDFUI?.syncSaveStatus?.();
+    }
     return;
   }
   if (ticket === UNDO.asked) takeUndo(st);

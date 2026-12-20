@@ -1,0 +1,54 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Dests 8 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Annots [5 0 R 6 0 R] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 0 /LastChar 255 /Widths [500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 ] >> >> /XObject << /Im 7 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 427 >>
+stream
+BT /F1 12 Tf 14 TL 20 250 Td (aaaa bbbb cccc dddd eeee ffff gg) Tj T* (aaaa bbbb cccc dddd eeee fff) Tj T* (aaaa bbbb cccc dddd eeee fff) Tj T* (aaaa bbbb) Tj ET
+BT /F1 12 Tf 20 186 Td (below one) Tj 0 -14 Td (below two) Tj ET
+q 40 0 0 30 20 120 cm /Im Do Q
+0.5 w 20 112 m 120 112 l S
+BT /F1 12 Tf 20 96 Td (caption) Tj ET
+BT /F1 12 Tf 260 250 Td (right top) Tj 0 -64 Td (right low) Tj ET
+BT /F1 10 Tf 190 20 Td (page 1) Tj ET
+
+endstream
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Link /Rect [20 183 80 196] /Border [0 0 0] /Dest [3 0 R /XYZ 20 250 null] >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Text /Rect [100 170 118 188] /Contents (note) /C [1 1 0] /F 4 >>
+endobj
+7 0 obj
+<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>
+stream
+€
+endstream
+endobj
+8 0 obj
+<< /below [3 0 R /XYZ 20 200 null] /top [3 0 R /XYZ 20 270 null] /fit [3 0 R /FitH 150] >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000071 00000 n 
+0000000128 00000 n 
+0000001439 00000 n 
+0000001917 00000 n 
+0000002035 00000 n 
+0000002141 00000 n 
+0000002285 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+2391
+%%EOF

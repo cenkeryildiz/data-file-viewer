@@ -176,7 +176,7 @@ async function main() {
       }));
       await closeFinder();
       for (const [workspace, tools] of [
-        ['annotate', ['#word-count-tool']],
+        ['annotate', ['#shapes-tools', '#word-count-tool']],
         ['edit', ['#redact-tool']],
         ['organize', ['#clear-details', '#cleanup-recoveries']],
       ]) {
@@ -234,6 +234,32 @@ async function main() {
     });
 
     // ---- annotate ----
+    await run('draw, resize and undo a shape', async () => {
+      await tab('annotate'); await $('#page-number').fill('1'); await $('#page-number').press('Enter');
+      await $('#page-0').scrollIntoViewIfNeeded();
+      await until('page 1 image', () => F.evaluate(() => !!document.querySelector('#page-0 img, #page-0 canvas')));
+      await clickTool('#shape-menu-toggle');
+      await $('#shape-pop').getByRole('menuitemradio', { name: 'Rectangle', exact: true }).click();
+      const b = await $('#page-0').boundingBox();
+      const m = page().mouse, at = (x, y) => [b.x + x * b.width / PW, b.y + y * b.height / PH];
+      await m.move(...at(100, 160)); await m.down(); await m.move(...at(220, 220), { steps: 6 }); await m.up();
+      await until('rectangle verified', async () => /1 verified edit/.test(await text('#editinfo')));
+      await $('.shape-sel .shape-h[data-h="se"]').waitFor();
+      await clickTool('#shape-fill');
+      await $('#shape-pop').getByRole('menuitemradio', { name: 'Green', exact: true }).click();
+      await until('fill verified', async () => /2 verified edits/.test(await text('#editinfo')));
+      await $('.shape-sel .shape-h[data-h="se"]').waitFor();
+      const handle = await $('.shape-sel .shape-h[data-h="se"]').boundingBox();
+      await m.move(handle.x + handle.width / 2, handle.y + handle.height / 2); await m.down();
+      await m.move(...at(260, 250), { steps: 5 }); await m.up();
+      await until('resize verified', async () => /3 verified edits/.test(await text('#editinfo')));
+      await openNotes(); await until('drawing listed', async () => (await $('#notes .note').count()) === 1);
+      await $('#undo').click(); await until('resize undone', async () => /2 verified edits/.test(await text('#editinfo')));
+      await $('#undo').click(); await until('fill undone', async () => /1 verified edit/.test(await text('#editinfo')));
+      await $('#undo').click(); await until('drawing undone', async () => /No edits/.test(await text('#editinfo')) && (await $('#notes .note').count()) === 0);
+      return 'rectangle created, filled, resized, listed and all edits undone';
+    });
+
     await run('Preview palette and markup styles', async () => {
       await tab('annotate'); await $('#page-number').fill('1'); await $('#page-number').press('Enter'); await sleep(400);
       for (const [selector, kind] of [
