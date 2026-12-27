@@ -11,7 +11,7 @@ import { createPdfHost, formulaTools, RELEASED_STAGES, TOOL_STAGES, unreleasedTo
 const BIN = process.env.DFV_PDF_BIN;
 const skip = !BIN || !existsSync(BIN) ? 'set DFV_PDF_BIN to the dfv-pdf binary' : false;
 const uri = (p: string) => vscodeStub.Uri.file(p) as any;
-const EXPOSED = ['annot.note', 'page.rotate', 'text.reflow', 'annot.draw', 'bookmark.add', 'link.set', 'page.watermark', 'privacy.redact'];
+const EXPOSED = ['annot.note', 'page.rotate', 'text.reflow', 'annot.draw', 'privacy.redact'];
 
 function tinyPdf(): Buffer {
   const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',

@@ -1,0 +1,8 @@
+[package]
+name = "dfv-pdf-quartz"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Draws PDF pages with macOS's own PDFKit, for display only. Opens nothing on other platforms."

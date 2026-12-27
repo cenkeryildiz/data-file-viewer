@@ -301,7 +301,7 @@ const PDFSearch = (() => {
       message.textContent = statusText(st);
       finder.querySelector("#find-previous").disabled = finder.querySelector("#find-next").disabled = !st.matches.length;
       finder.querySelector("#find-position").textContent = st.matches.length && st.current >= 0
-        ? `${st.current + 1} / ${st.matches.length}${st.status === "truncated" ? "+" : ""} matches` : "";
+        ? `${st.current + 1} of ${st.matches.length}${st.status === "truncated" ? "+" : ""} matches` : "";
       // Browsing another result page must not move the selected match. Follow
       // selection only when it changes, including the first match of a new search.
       const current = st.matches[st.current] ?? null;

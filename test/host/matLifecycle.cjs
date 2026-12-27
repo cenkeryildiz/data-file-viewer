@@ -13,7 +13,7 @@ const { chromium } = require('playwright');
   const executable = vscodeExecutable();
   // An unset input resolves to its documented default; a missing default fails loudly.
   const defaults = { DFV_PYTHON: '/Users/macc/miniforge3/envs/myproject/bin/python', DFV_MAT_WORKER: '/Users/macc/dfv-resume-20261103-target/debug/dfv-mat',
-    DFV_MAT_FIXTURE: '/Users/macc/dfv-xlsx-resume-20261103/native/crates/mat/tests/fixtures/native_v7.mat' };
+    DFV_MAT_FIXTURE: require('node:path').resolve(__dirname, '../..') + '/native/crates/mat/tests/fixtures/native_v7.mat' };
   for (const [key, value] of Object.entries(defaults)) { process.env[key] ||= value; await fs.access(process.env[key]).catch(() => assert.fail(`${key} does not name an existing input: ${process.env[key]}`)); }
   assert.ok(process.env.DFV_EXTENSION_DEVELOPMENT_PATH, 'DFV_EXTENSION_DEVELOPMENT_PATH is required (the unpacked extension under test)');
   assert.ok(!process.env.DFV_VSIX, 'no VSIX mode');
@@ -47,7 +47,7 @@ const { chromium } = require('playwright');
     child.on('error', e => console.error(e.message));
     await wait('Code CDP', async () => { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 750 }); return true; } catch { return false; } }, 30000);
     const page = await wait('workbench page', () => browser.contexts()[0]?.pages().at(-1)); page.setDefaultTimeout(12000);
-    const cli = process.platform === 'darwin' ? path.resolve(executable, '../../Resources/app/out/cli.js') : path.join(path.dirname(executable), 'resources/app/out/cli.js');
+    const cli = process.platform === 'darwin' ? path.resolve(executable.replace(/^.*hidden-code\.sh$/, '/Applications/Visual Studio Code.app/Contents/MacOS/Code'), '../../Resources/app/out/cli.js') : path.join(path.dirname(executable), 'resources/app/out/cli.js');
     const open = file => execFileSync(executable, [cli, '--user-data-dir', user, '--extensions-dir', extensions, '--reuse-window', file], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 15000, stdio: 'pipe' });
     const tab = name => page.locator('.tab').filter({ hasText: name }).first().click();
     const closeTab = async name => { await tab(name); await page.keyboard.press(process.platform === 'darwin' ? 'Meta+W' : 'Control+W'); };

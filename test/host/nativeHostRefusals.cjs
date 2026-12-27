@@ -8,7 +8,7 @@ const path = require('node:path');
 const { launch } = require('./nativeHostHarness.cjs');
 const { xlsxFile } = require('../../out-test/test/stress/generators/_write');
 
-const DTA = process.env.DFV_DTA_FIXTURE || '/Users/macc/dfv-xlsx-resume-20261103/native/crates/dta/tests/fixtures/v118-le.dta';
+const DTA = process.env.DFV_DTA_FIXTURE || require('node:path').resolve(__dirname, '../..') + '/native/crates/dta/tests/fixtures/v118-le.dta';
 
 (async () => {
   await fs.access(DTA).catch(() => assert.fail(`DFV_DTA_FIXTURE does not name an existing Stata fixture: ${DTA}`));

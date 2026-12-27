@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { packedProgram } from '../packedProgram';
 
 export type NativeFeature = 'table' | 'pdf' | 'mat';
 export const MAX_NATIVE_WORKERS = 8;
@@ -21,7 +22,7 @@ export function spawnWorker(feature: NativeFeature, executable: string, args: st
   const worker: { feature: NativeFeature; pid?: number } = { feature };
   workers.add(worker);
   try {
-    const child = spawn(executable, args, options);
+    const child = spawn(packedProgram(executable), args, options);
     let started = false;
     child.once('spawn', () => { started = true; worker.pid = child.pid; });
     child.once('error', () => { if (!started) workers.delete(worker); });

@@ -1,0 +1,50 @@
+[package]
+name = "dfv-pdf-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The pinned pdfcraft crates the port builds on. D4.1 links them but serves nothing from them:
+# the worker advertises no PDF capability until D4.2+ implement and qualify each one.
+[dependencies]
+pdfcraft-cos.workspace = true
+pdfcraft-content.workspace = true
+pdfcraft-model.workspace = true
+pdfcraft-fonts.workspace = true
+pdfcraft-render.workspace = true
+pdfcraft-annot.workspace = true
+pdfcraft-organize.workspace = true
+pdfcraft-redact.workspace = true
+pdfcraft-audit.workspace = true
+pdfcraft-optimize.workspace = true
+pdfcraft-edit.workspace = true
+# pdfcraft-engine (the Session façade) is deliberately absent: it links scripting (boa),
+# signing (ring/rsa/x509), OCR and a cmake build that D0.4 never proved. See the D4.1
+# evidence `facade-evaluation.json` for the recorded pin need.
+dfv-pdf-protocol.workspace = true
+dfv-math = { path = "../math" }
+dfv-pdf-quartz = { path = "../quartz" }
+serde_json.workspace = true
+sha2.workspace = true
+blake2 = "=0.10.6"
+getrandom = "=0.4.3"
+libc.workspace = true
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+png = "=0.18.1"
+base64 = "=0.22.1"
+pdfcraft-filters = { git = "https://github.com/storytold/pdfcraft", rev = "50f261d70c8e199600a82dbaa6912c6fbc4b4612" }
+pdfcraft-forms = { git = "https://github.com/storytold/pdfcraft", rev = "50f261d70c8e199600a82dbaa6912c6fbc4b4612" }
+pdfcraft-a11y = { git = "https://github.com/storytold/pdfcraft", rev = "50f261d70c8e199600a82dbaa6912c6fbc4b4612" }
+skrifa = "=0.44.0"
+chrono = "=0.4.45"
+read-fonts = { version = "=0.41.0", features = ["agl"] }
+hayro = "=0.7.1"
+kurbo = "=0.13.1"
+unicode-normalization = "=0.1.25"
+
+[features]
+# Test-only internal mutation and fault injection for the D4.6 transaction framework.
+# Never a default and never advertised in capabilities; production builds omit it.
+test-mutations = ["dfv-pdf-protocol/test-mutations"]

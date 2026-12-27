@@ -1,0 +1,13 @@
+% Synthetic fixture (no private content): math symbols of Computer Modern fonts that the page gives no text for,
+% inside a paragraph. pdfTeX writes no text map, and the reader names these glyphs from the font program, so the
+% PDF is made in two steps: pdflatex, then an empty /ToUnicode CMap added to the CMSY and CMMI fonts with pypdf
+% (clone the file, add one stream <00>-<ff> with no entries, set it on those font dictionaries, write).
+\documentclass{article}
+\usepackage[paperwidth=420pt,paperheight=500pt,margin=50pt]{geometry}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\begin{document}
+The estimate keeps a steady share, so $a \times b$ stays near $x^{\times} \geq y$ for every value that we study here and a few more words follow in this paragraph so that it needs two rows to be read.\par
+\vspace{60pt}
+A second paragraph holds words that wait before the end of the page and a few more words so the row reaches across the column.\par
+\end{document}

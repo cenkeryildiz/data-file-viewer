@@ -1,0 +1,31 @@
+/* Sidebar tabs "Layers" and "Reading order" (structure.js). */
+.st-panel { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-2, 6px); color: var(--ink); font-size: var(--text-ui, 12px); }
+.st-panel[hidden] { display: none; }
+.st-note { margin: var(--space-2, 6px) 0; font-size: var(--text-meta, 11px); color: var(--ink-dim); }
+.st-dim { color: var(--ink-dim); font-size: var(--text-meta, 11px); white-space: nowrap; }
+.st-list { list-style: none; margin: 0; padding: 0; }
+.st-row { display: flex; align-items: center; gap: var(--space-1, 4px); min-height: var(--control-h, 24px); }
+.st-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.st-row input[type="checkbox"] { flex: 0 0 auto; margin: 0; }
+.st-lock { flex: 0 0 auto; }
+.st-panel button, .st-panel .st-input {
+  font: inherit; color: var(--ink); background: var(--chrome-2); border: 1px solid var(--control-line, var(--line)); border-radius: var(--radius, 2px);
+}
+.st-panel button { min-height: var(--control-h, 24px); padding: var(--space-1, 4px) var(--space-2, 6px); cursor: pointer; }
+.st-panel button:hover:not(:disabled) { background: var(--hover); }
+.st-panel button:disabled { color: var(--ink-disabled); background: var(--disabled-bg); cursor: default; }
+.st-panel button:focus-visible, .st-panel .st-input:focus-visible, .st-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.st-input { box-sizing: border-box; width: 100%; min-height: var(--control-h, 24px); padding: var(--space-1, 4px) var(--space-2, 6px); }
+textarea.st-input { resize: vertical; }
+.st-row .st-input { flex: 1 1 auto; width: auto; min-width: 0; }
+.st-item { display: flex; align-items: baseline; gap: var(--space-1, 4px); min-height: var(--control-h, 24px); padding: 2px 4px; cursor: pointer; border-left: 3px solid transparent; }
+.st-item:hover { background: var(--hover); }
+.st-item.st-sel { border-left-color: var(--focus); background: var(--hover); }
+.st-badge { flex: 0 0 auto; padding: 0 4px; font-size: var(--text-meta, 11px); font-weight: 700; border: 1px solid var(--line); border-radius: 3px; }
+.st-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.st-more { margin: var(--space-2, 6px) 0; }
+.st-editor { display: flex; flex-direction: column; gap: var(--space-2, 6px); margin-top: var(--space-2, 6px); padding-top: var(--space-2, 6px); border-top: 1px solid var(--line); }
+.st-field { display: flex; flex-direction: column; gap: 2px; font-size: var(--text-meta, 11px); }
+.st-actions { display: flex; flex-wrap: wrap; gap: var(--space-1, 4px); }
+.st-list .st-row button { flex: 1 1 auto; text-align: left; overflow-wrap: anywhere; }
+.st-mark { position: absolute; z-index: 5; pointer-events: none; border: 2px solid var(--focus); box-sizing: border-box; }

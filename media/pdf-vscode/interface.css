@@ -127,7 +127,7 @@ body[class*="vscode-"] #workspace-tools:has(#workspace-tools-bar:empty):has(#too
 body[class*="vscode-"] #sidebar { background: var(--chrome); border-color: var(--ui-edge); }
 body[class*="vscode-"] #sidebar.panel-drawer { width: min(var(--left-panel-w), calc(100vw - 48px)) !important; }
 body[class*="vscode-"] .sidebar-head { gap: 0; padding: 0 4px; flex-wrap: nowrap; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--ui-edge); }
-body[class*="vscode-"] #sidebar-tabs { flex-wrap: nowrap; padding: 0; border: 0; border-radius: 0; background: none; }
+body[class*="vscode-"] #sidebar-tabs { flex-wrap: wrap; /* Layers and Reading order would clip in a narrow side bar */ padding: 0; border: 0; border-radius: 0; background: none; }
 body[class*="vscode-"] #sidebar-tabs [role="tab"] {
   flex: 0 1 auto;
   padding: 6px 5px 5px;

@@ -415,6 +415,8 @@ function visiblePageChoice(viewport, candidates, fallback) {
   async function exportDocument() {
     syncSaveStatus();if(!S.doc || saved.busy || saved.pending)return;
     if(unsentDraft() && !confirm('Unapplied text and comment drafts are not included. Export the verified document anyway?'))return;
+    // The Export button is disabled while busy, which drops its focus.
+    const from=document.activeElement;
     const owner=saved;owner.busy='export';owner.error='';syncSaveStatus();
     // PERF-01: pressed -> verified copy written -> its receipt acknowledged.
     const timing=globalThis.PDFPerf?.begin('export');
@@ -437,7 +439,10 @@ function visiblePageChoice(viewport, candidates, fallback) {
       globalThis.PDFPerf?.end(timing,e.unanswered?'no_answer':'refused');
       owner.error=e.unanswered?'Export outcome unconfirmed; inspect the destination before exporting again.':'Export failed: '+explain(e);
       toast(owner.error,'err');
-    } finally {owner.busy=null;syncSaveStatus();}
+    } finally {
+      owner.busy=null;syncSaveStatus();
+      if(from?.isConnected && (!document.activeElement || document.activeElement===document.body))from.focus({preventScroll:true});
+    }
   }
   const previousWatch=NET.watch;
   NET.watch=()=>{previousWatch?.();syncSaveStatus();};
@@ -540,8 +545,14 @@ function visiblePageChoice(viewport, candidates, fallback) {
   finder.querySelector('#outline-clear').onclick = () => { outlineQuery.value = ''; outlinePage = 0; paintOutline(); outlineQuery.focus(); };
   finder.querySelector('#outline-previous').onclick = () => { outlinePage--; paintOutline(); };
   finder.querySelector('#outline-next').onclick = () => { outlinePage++; paintOutline(); };
+  // Escape and Close give focus back to where Find was opened from.
+  let finderFrom = null;
+  finder.addEventListener('close', () => {
+    const held = document.activeElement;
+    if (finderFrom?.isConnected && (!held || held === document.body || finder.contains(held))) finderFrom.focus({preventScroll:true});
+  });
   findButton.onclick = async () => {
-    if (!finder.open) finder.show(); placeFinder(); docSearch.opened(); finder.querySelector('input').focus();
+    if (!finder.open) { finderFrom = document.activeElement; finder.show(); } placeFinder(); docSearch.opened(); finder.querySelector('input').focus();
     const sharedOutline = !!globalThis.PdfOutline && !!globalThis.PDFPanels;
     finder.querySelector('#legacy-outline').hidden = sharedOutline;
     finder.querySelector('#find-outline-open').hidden = !sharedOutline;

@@ -44,7 +44,7 @@ const { chromium } = require('playwright');
     child.on('error', e => console.error(e.message));
     await wait('Code CDP', async () => { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 750 }); return true; } catch { return false; } }, 30000);
     const page = await wait('workbench page', () => browser.contexts()[0]?.pages().at(-1)); page.setDefaultTimeout(12000);
-    const cli = process.platform === 'darwin' ? path.resolve(executable, '../../Resources/app/out/cli.js') : path.join(path.dirname(executable), 'resources/app/out/cli.js');
+    const cli = process.platform === 'darwin' ? path.resolve(executable.replace(/^.*hidden-code\.sh$/, '/Applications/Visual Studio Code.app/Contents/MacOS/Code'), '../../Resources/app/out/cli.js') : path.join(path.dirname(executable), 'resources/app/out/cli.js');
     const open = file => execFileSync(executable, [cli, '--user-data-dir', user, '--extensions-dir', extensions, '--reuse-window', file], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 15000, stdio: 'pipe' });
     const tab = async name => { await page.locator('.tab').filter({ hasText: name }).first().click(); };
     const frame = selector => wait(`frame ${selector}`, async () => { for (const f of page.frames()) if (await f.locator(selector).count().catch(() => 0)) return f; });

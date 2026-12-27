@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const reply = (id, result) => process.stdout.write(JSON.stringify({ protocol_version: 1, request_id: id, result }) + '\n');
 const state = { session_id: 'test-session', revision: 0, dirty: false, layout: 'test-layout', page_count: 1, pid: process.pid };
 let buffer = '';
-let resourceFault, heldMutation;
+let resourceFault, heldMutation, turnedAway = 0;
 // Every edit kind the integrated engine advertises: 0.1.x kinds plus the stage-gated ones (R-GATE).
 const CAPABILITIES = ['annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'page.rotate', 'page.delete', 'page.reorder', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker',
   'formula.insert', 'formula.replace', 'formula.replace_pdftex', 'annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review',
@@ -18,6 +18,7 @@ process.stdin.on('data', chunk => {
     if (fault === 'hold-mutation') { heldMutation = m.request_id; continue; }
     if (m.method === 'cancel_search' && m.params?.resume && heldMutation !== undefined) { reply(heldMutation, { ...state }); heldMutation = undefined; }
     if (fault === 'hang') continue;
+    if (fault === 'reads-full' && turnedAway++ < 3) { process.stdout.write(JSON.stringify({ protocol_version: 1, request_id: m.request_id, error: { code: 'UNAVAILABLE', reason: 'session_reads_full', message: 'Too many reads are pending for this session.' } }) + '\n'); continue; }
     if (fault === 'oversized-partial') { process.stdout.write(Buffer.alloc(8 * 1024 * 1024 + 1, 120)); continue; }
     if (fault === 'oversized-line') { reply(m.request_id, 'x'.repeat(8 * 1024 * 1024)); continue; }
     if (fault === 'malformed-frame') { process.stdout.write('invalid JSON\n'); continue; }

@@ -54,7 +54,7 @@ async function withHost(fn: (h: Awaited<ReturnType<typeof createPdfHost>>, dir: 
   const send = async (op: string, body: any = {}) => { try { return await send0(op, body); } catch (e: any) { if (process.env.DBG) console.log('FAILED', op, JSON.stringify(body)); throw e; } };
   const send0 = async (op: string, body: any = {}) => {
     const info: any = await host.request('get_document_info', {});
-    return host.request(op, { doc: info.doc, ...(op.startsWith('annot.') ? {} : { layout: info.layout }), expected_revision: info.revision, ...body });
+    return host.request(op, { doc: info.doc, ...(op.startsWith('annot.') || op === 'text.insert' ? {} : { layout: info.layout }), expected_revision: info.revision, ...body });
   };
   try { await fn(host, dir, send); } finally { host.dispose(); rmSync(dir, { recursive: true, force: true }); }
 }
@@ -64,8 +64,7 @@ const out = async (h: any, dir: string, name: string) => { const p = join(dir, n
 
 test('stages: capabilities advertise P3-P5 kinds and the search scopes the viewer offers', { skip }, () => withHost(async host => {
   const caps: any = await host.request('get_capabilities', {});
-  for (const kind of ['annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review', 'bookmark.add', 'bookmark.promote', 'link.add', 'link.set', 'link.delete',
-    'page.header_footer', 'page.remove_header_footer', 'page.watermark', 'page.remove_watermark', 'privacy.metadata', 'privacy.remove_hidden'])
+  for (const kind of ['annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review', 'privacy.metadata', 'privacy.remove_hidden'])
     assert.ok(caps.edit_kinds.includes(kind), kind);
   // The viewer's search panel reads capabilities.search; the worker nests it under engine.search and the host hoists it.
   assert.deepEqual(caps.search.scopes, ['text', 'comments', 'headings']);
@@ -136,77 +135,7 @@ test('stages P3: drawing comments as the layer sends them reach the export and a
   assert.ok(kinds.includes('Text'), 'the reply is a Text annotation');
 }));
 
-test('stages P3: bookmarks (add, rename, target, move, open, delete, promote) and links (add, set, delete) read back from the export', { skip }, () => withHost(async (host, dir, send) => {
-  const nav = async () => (await host.request('get_navigation', {})) as any;
-  assert.deepEqual((await nav()).outline ?? [], []);
-  await send('bookmark.add', { title: 'First', page: 0, parent: [] });
-  await send('bookmark.add', { title: 'Second', page: 1, parent: [] });
-  await send('bookmark.add', { title: 'Child İ', page: 2, parent: [0] });
-  let tree = (await nav()).outline;
-  assert.deepEqual(tree.map((i: any) => [i.title, i.path]), [['First', [0]], ['Child İ', [0, 0]], ['Second', [1]]]);
-  await send('bookmark.rename', { path: [1], title: 'Second renamed' });
-  await send('bookmark.target', { path: [1], page: 2 });
-  await send('bookmark.move', { path: [0, 0], parent: [1], index: 0 });
-  await send('bookmark.open', { path: [0], open: true });
-  tree = (await nav()).outline;
-  assert.deepEqual(tree.map((i: any) => i.title), ['First', 'Second renamed', 'Child İ']);
-  await send('bookmark.promote', { title: 'Detected headings', entries: [{ title: '1 Chapter 1', level: 1, page: 0 }, { title: 'Sub', level: 2, page: 1 }] });
-  assert.ok((await nav()).outline.some((i: any) => i.title === '1 Chapter 1'));
-  const before = await out(host, dir, 'bm.pdf');
-  assert.ok(py('print(json.dumps(d.get_toc()))', before).some((e: any) => e[1] === 'Second renamed'));
-  await send('bookmark.delete', { path: (await nav()).outline.find((i: any) => i.title === 'Second renamed').path });
-  assert.ok(!(await nav()).outline.some((i: any) => i.title === 'Second renamed' || i.title === 'Child İ'));
-  await refused(send('bookmark.rename', { path: [99], title: 'x' }));
-
-  const links = async () => (await host.request('get_page_links', { page: 0 })) as any;
-  assert.deepEqual((await links()).links, []);
-  await send('link.add', { page: 0, rect: [30, 30, 180, 60], destination: { kind: 'page', page: 2 } });
-  await send('link.add', { page: 0, rect: [30, 80, 180, 110], destination: { kind: 'uri', uri: 'https://example.com/a' }, style: { visible: true, color: [0, 0, 1], width: 1, dashed: false, underline: true, highlight: 'invert' } });
-  let page = await links();
-  assert.equal(page.links.length, 2);
-  assert.ok(page.layout && !page.truncated);
-  const web = page.links.find((l: any) => l.dest?.kind === 'uri');
-  assert.equal(web.dest.uri, 'https://example.com/a');
-  await send('link.set', { page: 0, xref: web.xref, destination: { kind: 'uri', uri: 'mailto:a@example.com' }, rect: [30, 80, 200, 120] });
-  page = await links();
-  assert.equal(page.links.find((l: any) => l.xref === web.xref).dest.uri, 'mailto:a@example.com');
-  for (const bad of ['javascript:alert(1)', 'https://user:pw@example.com/', 'http://exa mple.com', 'file:///etc/passwd'])
-    await refused(send('link.add', { page: 0, rect: [30, 130, 180, 150], destination: { kind: 'uri', uri: bad } }));
-  const exported = await out(host, dir, 'links.pdf');
-  const exportedLinks = py('print(json.dumps([[l["kind"], l.get("uri",""), l.get("page",-1)] for l in d[0].get_links()]))', exported);
-  assert.deepEqual(exportedLinks.sort(), [[1, '', 2], [2, 'mailto:a@example.com', -1]].sort());
-  await send('link.delete', { page: 0, xref: web.xref });
-  assert.equal((await links()).links.length, 1);
-  assert.equal(py('print(json.dumps(len(d[0].get_links())))', await out(host, dir, 'links2.pdf')), 1);
-  // Links are never followed by the host: no op executes a destination.
-  await refused(host.request('open_link', { uri: 'https://example.com' }));
-}));
-
-test('stages P4: header/footer and watermark apply, replace and remove; word-count text is readable per page', { skip }, () => withHost(async (host, dir, send) => {
-  const textOf = (file: string, i: number): string => py(`print(json.dumps(d[${i}].get_text()))`, file);
-  const color = [0.5, 0.5, 0.5];
-  await send('page.header_footer', { pages: [0, 1, 2], font_size: 10, color, text: ['Left', '', '', '', '<<Page 1 of n>>', ''], start_number: 1 });
-  let file = await out(host, dir, 'hf.pdf');
-  assert.match(textOf(file, 0), /Page 1 of 3/);
-  assert.match(textOf(file, 2), /Page 3 of 3/);
-  await send('page.header_footer', { pages: [0, 1, 2], font_size: 10, color, text: ['', '', '', '', 'Replaced', ''], start_number: 1 });
-  file = await out(host, dir, 'hf2.pdf');
-  assert.match(textOf(file, 1), /Replaced/);
-  assert.doesNotMatch(textOf(file, 1), /Page 2 of 3/);
-  await send('page.remove_header_footer', { pages: [0, 1, 2] });
-  file = await out(host, dir, 'hf3.pdf');
-  assert.doesNotMatch(textOf(file, 1), /Replaced/);
-  assert.match(textOf(file, 1), /Alpha beta gamma/);
-  await send('page.watermark', { pages: [0, 1], font_size: 0, color, text: 'DRAFT', opacity: 0.25, rotation: 45 });
-  file = await out(host, dir, 'wm.pdf');
-  assert.match(textOf(file, 0), /DRAFT/);
-  assert.doesNotMatch(textOf(file, 2), /DRAFT/);
-  await send('page.remove_watermark', { pages: [0, 1] });
-  assert.doesNotMatch(textOf(await out(host, dir, 'wm2.pdf'), 0), /DRAFT/);
-  // Unsupported characters and out-of-range pages refuse; nothing changes.
-  await refused(send('page.watermark', { pages: [0], font_size: 0, color, text: 'Taslak ŞĞİ', opacity: 0.25, rotation: 45 }));
-  await refused(send('page.header_footer', { pages: [7], font_size: 10, color, text: ['x', '', '', '', '', ''], start_number: 1 }));
-  assert.doesNotMatch(textOf(await out(host, dir, 'wm3.pdf'), 0), /Taslak/);
+test('stages P4: word-count text is readable per page', { skip }, () => withHost(async host => {
   // The word counter reads get_page_lines per page, and needs geo/truncated/lines[].chars[].c.
   const lines: any = await host.request('get_page_lines', { page: 0 });
   assert.equal(lines.geo, await geo(host));
@@ -231,4 +160,23 @@ test('stages P5: metadata, hidden-information removal and redaction gating; reco
   const listed: any = await host.request('list_obsolete_recoveries', {});
   assert.ok(Array.isArray(listed.recoveries));
   await refused(host.request('discard_obsolete_recoveries', { recoveries: [{ backup_id: 'forged', created: 1, bytes: 1, fingerprint: 'x' }] }), 'recovery_changed');
+}));
+
+test('P7 inserts selectable text with a chosen page font and rejects reuse of stale geometry', { skip }, () => withHost(async (host, dir, send) => {
+  const caps: any = await host.request('get_capabilities', {});
+  assert.ok(caps.edit_kinds.includes('text.insert'));
+  const anchor = { page: 0, geo: await geo(host), x: 40, y: 200, font: 'F1', font_size: 12 };
+  await send('text.insert', { ...anchor, text: 'Inserted words' });
+  await refused(send('text.insert', { ...anchor, text: 'Stale insertion' }));
+  const file = await out(host, dir, 'inserted.pdf');
+  const contents = py('print(json.dumps(d[0].get_text()))', file);
+  assert.match(contents, /Inserted words/);
+  assert.doesNotMatch(contents, /Stale insertion/);
+}));
+
+test('P8/P9 host: object.edit, form.fill and form.reset are edit kinds and list_form_fields is a read', { skip }, () => withHost(async (host) => {
+  const caps: any = await host.request('get_capabilities', {});
+  for (const kind of ['object.edit', 'form.fill', 'form.reset']) assert.ok(caps.edit_kinds.includes(kind), kind);
+  const listed: any = await host.request('list_form_fields', {});
+  assert.ok(Array.isArray(listed.fields) && typeof listed.doc === 'string' && typeof listed.layout === 'string');
 }));

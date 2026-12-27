@@ -1,0 +1,9 @@
+% Synthetic fixture (no private content): each face (roman, bold, italic) embeds a Type1 subset that holds only the
+% glyphs it draws, so a letter typed into one face can be missing there while another face has it.
+\documentclass{article}
+\pagestyle{empty}
+\begin{document}
+\noindent Quick brown foxes jump over lazy dogs while \textbf{bold} and \textit{italic} words sit beside them.\par
+\noindent \textbf{Bold heading words} stand alone on the second line.\par
+\noindent \textit{Italic leading words} and then plain text.\par
+\end{document}

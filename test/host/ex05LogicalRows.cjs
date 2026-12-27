@@ -22,7 +22,7 @@ async function rawSheet(file) {
   const executable = (await import('../vsix_smoke/helpers.mjs')).vscodeExecutable();
   const vsix = process.env.DFV_VSIX || path.resolve(`data-file-viewer-${require('../../package.json').version}.vsix`);
   const cli = process.platform === 'darwin'
-    ? path.resolve(executable, '../../Resources/app/out/cli.js')
+    ? path.resolve(executable.replace(/^.*hidden-code\.sh$/, '/Applications/Visual Studio Code.app/Contents/MacOS/Code'), '../../Resources/app/out/cli.js')
     : path.join(path.dirname(executable), 'resources/app/out/cli.js');
   const root = await fs.mkdtemp(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'dfvh-ex05-'));
   const report = { checks: [] };

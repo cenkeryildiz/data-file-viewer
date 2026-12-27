@@ -14,11 +14,11 @@ The table interface is based on
   queries them, and a grid shows the result with sorting, filters, column
   statistics, calculated columns, charts and cell editing.
 - **PDF files:** read, search, navigate by headings, mark text and add notes,
-  edit text and paragraphs, insert and edit LaTeX formulas (opt-in), and
-  rotate, reorder or delete pages. Every change is written to a new, verified
-  copy; the original PDF is never modified.
+  edit and add text, pictures and form fields, insert and edit LaTeX formulas
+  (opt-in), and rotate, reorder or delete pages. Changes are saved to a new,
+  verified copy; the original PDF is never modified.
 
-This is version **0.3.3**.
+This is version **1.0.0**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-0.3.3-darwin-arm64.vsix
+code --install-extension data-file-viewer-1.0.0-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -398,9 +398,10 @@ On Apple silicon Macs the page is drawn by macOS itself, as in Preview; other
 systems use the built-in renderer.
 
 Text can be edited in PDFs from LaTeX, Word, PowerPoint, Acrobat and many other
-programs, also on pages with pictures. Rotated text, optional layers,
-replacement text, text inside an embedded form and text cut to an irregular
-shape are refused. Scanned pages have no text to edit.
+programs, also on pages with pictures, on rotated pages and inside embedded
+forms and table cells. Mirrored or skewed text and text at other than quarter
+turns are refused, as are fonts that use predefined character maps (CMaps).
+Scanned pages have no text to edit.
 
 ### Protected PDFs
 
@@ -411,14 +412,16 @@ the author's setting. A PDF that needs a password to open is not supported yet.
 ### Reading
 
 Page navigation, zoom (buttons, percentage entry, trackpad), page thumbnails,
-text selection and copying, and a list of the document's comments.
+text selection and copying (Shift with the arrow keys extends a selection), and
+a list of the document's comments.
 
 **Outline.** Shows the PDF's own bookmarks or automatically detects headings
 from its text. Detected headings may miss or misread some headings. Scanned
 pages without a text layer cannot be analysed.
 
 **Search** (Command-F) can be limited to **Text**, **Headings** or **Comments**, with
-case-sensitive and whole-word options. Heading search uses the detected outline and
+case-sensitive and whole-word options. A word split at the end of a line is
+found as one word. Heading search uses the detected outline and
 jumps to the matching heading. A scope the document cannot provide is shown disabled;
 searching formula sources is unsupported.
 
@@ -435,17 +438,25 @@ and thickness controls to choose their appearance. Select a drawing to move
 or resize it. Rectangles, ovals and polygons support changing their interior
 fill. Text boxes and callouts currently support ASCII text.
 
+**Word count** shows the number of words in the document's text layer.
+
 ### Edit
 
 - **Paragraphs:** turn on **Edit Text** and click a paragraph to change it on
   the page. Its lines are wrapped again in the document's own font, with a
   preview before you apply. Formulas inside the text move as one piece, and
-  links and underlines go with their words. Allow the paragraph to grow taller
-  when it needs extra rows. If objects below it must move, **Make room below**
-  prepares a preview of the affected area. The operation stays in the same
-  column and page, up to the bottom margin. It can extend an isolated plain
-  rectangular text box. Apply commits the edit and movement in one undo step.
-  When a supported font lacks a letter, a font offer may be shown.
+  links and underlines go with their words. Drag its handles to move it or
+  change its width. If it needs more rows, **Make room below** previews moving
+  what is underneath, down to the bottom margin, and can extend a plain box or a
+  table row. When the page is full, **Continue on the next page** carries the
+  last lines onto existing pages, up to four in all; tags follow the text. Apply
+  commits the edit and any movement in one undo step.
+- **Missing letters:** PDFs usually embed only the letters they use. When you
+  type one the font lacks, such as `ğ` or `€`, the editor adds its shape from
+  the original font or a closely matching one, offers another font, or refuses.
+  It never leaves a blank or a box in place of the letter.
+- **Formulas in text** keep their spacing, and a row ends inside one only after
+  an operator or a relation sign.
 - **Lines:** text that is not part of a paragraph opens as a single line. The
   rest of the line moves with a changed word, and text in another column stays.
   A full line closes up its word spaces slightly; a heading or other line on its
@@ -453,17 +464,34 @@ fill. Text boxes and callouts currently support ASCII text.
   right-aligned rows keep their alignment.
 - **Edit this line only** appears when a paragraph edit is refused. It changes
   that line and leaves the rest of the paragraph where it is.
-- **Style:** bold, italic and colour apply to selected text where the document's
-  fonts allow it. Beside the quick colours, the colour wheel opens a palette with
+- **Style:** bold, italic, underline, size, colour, alignment and bulleted or
+  numbered lists apply to selected text where the document's fonts and layout
+  allow it. Beside the quick colours, the colour wheel opens a palette with
   every colour. Highlights start with the colours of macOS Preview and have the
-  same palette under **More colours…**. The last few colours picked stay in the
-  toolbar.
-- An edit is refused when the new text would run into other text, a box edge or
-  a picture, or when a line or picture drawn with the text would stay behind.
-  This is common in table cells, boxed text and slide title bars.
-- Text with contextual or bidirectional shaping, unsupported fonts and
-  transforms, multi-line style changes, and text owned by Form XObjects or
-  marked content are refused. Not every paragraph can be edited.
+  same palette under **More colours…**.
+- **Add text:** click on the page, choose a font and size, and type. The result
+  is ordinary text you can edit again.
+- **Pictures and shapes:** click one to move, resize, rotate, flip, crop,
+  replace, align, restack or delete it. **Add image** places a PNG or JPEG of up
+  to 4 MB and 4 million pixels.
+- **Other scripts:** Hebrew, Arabic, Devanagari and Thai lines can be replaced
+  or inserted when a suitable font is installed, but not restyled or re-wrapped.
+  Vertical text is limited to replacing a single column.
+- **Layers and reading order:** tabs in the sidebar, shown when the PDF has
+  layers or tags. Show, hide and rename layers; reorder tags, describe pictures,
+  tag a selection, mark decoration and run a basic accessibility check. The check
+  does not certify PDF/UA or PDF/A.
+- A change is refused when it would run into other content or cannot be read
+  back correctly. Not every paragraph can be edited.
+
+### Forms
+
+In the **Edit** tab, click a field to fill or reset it. **Add field** creates
+text, date, checkbox, radio, dropdown, list and button fields; their settings,
+position, size and tab order can be changed, and fields can be duplicated or
+deleted. **Make a completed copy** turns the filled values into fixed page
+content. Document scripts are never run, nothing is submitted over the network,
+and signing and XFA forms are not supported.
 
 ### Document
 
@@ -508,7 +536,9 @@ formula request.
 - **Redact**, in the **Edit** tab, removes the selected text for good and draws a
   black box. With nothing selected, drag a box over anything else that should go:
   the text, images and drawings inside it are removed. The edit is refused when
-  the editor cannot verify the removal, including for some drawings.
+  the editor cannot verify the removal, including for some drawings and on pages
+  with vertical text, shadings or patterns. Bookmarks, the title and other pages
+  are not searched for the same words.
 - **Clear document details**, in **Organize**, removes the title, author, keywords
   and other details stored in the file.
 
@@ -517,9 +547,17 @@ Both change the working copy; export it to save the result.
 In **Organize**, review and remove obsolete recovery data from ended sessions.
 Active drafts remain available.
 
-Merging and splitting documents, forms, signing, OCR, PDF/A, version comparison,
+Merging and splitting documents, signing, OCR, XFA, PDF/A, version comparison,
 XFDF, Office export, print layouts, measurements and two-page reading are outside
 the current feature set.
+
+### Known limits
+
+- Two separate entries set closely under each other, as in a contents list, can
+  be read as one paragraph, so a longer first entry may pull up the next one.
+- The gap around a minus or `≥` can become slightly uneven when its row is
+  filled again.
+- In a narrow box or a slide title, a longer word can start another row.
 
 ## Settings
 
@@ -553,7 +591,25 @@ the current feature set.
   limits are resource bounds, not an operating-system sandbox, and native
   parser memory can exceed the DuckDB memory limit.
 
+## Status and plans
+
+1. **Windows** is next.
+2. **The VS Code Marketplace** follows Windows. Until then, releases are on GitHub.
+
+Linux and Intel Macs are not planned. Data export formats wait for a separate
+rewrite of the export code.
+
 ## Development and packaging
+
+Rules every change follows:
+
+- An original PDF is never written. Edits go through the undo history and a
+  verified copy that is read back.
+- An edit that cannot be done correctly is refused with a named reason. A wrong
+  result that was accepted is a bug, whatever the test counts say.
+- One extension, DuckDB included, working offline with nothing to install.
+- Before a release, the source, its history and the exact VSIX are searched for
+  keys and private files. The VSIX that was tested is the one published.
 
 Use the pinned Rust toolchain and Node 22 or newer. Native workers and PDF
 assets must be available; the build verifies every PDF asset against
@@ -577,8 +633,13 @@ cargo test --manifest-path native/Cargo.toml --offline --locked --release --work
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-0.3.3-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.0-darwin-arm64.vsix
 ```
+
+The source of the PDF engine is in
+[native-pdf](https://github.com/cenkeryildiz/data-file-viewer/tree/main/native-pdf),
+with its own build instructions. It is built on
+[pdfcraft](https://github.com/storytold/pdfcraft).
 
 The PDF engine is pinned in one place: `engine.commit` in
 `native/pdf-mvp-assets.json`. To move to another engine commit run

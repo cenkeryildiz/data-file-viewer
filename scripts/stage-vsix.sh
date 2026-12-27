@@ -26,13 +26,14 @@ RUST_BIN=/Users/macc/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin
 build_workers() {
   # Default features only: the test-doc and test-mutations switches must not exist in a deliverable.
   # Path remaps keep /Users/... out of panic locations and the bundled DuckDB C++ __FILE__ strings.
+  # DUCKDB_SMALLER_BINARY: 7.8 MB less installed at the same speed. -Os would save more but reads CSV 20-30% slower.
   cd "$NATIVE"
   PATH="$RUST_BIN:$PATH" RUSTUP_AUTO_INSTALL=0 CARGO_TARGET_DIR="$TARGET" \
   DYLD_LIBRARY_PATH="$RUST_BIN/../lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
-  CARGO_PROFILE_RELEASE_STRIP=symbols \
+  CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
   RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$NATIVE=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo-registry" \
   CFLAGS="-ffile-prefix-map=$HOME=/build -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo-registry" \
-  CXXFLAGS="-ffile-prefix-map=$HOME=/build -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo-registry" \
+  CXXFLAGS="-DDUCKDB_SMALLER_BINARY -ffile-prefix-map=$HOME=/build -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo-registry" \
     cargo build --release --offline --locked -j2 -p dfv-table -p dfv-mat
   for worker in dfv-table dfv-mat; do
     /usr/bin/strip "$WORKERS/$worker"
@@ -80,7 +81,7 @@ package() {
   trap 'rm -rf "$stage"' EXIT
   # Patterns are anchored to the repo root: an unanchored 'native' or 'bin' would also drop src/native and media/pdf/bin.
   rsync -a --exclude /node_modules --exclude /out-test --exclude /test --exclude /dist --exclude '/*.vsix' \
-    --exclude /.git --exclude /.serena --exclude /.tmp --exclude /docs --exclude /bin \
+    --exclude /.git --exclude /.serena --exclude /.tmp --exclude /docs --exclude /bin --exclude /native-pdf \
     --include '/native/' --include '/native/pdf-mvp-assets.json' --exclude '/native/*' "$U/" "$stage/"
   mkdir "$stage/bin"
   cp "$WORKERS/dfv-table" "$WORKERS/dfv-mat" "$stage/bin/"
@@ -95,7 +96,13 @@ EOF
   npm ci --ignore-scripts --offline --no-audit --no-fund >/dev/null  # dev tools to build; vsce ships production deps only
   "$PY" -I "$U/scripts/third_party_licenses.py" "$NATIVE" "$stage" "$stage/THIRD_PARTY_LICENSES.txt"
   cat "$U/native/pdf-third-party-licenses.txt" "$U/native/duckdb-third-party-licenses.txt" >> "$stage/THIRD_PARTY_LICENSES.txt"
-  npx --no-install vsce package --target darwin-arm64 --allow-missing-repository --out "$out"   # vscode:prepublish runs esbuild --require-pdf
+  # Brotli packs the programs a third smaller than the archive does; src/packedProgram.ts unpacks each at its first use.
+  # The bundle step of vsce needs the plain PDF program, so build first and package without its prepublish step.
+  node esbuild.js --require-pdf
+  node -e 'const f=require("fs"),z=require("zlib"),c=z.constants;for(const p of process.argv.slice(1)){const b=f.readFileSync(p);f.writeFileSync(p+".br",z.brotliCompressSync(b,{params:{[c.BROTLI_PARAM_LGWIN]:24,[c.BROTLI_PARAM_SIZE_HINT]:b.length}}));f.unlinkSync(p)}' \
+    bin/dfv-table bin/dfv-mat media/pdf/bin/dfv-pdf
+  node -e 'const f=require("fs"),p=JSON.parse(f.readFileSync("package.json"));delete p.scripts["vscode:prepublish"];f.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")'
+  npx --no-install vsce package --target darwin-arm64 --allow-missing-repository --out "$out"
   shasum -a 256 "$out"
   DFV_WORKER_DIR="$WORKERS" node "$U/test/package.cjs" "$out"
 }

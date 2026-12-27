@@ -1,0 +1,23 @@
+% Synthetic fixture: list items whose markers come from a symbol font or carry a transform.
+\documentclass{article}
+\usepackage{pifont,graphicx}
+\usepackage[paperwidth=420pt,paperheight=700pt,margin=50pt]{geometry}
+\pagestyle{empty}
+\raggedright
+\setlength{\parindent}{0pt}
+\setlength{\itemsep}{22pt}
+\begin{document}
+\begin{itemize}
+\item The default bullet is drawn from a bitmap font and the item wraps onto a second line of text here.
+\item[$\star$] A star marker from the math font keeps its box while the paragraph text beside it wraps onto a second line.
+\item[\ding{43}] A pointing hand from the dingbats font stays put while the paragraph text beside it wraps onto a second line.
+\item[\raisebox{2pt}{\scalebox{0.6}{$\bullet$}}] A scaled and raised bullet keeps its matrix while the paragraph text beside it wraps onto a second line.
+\item[$\bullet$] A math-font bullet keeps its glyph while the paragraph text beside it wraps onto a second line of text.
+\item[$\star$] A \textbf{bold} word makes the item mixed, so its marker cannot be kept while the paragraph is rewritten here.
+\end{itemize}
+\newpage
+% A rotated marker makes the whole page refuse text edits (the page-wide transform check).
+\begin{itemize}
+\item[\rotatebox{90}{\ding{43}}] A rotated hand keeps its matrix while the paragraph text beside it wraps onto a second line.
+\end{itemize}
+\end{document}

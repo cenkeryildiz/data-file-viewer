@@ -1,0 +1,19 @@
+[package]
+name = "dfv-math"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Native formula layout and PDF form conversion (copied from the qualified math1 experiment; see SOURCE.json)."
+
+[dependencies]
+ratex-lexer = "=0.1.14"
+ratex-parser = { version = "=0.1.14", default-features = false }
+ratex-layout = { version = "=0.1.14", default-features = false }
+ratex-types = "=0.1.14"
+ratex-font = "=0.1.14"
+ratex-katex-fonts = "=0.1.14"
+ttf-parser = "=0.25.1"
+serde_json.workspace = true
+sha2.workspace = true

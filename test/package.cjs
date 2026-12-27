@@ -7,8 +7,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { unzipSync, strFromU8 } = require('fflate');
 const { spawnSync } = require('node:child_process');
+const { isBuiltin } = require('node:module');
 const { createHash } = require('node:crypto');
 const { tmpdir } = require('node:os');
+const { brotliDecompressSync } = require('node:zlib');
 
 const root = path.resolve(__dirname, '..');
 // Invalid build inputs must fail before replacing a previously working PDF bundle.
@@ -56,6 +58,13 @@ assert.ok(vsix, `no data-file-viewer-${pkg.version}*.vsix in ${root}; run \`npx 
 
 const bytes = fs.readFileSync(vsix);
 const entries = unzipSync(bytes);
+// The programs ship Brotli-packed (src/packedProgram.ts); every check below reads them as they will run.
+const packed = new Set();
+for (const name of ['extension/bin/dfv-table', 'extension/bin/dfv-mat', 'extension/media/pdf/bin/dfv-pdf']) {
+  if (!entries[`${name}.br`]) continue;
+  assert.ok(!entries[name], `${name} ships twice`);
+  entries[name] = brotliDecompressSync(entries[`${name}.br`]); delete entries[`${name}.br`]; packed.add(name);
+}
 const names = Object.keys(entries);
 const own = names.filter(n => n.startsWith('extension/') && !n.startsWith('extension/node_modules/'));
 const failures = [];
@@ -76,6 +85,13 @@ for (const name of names.filter(n => /^extension\/node_modules\/(echarts|zrender
 check(names.includes('extension/node_modules/echarts/LICENSE') && names.includes('extension/node_modules/echarts/NOTICE'), 'ECharts licence or notice missing');
 // The installed extension must not need the Node reference backend (V-plan: no Node processing backend).
 check(!names.some(n => /^extension\/node_modules\/@duckdb\//.test(n)), 'Node DuckDB reference backend shipped');
+// Every library is bundled into dist/, so node_modules carries licence texts and no code.
+for (const name of names.filter(n => n.startsWith('extension/node_modules/'))) check(/\/(LICEN[CS]E|NOTICE|COPYING)[^/]*$/i.test(name), `unused library file shipped: ${name}`);
+for (const name of names.filter(n => /^extension\/dist\/.*\.js$/.test(n))) {
+  for (const [, wanted] of strFromU8(entries[name]).matchAll(/\brequire\("([^"./][^"]*)"\)/g)) {
+    check(isBuiltin(wanted) || ['vscode', '@duckdb/node-api'].includes(wanted), `${name} loads ${wanted}, which is not shipped`);
+  }
+}
 const shipped = JSON.parse(strFromU8(entries['extension/package.json']));
 if (shipped.contributes?.customEditors?.some(editor => editor.viewType === 'dataFileViewer.pdf')) {
   const pdfFiles = new Map();
@@ -133,7 +149,8 @@ for (const worker of ['dfv-table', 'dfv-mat', 'pdf/bin/dfv-pdf']) {
   const data = entries[name] && Buffer.from(entries[name]);
   if (!data) { check(false, `missing worker ${name}`); continue; }
   check(data.readUInt32LE(0) === 0xfeedfacf && data.readUInt32LE(4) === 0x0100000c, `${name} is not a Mach-O arm64 executable`);
-  check(((modes.get(name) ?? 0) & 0o111) === 0o111, `${name} is not executable in the archive (mode ${(modes.get(name) ?? 0).toString(8)})`);
+  check(packed.has(name), `${name} is not packed`);
+  if (!packed.has(name)) check(((modes.get(name) ?? 0) & 0o111) === 0o111, `${name} is not executable in the archive (mode ${(modes.get(name) ?? 0).toString(8)})`);
   if (!worker.startsWith('pdf/')) { // the qualified PDF worker is bound by native/pdf-mvp-assets.json instead
     const recorded = workerManifest?.workers?.[worker];
     check(recorded && recorded.bytes === data.length && recorded.sha256 === createHash('sha256').update(data).digest('hex'), `${name} differs from bin/workers.json`);
@@ -147,7 +164,7 @@ for (const worker of ['dfv-table', 'dfv-mat', 'pdf/bin/dfv-pdf']) {
 
 // PKG-03: no tests, fixtures, docs, backups, drafts or source maps of our own.
 for (const name of own) {
-  check(!/^extension\/(test|out-test|docs|\.tmp|src|\.github|\.serena|native)\//.test(name), `development file shipped: ${name}`);
+  check(!/^extension\/(test|out-test|docs|\.tmp|src|\.github|\.serena|native|native-pdf)\//.test(name), `development file shipped: ${name}`);
   check(!/\.(ts|map|vsix|duckdb|sqlite|db|xlsx|csv|parquet|arrows?|feather|dta|wal|bak|orig)$/i.test(name) || name.endsWith('.d.ts'), `data or build artifact shipped: ${name}`);
 }
 // Synthetic sentinels used by the security suites must never reach an artifact.

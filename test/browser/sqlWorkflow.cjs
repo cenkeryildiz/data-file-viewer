@@ -95,6 +95,8 @@ const { xlsxFile } = require('../../out-test/test/stress/generators/_write');
     const details = responses.find(m => m.command === 'queryTargetDetails' && m.target.id === main.value);
     assert.ok(details?.columns.some(c => c.name === 'Date' && c.type === 'VARCHAR'));
     assert.equal(await page.locator('td[data-r="0"][data-c="1"]').evaluate(td => td.style.boxShadow), '');
+    assert.match(await page.evaluate(() => sqlTest.inspectEditor()), /Table 2"\nLIMIT 100;$/);
+    await page.locator('#query-restore').click();
     assert.equal(await page.evaluate(() => sqlTest.inspectEditor()), 'SELECT 42 AS saved_draft;');
     await editor.fill('SELECT * FROM "memory"."main"."Raw_Data · Table 2" t WHERE t.Da');
     await editor.press('End');

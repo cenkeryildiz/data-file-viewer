@@ -1,0 +1,15 @@
+{
+  "upstream": "https://github.com/erweixin/RaTeX",
+  "version": "0.1.14",
+  "commit": "08cae05377938391117913ca4f278e6a3ffb6a8a",
+  "source_sha256": {
+    "src/data/metrics_data.rs": "3d8edf2f98cbfb9274334f1c2703c234de6b4b7710004cafe9beb2f97f917c47",
+    "src/data/mod.rs": "010472ee1207e352d6aa2d22f3dfa835e50b363d6aab1a29cf77dc5e834983c6",
+    "src/data/symbols_data.rs": "c6d18d0d21ed52d9743c2a80d5df1d565f402c7dee75b1450f1bd3a4419ca450",
+    "src/font_id.rs": "ea1bc547b43c3a07fc562c27366a934831a544672048113fa5cdcd29027fc538",
+    "src/lib.rs": "8b0bedbe695abf716e694e6c27903a03806b01443685d9488136770078939f2a",
+    "src/math_alpha.rs": "36dda76e4c5f721615eea75842fbc2ffa494fd7bee8838438bc9db248595d573",
+    "src/metrics.rs": "6a0977f729a4b8a74fa16367bee38ba26768811eb28ffad59ec48c4bffe99299",
+    "src/symbols.rs": "2731ecc97a02359bf1f0aca8dd7c174bd25d0c9dbdd939eb92c2f807cbda193b"
+  }
+}

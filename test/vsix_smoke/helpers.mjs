@@ -14,7 +14,7 @@ export function vscodeExecutable() {
 }
 
 /** The `code` CLI used for --install-extension and for opening files in the running instance. */
-export const codeCli = () => process.env.DFV_CODE_CLI || 'code';
+export const codeCli = () => process.env.DFV_CODE_CLI || fileURLToPath(new URL('code-cli.sh', import.meta.url));
 
 /** package.json of the VSIX (read with the system unzip). */
 export function vsixManifest(vsix) {

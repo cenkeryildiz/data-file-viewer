@@ -1,14 +1,14 @@
 {
   "name": "data-file-viewer",
   "displayName": "Data File Viewer",
-  "description": "Browse and query DuckDB, Parquet, CSV, Arrow, SQLite, Excel (including .xlsb, .ods, .xls and password-protected workbooks, read-only), Stata and kdb+ data in VS Code. Scroll large results, inspect workbook formulas, plot and reduce large series, add calculated columns with SQL and save them into CSV, Parquet and Arrow files, copy results as LaTeX tables, and edit supported cells with Safe Mode backups. Includes a read-only MATLAB Level-5 and v7.3 browser and a PDF viewer with heading outline, scoped search, bounded text editing and verified-copy export. macOS Apple silicon.",
+  "description": "Browse and query DuckDB, Parquet, CSV, Arrow, SQLite, Excel (including .xlsb, .ods, .xls and password-protected workbooks, read-only), Stata and kdb+ data in VS Code. Scroll large results, inspect workbook formulas, plot and reduce large series, add calculated columns with SQL and save them into CSV, Parquet and Arrow files, copy results as LaTeX tables, and edit supported cells with Safe Mode backups. Includes a read-only MATLAB Level-5 and v7.3 browser and a PDF editor for text, pictures and form fields that saves to a verified copy. macOS Apple silicon.",
   "publisher": "cenker-local",
-  "version": "0.3.3",
+  "version": "1.0.0",
   "private": true,
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Chaox07/data-file-viewer.git"
+    "url": "https://github.com/cenkeryildiz/data-file-viewer.git"
   },
   "engines": {
     "vscode": "^1.85.0"

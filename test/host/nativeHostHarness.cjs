@@ -49,7 +49,7 @@ async function launch({ name, settings = {}, deadlineMs = 240000, first }) {
   const manifest = vsix ? vsixManifest(vsix) : JSON.parse(await fs.readFile(path.join(development, 'package.json'), 'utf8'));
   let worker = vsix ? undefined : await fs.realpath(process.env.DFV_TABLE_WORKER);
   const executable = vscodeExecutable();
-  const cli = process.platform === 'darwin' ? path.resolve(executable, '../../Resources/app/out/cli.js') : path.join(path.dirname(executable), 'resources/app/out/cli.js');
+  const cli = process.platform === 'darwin' ? path.resolve(executable.replace(/^.*hidden-code\.sh$/, '/Applications/Visual Studio Code.app/Contents/MacOS/Code'), '../../Resources/app/out/cli.js') : path.join(path.dirname(executable), 'resources/app/out/cli.js');
   const root = await fs.realpath(await fs.mkdtemp(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), `dfvh-${name}-`)));
   assert.ok(root.length < 40, 'profile path stays short for unix sockets');
   const user = path.join(root, 'user'), extensions = path.join(root, 'extensions'), sources = path.join(root, 'sources');
@@ -91,7 +91,7 @@ async function launch({ name, settings = {}, deadlineMs = 240000, first }) {
         if (pkg.name === manifest.name && pkg.publisher === manifest.publisher && pkg.version === manifest.version) matches.push(folder);
       }
       assert.equal(matches.length, 1, 'exactly the requested installed extension/version');
-      worker = await fs.realpath(path.join(matches[0], 'bin', 'dfv-table'));
+      worker = path.join(matches[0], 'bin', 'dfv-table'); // unpacked there at first use
       host.worker = worker;
       assert.ok(!fss.existsSync(path.join(matches[0], 'node_modules', '@duckdb')), 'no Node reference backend in the installed package');
     } catch (error) { await host.cleanup(); throw error; }

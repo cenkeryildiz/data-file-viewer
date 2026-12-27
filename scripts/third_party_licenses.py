@@ -111,6 +111,11 @@ def main(native, ext, out, workers=WORKERS):
         for f in files:
             lines.append(f"\n--- {key.split('node_modules/')[-1]} {v.get('version')}: {os.path.basename(f)} ---\n" + open(f, errors="replace").read().strip())
     if ext is None:
+        # ratex-katex-fonts ships its KaTeX font licence under names licence_files() does not look for.
+        for p in (p for p in rust if p["name"] == "ratex-katex-fonts"):
+            for f in ("FONT_NOTICE.txt", "OFL.txt"):
+                path = os.path.join(os.path.dirname(p["manifest_path"]), "fonts", f)
+                lines.append(f"\n--- {p['name']} {p['version']}: fonts/{f} ---\n" + open(path).read().strip())
         font_license = os.path.join(native, "assets", "fonts", "OFL-Inter.txt")
         lines.append("\n--- Bundled Inter font: SIL Open Font License ---\n" + open(font_license).read().strip())
     if problems:

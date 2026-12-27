@@ -1,0 +1,7 @@
+% Synthetic fixture: a plain rectangle clip (re W n) inside q ... Q that covers no text.
+\documentclass{article}
+\pagestyle{empty}
+\begin{document}
+\pdfliteral{q 20 20 40 40 re W n}\pdfliteral{Q}
+\noindent Kerning keeps longer words together while pdfTeX writes every gap between words as a number.\par
+\end{document}

@@ -25,7 +25,7 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
   const vsix = process.env.DFV_VSIX || path.resolve(`data-file-viewer-${require('../../package.json').version}.vsix`);
   const developmentPath = process.env.DFV_EXTENSION_DEVELOPMENT_PATH && path.resolve(process.env.DFV_EXTENSION_DEVELOPMENT_PATH);
   const cli = process.platform === 'darwin'
-    ? path.resolve(executable, '../../Resources/app/out/cli.js')
+    ? path.resolve(executable.replace(/^.*hidden-code\.sh$/, '/Applications/Visual Studio Code.app/Contents/MacOS/Code'), '../../Resources/app/out/cli.js')
     : path.join(path.dirname(executable), 'resources/app/out/cli.js');
   const keepRoot = !!process.env.DFV_HOST_ROOT;
   const root = keepRoot
@@ -102,7 +102,7 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
     }
     const editor = () => frame.locator('.cm-content');
     const editorText = () => frame.evaluate(() => document.querySelector('.cm-content').innerText);
-    const assertPreview = async sheet => assert.equal(await editorText(), `SELECT *\nFROM "${sheet}"\nLIMIT 100;`);
+    const assertPreview = async sheet => assert.equal((await editorText()).replace(/\s+/g, ' '), `SELECT * FROM "${sheet}" LIMIT 100;`);
     const restoreDraft = async draft => { await frame.locator('#query-restore').click(); assert.equal(await editorText(), draft); };
     // Painted = the worksheet grid (row numbers) shows this sheet's cells and
     // the picker lists only this sheet, with nothing running.

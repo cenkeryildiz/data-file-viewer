@@ -1222,14 +1222,18 @@ const renderPx = (p, dpi) =>
  *
  * While a zoom is still settling a page keeps what it has, scaled; the sharp
  * render is asked for when it settles. */
+const WHOLE_PX = 8e6;
 function paintPage(i, dpi, settling) {
   const wrap = VIEW.shells[i];
   const p = S.doc.pages[i];
-  const max = S.doc.render?.max_pixels;
-  const big = !!max && renderPx(p, dpi) > max;
+  // Past WHOLE_PX a whole page takes seconds to draw where the part on screen takes a fraction of one.
+  const max = Math.min(S.doc.render?.max_pixels || 0, WHOLE_PX);
+  const side = S.doc.render?.max_side || Infinity;
+  const long = Math.ceil(Math.max(p.width, p.height) * dpi / 72);
+  const big = !!max && (renderPx(p, dpi) > max || long > side);
   let base = dpi;
   if (big) {
-    base = Math.max(1, Math.floor(dpi * Math.sqrt(max / 4 / renderPx(p, dpi))));
+    base = Math.max(1, Math.floor(dpi * Math.min(Math.sqrt(max / 4 / renderPx(p, dpi)), (side - 1) / long)));
     while (base > 1 && renderPx(p, base) > max / 4) base--;
   }
   const key = pageKey(i, base);
@@ -1677,15 +1681,7 @@ async function pageChars(index) {
         || (asked && data.geo !== asked)) {
       throw new Error("Geometry request superseded; select again.");
     }
-    // Flattened once, in reading order, with the line each character belongs
-    // to. A selection is a contiguous run of this list; the line number is what
-    // turns that run back into one rectangle per line, which is what a mark
-    // wants.
-    const chars = [];
-    data.lines.forEach((line, li) =>
-      line.chars.forEach((c) =>
-        chars.push({ c: c.c, line: li, x0: c.bbox[0], y0: c.bbox[1],
-                     x1: c.bbox[2], y1: c.bbox[3] })));
+    const chars = flatChars(data.lines);
     // The token a mark made from these characters sends back.
     chars.geo = data.geo;
     // Filed under the version it was requested at. Filed under whatever was
@@ -1699,6 +1695,19 @@ async function pageChars(index) {
   });
   S.linesPending[index] = { document, geo: asked, promise };
   return promise;
+}
+
+/* Flattened once, in reading order, with the line each character belongs to. A
+ * selection is a contiguous run of this list; the line number is what turns that
+ * run back into one rectangle per line, which is what a mark wants. A line's
+ * first character says how it joins the line before (get_page_lines `join`). */
+function flatChars(lines) {
+  const chars = [];
+  lines.forEach((line, li) =>
+    line.chars.forEach((c, i) =>
+      chars.push({ c: c.c, line: li, join: i ? undefined : line.join,
+                   x0: c.bbox[0], y0: c.bbox[1], x1: c.bbox[2], y1: c.bbox[3] })));
+  return chars;
 }
 
 /* Selection characters are kept for a few pages, not for every page selected
@@ -1756,20 +1765,36 @@ function charAt(chars, x, y) {
   return best;
 }
 
+const RTL_TEXT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
+
+/* One rectangle per line, or per unbroken run where a selection that crosses a
+ * change of writing direction leaves letters of the line between its parts. */
 function selectionRects(chars, range) {
   if (!range) return [];
   const [a, b] = range;
-  const byLine = new Map();
-  for (let i = a; i <= b; i++) {
-    const c = chars[i];
-    const r = byLine.get(c.line);
-    if (!r) byLine.set(c.line, [c.x0, c.y0, c.x1, c.y1]);
-    else {
-      r[0] = Math.min(r[0], c.x0); r[1] = Math.min(r[1], c.y0);
-      r[2] = Math.max(r[2], c.x1); r[3] = Math.max(r[3], c.y1);
+  const rects = [];
+  let start = a;
+  while (start > 0 && chars[start - 1].line === chars[a].line) start--;
+  while (start <= b) {
+    let end = start;
+    while (end < chars.length && chars[end].line === chars[start].line) end++;
+    const row = [];
+    for (let i = start; i < end; i++) row.push(i);
+    if (row.some((i) => RTL_TEXT.test(chars[i].c)))
+      row.sort((p, q) => chars[p].x0 + chars[p].x1 - chars[q].x0 - chars[q].x1);
+    let r = null;
+    for (const i of row) {
+      const c = chars[i];
+      if (i < a || i > b) { r = null; continue; }
+      if (!r) rects.push(r = [c.x0, c.y0, c.x1, c.y1]);
+      else {
+        r[0] = Math.min(r[0], c.x0); r[1] = Math.min(r[1], c.y0);
+        r[2] = Math.max(r[2], c.x1); r[3] = Math.max(r[3], c.y1);
+      }
     }
+    start = end;
   }
-  return [...byLine.values()];
+  return rects;
 }
 
 function selectionText(chars, range) {
@@ -1777,7 +1802,15 @@ function selectionText(chars, range) {
   const [a, b] = range;
   let out = "", line = chars[a].line;
   for (let i = a; i <= b; i++) {
-    if (chars[i].line !== line) { out += " "; line = chars[i].line; }
+    if (chars[i].line !== line) {
+      line = chars[i].line;
+      const join = chars[i].join;
+      if (!join) out += " ";
+      else {
+        out = out.trimEnd();
+        if (join === "split") out = out.replace(/[-\u2010\u00ad]$/, "");
+      }
+    }
     out += chars[i].c;
   }
   return out;
@@ -1869,8 +1902,46 @@ function updateSelection(pt) {
   const a = charAt(SEL.chars, SEL.from.x, SEL.from.y);
   const b = charAt(SEL.chars, pt.x, pt.y);
   SEL.range = a < 0 || b < 0 ? null : [Math.min(a, b), Math.max(a, b)];
+  SEL.anchor = a; SEL.focus = b;
   drawSelection();
 }
+
+/* Where Shift and an arrow take the end of a selection: along the logical text,
+ * or to the nearest character of the line above or below in reading order. */
+function movedFocus(chars, at, key) {
+  const c = chars[at];
+  if (key === "ArrowLeft" || key === "ArrowRight") {
+    const step = (key === "ArrowRight") !== RTL_TEXT.test(c.c) ? 1 : -1;
+    return Math.max(0, Math.min(chars.length - 1, at + step));
+  }
+  if (key !== "ArrowUp" && key !== "ArrowDown") return null;
+  const line = c.line + (key === "ArrowUp" ? -1 : 1), x = c.x0 + c.x1;
+  let best = at, gap = Infinity;
+  chars.forEach((d, i) => {
+    if (d.line === line && Math.abs(d.x0 + d.x1 - x) < gap) { best = i; gap = Math.abs(d.x0 + d.x1 - x); }
+  });
+  return best;
+}
+
+// Only the viewer's own selection: the browser's is left to the browser.
+document.addEventListener("keydown", (ev) => {
+  if (!ev.shiftKey || ev.altKey || ev.ctrlKey || ev.metaKey || !SEL.range || !SEL.chars) return;
+  if (ev.target !== document.body && !ev.target.closest?.("#stage")) return;
+  if (ev.target.closest?.("#editor,button,input,textarea,select,[contenteditable='true']")) return;
+  const next = movedFocus(SEL.chars, SEL.focus, ev.key);
+  if (next === null) return;
+  ev.preventDefault(); ev.stopPropagation();
+  SEL.focus = next;
+  SEL.range = [Math.min(SEL.anchor, next), Math.max(SEL.anchor, next)];
+  SEL.keyed = true;
+  drawSelection();
+}, true);
+// The style buttons are read for the new words once, when Shift is let go.
+document.addEventListener("keyup", (ev) => {
+  if (ev.key !== "Shift" || !SEL.keyed) return;
+  SEL.keyed = false;
+  if (SEL.range) annotateStyleButtons();
+});
 
 let selFrame = 0;          // the frame a drag's next redraw is waiting for
 document.addEventListener("pointermove", (ev) => {
@@ -1944,6 +2015,7 @@ document.addEventListener("dblclick", async (ev) => {
   // ev.detail counts the clicks in the streak, so the third one arrives here
   // as a dblclick with detail 3 rather than as an event of its own.
   SEL.range = ev.detail >= 3 ? lineRange(chars, i) : wordRange(chars, i);
+  [SEL.anchor, SEL.focus] = SEL.range || [0, 0];
   drawSelection();
   if (SEL.range) finishSelection();
 });
@@ -2495,6 +2567,7 @@ async function openInPlace(pageIndex, x, y, probe) {
     <button class="ebtn ghost hidden" id="ipgoto" type="button">Show</button>
     <label class="ipgrow hidden"><input type="checkbox" id="ipgrowbox"> allow it to grow taller</label>
     <button class="ebtn hidden" id="ipmovebelow" type="button" title="Preview moving items below this paragraph">Make room below</button>
+    <button class="ebtn hidden" id="ipnextpage" type="button" title="Preview moving the last lines of this paragraph to the top of the next page">Continue on the next page</button>
     <button class="ebtn ghost hidden" id="ipline" type="button" title="Leave the rest of the paragraph where it is">Edit this line only</button>
     ${probe.marker ? `<button class="ebtn ghost" id="edemark">Remove the ${escapeHtml(probe.marker.kind)}</button>` : ""}
     <span class="ipspacer"></span>
@@ -2508,6 +2581,7 @@ async function openInPlace(pageIndex, x, y, probe) {
   host.appendChild(area);
   host.appendChild(bar);
   wrapEl.appendChild(preview);
+  const origin = { left: host.style.left, top: host.style.top, width: host.style.width };
   wrapEl.appendChild(host);
   syncUndo();             // no undo underneath a draft
 
@@ -2526,7 +2600,7 @@ async function openInPlace(pageIndex, x, y, probe) {
   if (latex) ed.saved = { source: para.source, nodes: para.nodes || [], formulas: para.formulas || [] };
   S.draft = ed;
   globalThis.PDFDraftRecovery?.opened(ed);
-  ed.render = () => showDraft(ed, { host, area, bar, preview, wrapEl, pageInfo, source,
+  ed.render = () => showDraft(ed, { host, area, bar, preview, wrapEl, pageInfo, source, para, origin,
                                     paper, fontSize:para.size, leading:para.leading, padding:pad/k });
   globalThis.PDFInspector?.attach({host,bar,ed,area,source});
   ed.render();
@@ -2535,14 +2609,21 @@ async function openInPlace(pageIndex, x, y, probe) {
   area.addEventListener("compositionstart", () => startComposition(ed));
   area.addEventListener("compositionend", () => { ed.composing = false; draftChanged(ed); });
   wireSource(ed, source, bar);
+  const handles = !latex && para.column_width > 0;
   bar.querySelector("#ipgrowbox").addEventListener("change", (ev) => {
     ed.grow = ev.target.checked;
     ed.moveBelowText = null;
+    ed.nextPageText = null;
     draftChanged(ed, 0);
   });
   bar.querySelector("#ipmovebelow").onclick = () => {
     if (ed.answered !== ed.gen || !ed.refusal?.canMoveBelow) return;
     ed.moveBelowText = ed.text();
+    draftChanged(ed, 0);
+  };
+  bar.querySelector("#ipnextpage").onclick = () => {
+    if (ed.answered !== ed.gen || !ed.refusal?.canContinue) return;
+    ed.nextPageText = ed.text();
     draftChanged(ed, 0);
   };
 
@@ -2571,6 +2652,7 @@ async function openInPlace(pageIndex, x, y, probe) {
   };
   area.addEventListener("keydown", keys);
   source.ta.addEventListener("keydown", keys);
+  if (handles) paragraphHandles(ed, host, para, pageInfo, save);
 
   // Clicking away does NOT commit and does not throw the typing away. An edit
   // here rewrites a real document and can be refused by the checks, so losing
@@ -2601,11 +2683,93 @@ async function openInPlace(pageIndex, x, y, probe) {
   return true;
 }
 
+/* Contextual handles of a paragraph: one moves it, one sets its width (the rows are re-set at the same type
+ * size). Both only change the draft, so preview, Apply, Cancel and stale checks are the text editor's own. A move
+ * takes the paragraph as it is, so the two are not mixed with each other, nor a move with typing. */
+function paragraphHandles(ed, host, para, pageInfo, save) {
+  const [x0, y0, x1, y1] = para.box;
+  const within = (v, lo, hi) => Math.round(Math.max(lo, Math.min(hi, v)) * 100) / 100;
+  const make = (cls, label) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `iphandle ${cls}`;
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    host.appendChild(b);
+    return b;
+  };
+  const move = (dx, dy, delay) => {
+    ed.move = [within(dx, -x0, pageInfo.width - x1), within(dy, -y0, pageInfo.height - y1)];
+    draftChanged(ed, delay);
+  };
+  const widen = (w, delay) => {
+    const next = within(w, para.size * 2, pageInfo.width - x0);
+    ed.width = Math.abs(next - para.column_width) < .5 ? null : next;
+    draftChanged(ed, delay);
+  };
+  const wire = (b, start, to) => {
+    let from = null;
+    b.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || host.dataset.sending) return;
+      ev.preventDefault();
+      b.focus({ preventScroll: true });
+      b.setPointerCapture(ev.pointerId);
+      from = { pt: pagePoint(ev, ed.page), at: start() };
+    });
+    b.addEventListener("pointermove", (ev) => {
+      if (!from) return;
+      const pt = pagePoint(ev, ed.page);
+      to(from.at, pt.x - from.pt.x, pt.y - from.pt.y);  // a pause prepares it
+    });
+    const release = () => { if (from) { from = null; schedulePrepare(ed, 0); } };
+    b.addEventListener("pointerup", release);
+    b.addEventListener("pointercancel", release);
+    b.addEventListener("keydown", (ev) => {
+      const step = ev.shiftKey ? 10 : 1;
+      const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[ev.key];
+      if (d) to(start(), ...d);
+      else if (ev.key === "Enter") save();
+      else if (ev.key === "Escape") {
+        if (draftMoved(ed) || ed.width != null) { ed.move = [0, 0]; ed.width = null; draftChanged(ed, 0); }
+        else requestEditorTransition("cancel");
+      } else return;
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+  };
+  wire(make("ipmove", "Move paragraph. Drag, or use the arrow keys (Shift for 10 points). Enter applies, Escape cancels."),
+    () => ed.move, ([x, y], dx, dy) => move(x + dx, y + dy));
+  wire(make("ipsize", "Paragraph width. Drag, or use Left and Right (Shift for 10 points). Enter applies, Escape cancels."),
+    () => ed.width ?? para.column_width, (w, dx) => { if (dx) widen(w + dx); });
+}
+
 /* What the in-place editor shows of its draft: the server's preview over the
  * page when it is of the current text, the draft text otherwise; the line
  * count, growth and refusal the server reported; Save on only when the
  * preview is current. Placed so the bar never leaves the window (8A: a narrow
  * block at the page's right edge put Save out of reach). */
+// The other pages a paragraph continued across pages changes, each under its own prepared image.
+function drawContinued(v, token, result) {
+  if ((v.continued || "") === token) return;
+  v.continued = token;
+  document.querySelectorAll?.(".ippreview.ipmore").forEach((el) => el.remove());
+  for (const { page, preview } of token ? result.previews : []) {
+    const info = S.doc.pages.find((p) => p.index === page);
+    if (!info || !preview?.png) continue;
+    const el = document.createElement("div");
+    el.className = "ippreview ipmore";
+    const [x0, y0, x1, y1] = preview.box;
+    Object.assign(el.style, {
+      left: `${(x0 / info.width) * 100}%`, top: `${(y0 / info.height) * 100}%`,
+      width: `${((x1 - x0) / info.width) * 100}%`, height: `${((y1 - y0) / info.height) * 100}%`,
+    });
+    const img = el.appendChild(document.createElement("img"));
+    img.alt = "";
+    img.src = `data:image/png;base64,${preview.png}`;
+    document.getElementById(`page-${page}`)?.appendChild(el);
+  }
+}
+
 function showDraft(ed, v) {
   const { host, area, bar, preview, pageInfo } = v;
   const ready = draftReady(ed);
@@ -2621,6 +2785,24 @@ function showDraft(ed, v) {
     host.style.left = `${((x0 - 2) / pageInfo.width) * 100}%`;
     host.style.width = `${((x1 - x0 + 6) / pageInfo.width) * 100}%`;
   }
+  const moved = draftMoved(ed);
+  if (v.origin) {
+    // Where the handles have put it, until the server's own box says so.
+    const [bx0, by0] = v.para.box;
+    if (moved) {
+      host.style.left = `${((bx0 + ed.move[0]) / pageInfo.width) * 100}%`;
+      host.style.top = `${((by0 + ed.move[1]) / pageInfo.height) * 100}%`;
+      host.style.width = v.origin.width;
+    } else {
+      host.style.top = v.origin.top;
+      if (ed.width != null && !ready) host.style.width = `${((ed.width + 6) / pageInfo.width) * 100}%`;
+      else if (!lay?.box) Object.assign(host.style, v.origin);
+    }
+    area.contentEditable = moved ? "false" : "plaintext-only";
+    const move = host.querySelector(".ipmove"), size = host.querySelector(".ipsize");
+    if (move) move.disabled = ed.width != null || ed.text() !== ed.original;
+    if (size) size.disabled = moved;
+  }
   const p = ready && r?.preview;
   if (p?.png) {
     if (preview.dataset.token !== ed.token) {
@@ -2633,14 +2815,15 @@ function showDraft(ed, v) {
       width: `${((x1 - x0) / pageInfo.width) * 100}%`, height: `${((y1 - y0) / pageInfo.height) * 100}%`,
     });
   }
+  drawContinued(v, ready && r?.previews?.length ? ed.token : "", r);
   const latex = ed.mode === "latex";
   // While typing, keep covering the original paragraph, including lines a shorter draft no longer occupies.
   preview.firstChild.style.visibility = p?.png ? "visible" : "hidden";
   preview.classList.toggle("hidden", latex && !p?.png);
-  host.classList.toggle("previewing", !!p?.png);
+  host.classList.toggle("previewing", !!p?.png || moved);
   // LaTeX mode draws no draft of its own: until the server's preview of the
   // current source is ready, the page shows what is there now.
-  host.style.background = p?.png || latex ? "transparent" : v.paper;
+  host.style.background = p?.png || latex || moved ? "transparent" : v.paper;
   host.classList.toggle("latex", latex);
   area.style.minHeight = lay ? `${Math.max(0, (lay.box[3] - lay.box[1])) * k}px` : "";
   if (v.source) showSource(ed, bar, v.source);
@@ -2653,12 +2836,20 @@ function showDraft(ed, v) {
   lines.textContent = now == null ? "" : now === was || was == null
     ? `${now} line${now === 1 ? "" : "s"}` : `${was} → ${now} lines`;
   lines.classList.toggle("warn", now > was);
-  const growing = ed.refusal?.code === "growth_needs_permission" || ed.grow;
+  const growing = ed.refusal?.code === "growth_needs_permission" || ed.refusal?.asksGrowth || ed.grow;
   bar.querySelector(".ipgrow").classList.toggle("hidden", !growing);
   bar.querySelector("#ipgrowbox").checked = ed.grow;
   bar.querySelector("#ipmovebelow").classList.toggle("hidden", !ed.refusal?.canMoveBelow || ed.answered !== ed.gen || ed.pending);
-  // A paragraph that cannot be rewritten can still have this one line changed.
-  bar.querySelector("#ipline").classList.toggle("hidden", latex || !ed.refusal?.code?.startsWith("paragraph_"));
+  const nextPage = bar.querySelector("#ipnextpage");
+  nextPage.classList.toggle("hidden", !ed.refusal?.canContinue || ed.answered !== ed.gen || ed.pending);
+  const rows = ed.refusal?.continueRows;
+  const across = ed.refusal?.continuePages || [];
+  nextPage.textContent = across.length > 1
+    ? `Continue across pages ${across.map((p) => p.page + 1).join(", ")}`
+    : Number.isInteger(rows) && rows > 0
+      ? `Continue on the next page (${rows} line${rows === 1 ? "" : "s"})` : "Continue on the next page";
+  // A paragraph that cannot be rewritten, or not in this script, can still have this one line changed.
+  bar.querySelector("#ipline").classList.toggle("hidden", latex || !/^(paragraph_|text_shaping_|missing_glyph$)/.test(ed.refusal?.code ?? ""));
   status.classList.toggle("bad", !!ed.refusal);
   status.textContent = ed.refusal ? refusalText(ed)
     : ed.pending || !ready ? "Preparing…" : (r.info || "");
@@ -2737,8 +2928,8 @@ async function openEditor(pageIndex, x, y, anchor, lineOnly = false) {
     <div class="ebody">
       ${probe.marker ? `
         <div class="erow emarker">
-          <span class="enote">This line starts with the ${probe.marker.kind}
-            <strong>${escapeHtml(probe.marker.text)}</strong>.</span>
+          <span class="enote">This line starts with the ${probe.marker.kind}${probe.marker.text
+            ? ` <strong>${escapeHtml(probe.marker.text)}</strong>` : ""}.</span>
           <button id="edemark" class="ebtn ghost">Remove it</button>
         </div>` : ""}
       ${para ? `
@@ -3076,7 +3267,7 @@ function disposeEditor(reason = "close") {
   }
   globalThis.PDFInspector?.close();
   document.getElementById("editor")?.remove();
-  document.querySelector?.(".ippreview")?.remove();
+  document.querySelectorAll?.(".ippreview").forEach((el) => el.remove());
   document.querySelectorAll?.(".ipnode").forEach((el) => el.remove());
   syncUndo();
   return true;
@@ -3108,7 +3299,14 @@ async function commitEdit(host, op, body) {
   // PERF-01: Save pressed -> verified commit answered -> its pages redrawn.
   const timing = globalThis.PDFPerf?.begin("commit", { page: at?.page });
   try {
-    const r = await post(op, { geo: S.editGeo, ...body }, timing);
+    const send = (more) => post(op, { geo: S.editGeo, ...body, ...more }, timing);
+    const r = await send().catch(async (e) => {
+      // The line can be written, but only in another font: ask, as Add text does.
+      const offer = op === "text.replace" && (e.details?.fallback || e.body?.details?.fallback);
+      const name = offer?.id && offer.fonts?.[0]?.face?.name;
+      if (!name || !await dfvConfirm("Use font", `Write the line using ${name}?`)) throw e;
+      return send({ accept_fallback: offer.id });
+    });
     globalThis.PDFPerf?.mark(timing, "answered");
     landed = true;
     // A used preparation needs no cancelling.
@@ -3210,14 +3408,15 @@ const PREPARE_DELAY = 250;
 let draftSeq = 0;
 
 function newDraft(at) {
-  return { mode: "text", editor: `${REQUEST_TAG}.${++draftSeq}`, grow: false, moveBelowText: null, gen: 0, readyGen: -1,
+  return { mode: "text", editor: `${REQUEST_TAG}.${++draftSeq}`, grow: false, moveBelowText: null, nextPageText: null, gen: 0, readyGen: -1,
            token: null, result: null, layout: null, refusal: null, pending: false,
            composing: false, closed: false, ctrl: null, timer: 0,
-           render: () => {}, ...at };
+           move: [0, 0], width: null, render: () => {}, ...at };
 }
 
 const draftReady = (ed) => !ed.closed && !ed.composing && !!ed.token && ed.readyGen === ed.gen;
-const draftDirty = (ed) => ed.text() !== ed.original || ed.grow
+const draftMoved = (ed) => !!(ed.move?.[0] || ed.move?.[1]);
+const draftDirty = (ed) => ed.text() !== ed.original || ed.grow || draftMoved(ed) || ed.width != null
   || (ed.mode || "text") !== (ed.originalMode || ed.mode || "text");
 function startComposition(ed) {
   ed.composing = true;
@@ -3226,6 +3425,7 @@ function startComposition(ed) {
 
 function draftChanged(ed, delay = PREPARE_DELAY) {
   if (ed.moveBelowText !== null && ed.moveBelowText !== ed.text()) ed.moveBelowText = null;
+  if (ed.nextPageText != null && ed.nextPageText !== ed.text()) ed.nextPageText = null;
   ed.gen++;
   ed.render();
   schedulePrepare(ed, delay);
@@ -3271,8 +3471,11 @@ async function runPrepare(ed) {
   const common = { geo: S.editGeo, dpi: Math.round(renderDpi()), supersedes,
                    ...(ed.editor ? { editor: ed.editor, generation: gen } : {}) };
   const body = ed.body ? ed.body(common)
-    : { page: ed.page, new_text: ed.text(), allow_growth: ed.grow,
+    : { page: ed.page, new_text: ed.text(), allow_growth: ed.grow || ed.width != null,
+        ...(draftMoved(ed) ? { move: ed.move } : {}),
+        ...(ed.width != null ? { width: ed.width } : {}),
         ...(ed.moveBelowText !== null && ed.moveBelowText === ed.text() ? { allow_move_below: true } : {}),
+        ...(ed.nextPageText != null && ed.nextPageText === ed.text() ? { allow_next_page: true } : {}),
         mode: ed.mode || "text", ...common,
         ...(ed.block ? { block: ed.block } : { x: ed.x, y: ed.y }) };
   let r = null, err = null;
@@ -3297,6 +3500,11 @@ async function runPrepare(ed) {
     ed.result = null;
     ed.refusal = { message: explain(err), code: err.code, offers: err.body?.offers || [],
                    canMoveBelow: err.body?.details?.can_move_below === true,
+                   canContinue: err.body?.details?.can_continue_next_page === true,
+                   continueRows: err.body?.details?.continue_rows,
+                   continuePages: err.body?.details?.continue_pages,
+                   // a table row that must grow asks for the same consent as growth_needs_permission
+                   asksGrowth: err.body?.details?.can_move_below === false && Number.isFinite(err.body?.details?.needed_height),
                    ranges: sourceRanges(err.body) };
     if (err.body?.layout) ed.layout = err.body.layout;
     if (err.code === "renderer_unavailable") mathUnavailable(err);

@@ -1,0 +1,28 @@
+{
+  "upstream": "https://github.com/erweixin/RaTeX",
+  "version": "0.1.14",
+  "vcs": {
+    "git": {
+      "sha1": "08cae05377938391117913ca4f278e6a3ffb6a8a"
+    },
+    "path_in_vcs": "crates/ratex-layout"
+  },
+  "source_sha256": {
+    "Cargo.toml": "b44428f5c1c3736d8dbc688c111e09c262f4ca2ab43bbb84c826839cd3d73a5f",
+    "tests/stack_safety.rs": "4e3f272764573cfc632916751d4b929eae74d08c24c83d40df4fed583f614eea",
+    "tests/ce_co2_cjk_glyphs.rs": "579a101c9ccfe1e457d74eb250c58ffd56e29e46bef438dcdd3f4243866f365e",
+    "tests/layout_vs_katex.rs": "e2cd2e2efde0e2736f23a02c706f4b782beab28bf6e60182354841633795d1f2",
+    "src/katex_svg.rs": "f5c22e9993dbea4e0d1ecae11480d254958b26efd39b1caa91c4d861cd1e11d8",
+    "src/layout_box.rs": "05a2e13eccc55ea809971341b14e7984273c5d313c87be049ead79ce0963ae74",
+    "src/vbox.rs": "05608269e3110593b18506f76683abae67ab8af28860e863911b379e06eb6c7f",
+    "src/surd.rs": "43d58c1870ac0ca04aca640f166a6cb0a260b3d567743ce5bfde18bd1c3d0cf5",
+    "src/lib.rs": "c3578dc40d5fa98883162272b28ed4ecc7a12fbefb3e0661853ba7101ee1902f",
+    "src/stacked_delim.rs": "fede1fc5c2985391199cacaff2221ceef8da74c2583a88e010e59ddea2f0e57b",
+    "src/hbox.rs": "7758aec0f4a175035b1965eea9e713f33611c52dcd483eac3d42d45a086f60dc",
+    "src/spacing.rs": "de4e38fd483cd5dbdf11797bc77f7345687207b037144757187127ea6ba9d505",
+    "src/layout_options.rs": "608c419cd25e8441ad2bc57b0646edb0e81ae4accf32baafe6f89a05545016ec",
+    "src/to_display.rs": "fa4b1b2071048055c54d774dc9ab1828cd4a1f298d39aa9fd8ca225ca40b80ef",
+    "src/engine.rs": "d99494e5d3f05a76c8c73742f2c86d8fece224eb5d2f20dd6c9ab6d2fd60ff6d",
+    "src/bin/layout.rs": "949fa0287cc568980c460fcb1e857ce89b8a9d2de6fb5f909c94bbf7857fc52c"
+  }
+}

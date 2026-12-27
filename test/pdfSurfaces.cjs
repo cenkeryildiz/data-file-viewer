@@ -58,6 +58,9 @@ function section(source, start, end) {
     await page.locator('#search-results button').nth(1).click();
     assert.deepEqual(await page.evaluate(()=>navigations),[1]);
     assert.equal(await page.locator('#search-results button[aria-current="true"]').count(),1);
+    assert.equal(await page.locator('#find-position').textContent(),'2 of 2 matches');
+    await page.locator('#find-next').click();
+    assert.equal(await page.locator('#find-position').textContent(),'1 of 2 matches','next wraps');
     assert.equal(await page.locator('#find-query').inputValue(),'design');
     if(shots) {fs.mkdirSync(shots,{recursive:true});await page.screenshot({path:path.join(shots,'search-light.png')});}
     for(const [width,height] of [[1200,850],[640,560],[320,640]]) {

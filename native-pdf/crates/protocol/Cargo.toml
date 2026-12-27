@@ -1,0 +1,17 @@
+[package]
+name = "dfv-pdf-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+base64 = "=0.22.1"
+getrandom = "=0.4.3"
+
+[features]
+# Admits the test-only `test.mutation` apply_edit command (never in COMMANDS/capabilities).
+test-mutations = []

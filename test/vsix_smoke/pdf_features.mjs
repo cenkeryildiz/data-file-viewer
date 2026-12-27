@@ -227,7 +227,7 @@ async function main() {
       await $('#search-results button').first().click();
       await until('result row navigates to page 3', async () => (await val('#page-number')) === '3');
       await until('match overlay drawn', () => F.evaluate(() => document.querySelectorAll('#page-2 .search-layer polygon').length));
-      assert.match(await text('#find-position'), /1 \/ 1/);
+      assert.match(await text('#find-position'), /^1 of 1 matches$/);
       const none = await (async () => { await $('#find-query').fill('qqqnotthere'); await $('#find-start').click(); await sleep(600); return text('#find-status'); })();
       await closeFinder();
       return `found on page 3 (page box showed "${auto}" right after Search; row click navigated; overlay polygon painted); no-match status: "${none.trim()}"`;

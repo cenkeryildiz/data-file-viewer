@@ -1,0 +1,13 @@
+% Synthetic fixture (no private content) for test/vsix_smoke/pdf_parity.mjs, group ENCODING: a pdfTeX Type1 (CMR10) subset.
+% make_parity_fixtures.py compiles it with pdflatex and strips /ToUnicode and /Encoding from the font, so the page gives no text map
+% and the codes mean what the embedded program says (OT1: code 0x22 is a closing double quote, Standard says a straight one).
+% The text has no ligature (fi, fl, ff), quote, dash or digit: every code it uses reads the same under both encodings.
+\documentclass{article}
+\usepackage[paperwidth=420pt,paperheight=500pt,margin=50pt]{geometry}
+\pagestyle{empty}
+\setlength{\parindent}{15pt}
+\begin{document}
+The quick brown fox jumps over the lazy dog, while a vexing wizard quickly judges many boxing marathons for the grand prize, and the whole crowd waits in the quiet hall by the old river.\par
+\vspace{80pt}
+\noindent A second short line stays untouched.
+\end{document}

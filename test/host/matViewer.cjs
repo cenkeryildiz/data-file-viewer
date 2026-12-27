@@ -10,7 +10,7 @@ const { chromium } = require('playwright');
 (async () => {
   const { vscodeExecutable, descendants, vsixManifest } = await import('../vsix_smoke/helpers.mjs');
   const executable = vscodeExecutable();
-  const cli = process.platform === 'darwin' ? path.resolve(executable, '../../Resources/app/out/cli.js') : path.join(path.dirname(executable), 'resources/app/out/cli.js');
+  const cli = process.platform === 'darwin' ? path.resolve(executable.replace(/^.*hidden-code\.sh$/, '/Applications/Visual Studio Code.app/Contents/MacOS/Code'), '../../Resources/app/out/cli.js') : path.join(path.dirname(executable), 'resources/app/out/cli.js');
   const vsix = process.env.DFV_VSIX;
   assert.ok(vsix || process.env.DFV_EXTENSION_DEVELOPMENT_PATH, 'name a VSIX or an unpacked extension checkout');
   assert.ok((vsix || process.env.DFV_MAT_WORKER) && process.env.DFV_MAT_FIXTURE, 'name a native MAT worker/package and genuine fixture');

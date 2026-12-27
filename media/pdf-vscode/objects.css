@@ -1,0 +1,66 @@
+/* Picture and shape actions, the rendered preview, and the form field editor. Handles and outline reuse .shape-sel / .shape-h from drawing.css. */
+.obj-sel:focus-visible { outline-width: 2.5px; }
+.obj-crop { outline-style: dashed; cursor: move; }
+.obj-ghost {
+  position: absolute; z-index: 58; box-sizing: border-box; pointer-events: none;
+  outline: 2px dashed var(--accent-line, #007fd4); background: color-mix(in srgb, var(--accent-line, #007fd4) 14%, transparent);
+}
+.obj-preview { position: absolute; z-index: 57; pointer-events: none; }
+.obj-bar {
+  position: absolute; top: calc(100% + 10px); left: 0; z-index: 59; display: flex; gap: 2px; width: max-content; padding: 3px; cursor: default;
+  border: 1px solid var(--vscode-menu-border, var(--line)); border-radius: 4px;
+  background: var(--vscode-menu-background, var(--chrome)); color: var(--vscode-menu-foreground, var(--ink)); box-shadow: var(--ui-shadow);
+}
+.obj-bar.above { top: auto; bottom: calc(100% + 10px); }
+.obj-bar.end { left: auto; right: 0; }
+.obj-bar button, .form-pop button {
+  min-height: 24px; padding: 2px 8px; border: 1px solid transparent; border-radius: var(--radius, 2px);
+  background: transparent; color: inherit; font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer;
+}
+.obj-bar button:hover:not(:disabled), .obj-bar button:focus-visible, .form-pop button:hover:not(:disabled), .form-pop button:focus-visible {
+  background: var(--vscode-menu-selectionBackground, var(--accent-soft)); color: var(--vscode-menu-selectionForeground, var(--accent-strong));
+  outline: 1px solid var(--vscode-menu-selectionBorder, transparent); outline-offset: -1px;
+}
+.obj-bar button:disabled, .form-pop button:disabled { opacity: .5; cursor: default; }
+
+.form-pop {
+  position: absolute; z-index: 60; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; width: max-content; min-width: 220px; max-width: min(320px, 90vw); padding: 8px;
+  margin: 0; border: 1px solid var(--vscode-menu-border, var(--line)); border-radius: 4px; cursor: default; font-size: 12px; line-height: 1.4;
+  background: var(--vscode-menu-background, var(--chrome)); color: var(--vscode-menu-foreground, var(--ink)); box-shadow: var(--ui-shadow);
+}
+.form-title { font-weight: 600; overflow-wrap: anywhere; }
+.form-pop input[type="text"], .form-pop textarea, .form-pop select {
+  box-sizing: border-box; width: 100%; padding: 3px 6px; font: inherit; color: var(--vscode-input-foreground, inherit);
+  background: var(--vscode-input-background, transparent); border: 1px solid var(--vscode-input-border, var(--line)); border-radius: 2px;
+}
+.form-pop textarea { resize: vertical; min-height: 4em; }
+.form-pop input:focus-visible, .form-pop textarea:focus-visible, .form-pop select:focus-visible { outline: 1px solid var(--focus, var(--accent-line, #007fd4)); outline-offset: -1px; }
+.form-radios { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; border: 0; }
+.form-check, .form-radios label { display: flex; align-items: center; gap: 4px; }
+.form-note { color: var(--vscode-descriptionForeground, inherit); overflow-wrap: anywhere; }
+.form-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.form-pop button.primary { background: var(--vscode-button-background, var(--accent-line)); color: var(--vscode-button-foreground, #fff); }
+@media (forced-colors: active) { .obj-ghost, .obj-crop { outline-color: Highlight; } .obj-bar, .form-pop { border-color: CanvasText; } }
+
+/* Form authoring (forms-author.js): the type menu, the field outline, and Field settings in the popover. */
+.field-menu {
+  position: fixed; z-index: 200; display: flex; flex-direction: column; min-width: 150px; padding: 3px;
+  border: 1px solid var(--vscode-menu-border, var(--line)); border-radius: 4px;
+  background: var(--vscode-menu-background, var(--chrome)); color: var(--vscode-menu-foreground, var(--ink)); box-shadow: var(--ui-shadow);
+}
+.field-menu button { padding: 4px 10px; border: 0; border-radius: 2px; background: transparent; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.field-menu button:hover, .field-menu button:focus-visible { background: var(--vscode-menu-selectionBackground, var(--accent-soft)); color: var(--vscode-menu-selectionForeground, var(--accent-strong)); outline: none; }
+.form-sel:focus-visible { outline-width: 2.5px; }
+.form-pop { max-height: min(75vh, 560px); overflow-y: auto; }
+.form-settings { display: flex; flex-direction: column; gap: 6px; }
+.form-settings > summary { cursor: pointer; font-weight: 600; }
+.form-settings[open] > summary { margin-bottom: 6px; }
+.form-row { display: flex; flex-direction: column; gap: 2px; }
+.form-pop select[multiple] { margin-top: 2px; }
+.form-choices { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; border: 0; }
+.form-choices legend { padding: 0; font-weight: 600; }
+.form-choice, .form-range { display: flex; gap: 4px; }
+.form-swatches { display: flex; gap: 4px; }
+.form-pop button.form-swatch { width: 22px; min-width: 22px; height: 22px; padding: 0; border: 1px solid var(--vscode-input-border, var(--line)); }
+.form-pop button.form-swatch[aria-pressed="true"] { outline: 2px solid var(--focus, var(--accent-line, #007fd4)); outline-offset: 1px; }
+@media (forced-colors: active) { .field-menu { border-color: CanvasText; } }

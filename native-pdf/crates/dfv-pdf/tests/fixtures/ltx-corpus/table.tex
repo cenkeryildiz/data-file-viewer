@@ -1,0 +1,22 @@
+\documentclass[11pt]{article}
+\usepackage{palatino}
+\usepackage{booktabs}
+\usepackage[margin=1in]{geometry}
+\begin{document}
+\section*{Table and footnotes}
+Results are summarised below.\footnote{A first footnote with a short explanation.}
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Variable & Mean & Std.\ dev. \\
+\midrule
+Alpha & 1.25 & 0.40 \\
+Beta  & 3.75 & 1.10 \\
+Gamma & 10.00 & 2.35 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A closing sentence cites a second note.\footnote{A second footnote that is a little longer than the first one so that it wraps onto a second line of the page.}
+\end{document}

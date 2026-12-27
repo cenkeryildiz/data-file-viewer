@@ -24,13 +24,10 @@ const MAX_PENDING_REQUESTS = 65; // Native scheduler: 64 queued plus one active 
 const CONTROL_SLOTS = 4;
 const READ_WATCHDOG_MS = 30000 + 5000;
 const EDITS = new Set(['annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review',
-  'page.header_footer', 'page.remove_header_footer', 'page.watermark', 'page.remove_watermark',
   'privacy.metadata', 'privacy.remove_hidden', 'privacy.redact',
-  'link.add', 'link.set', 'link.delete',
-  'bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote',
-  'page.rotate', 'page.delete', 'page.reorder', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker', 'formula.insert', 'formula.replace', 'formula.replace_pdftex']);
+  'page.rotate', 'page.delete', 'page.reorder', 'text.insert', 'object.edit', 'form.fill', 'form.reset', 'form.create', 'form.update', 'form.bulk', 'form.duplicate', 'form.delete', 'form.tab_order', 'form.flatten', 'layer.set', 'tag.update', 'tag.move', 'tag.make', 'tag.artifact', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker', 'formula.insert', 'formula.replace', 'formula.replace_pdftex']);
 const MUTATIONS = new Set(['apply_edit', 'commit_edit', 'undo', 'redo', 'revert_to_saved', 'export_verified', 'create_backup']);
-const READS = new Set(['get_capabilities', 'get_state', 'get_document_info', 'get_navigation', 'get_page_links', 'get_page_text', 'get_page_lines', 'search_page', 'list_annotations', 'get_font', 'render_page', 'start_search', 'read_search', 'cancel_search', 'start_outline_analysis', 'read_outline_analysis', 'cancel_outline_analysis', 'cancel_edit', 'prepare_edit', 'probe_text', 'get_block', 'list_formulas', 'analyze_formula', 'prepare_formula', 'mark_saved', 'list_recoveries', ...MUTATIONS]);
+const READS = new Set(['get_capabilities', 'get_state', 'list_form_fields', 'list_layers', 'get_structure', 'get_document_info', 'get_navigation', 'get_page_links', 'get_page_text', 'get_page_lines', 'search_page', 'list_annotations', 'get_font', 'render_page', 'start_search', 'read_search', 'cancel_search', 'start_outline_analysis', 'read_outline_analysis', 'cancel_outline_analysis', 'cancel_edit', 'prepare_edit', 'probe_text', 'get_block', 'list_formulas', 'mark_saved', 'list_recoveries', ...MUTATIONS]);
 const CONTROLS = new Set(['cancel_request', 'cancel_search', 'cancel_outline_analysis', 'cancel_edit', 'release_resource', 'close_document', 'shutdown']);
 const UNTIMED = new Set([...MUTATIONS, 'mark_saved', 'open_document', 'restore_backup', 'close_document', 'delete_backup', 'shutdown']);
 // R-GATE: each PDF tool group is tied to its acceptance milestone.
@@ -40,20 +37,18 @@ const UNTIMED = new Set([...MUTATIONS, 'mark_saved', 'open_document', 'restore_b
 // The consolidated 0.3.0 candidate includes all five PDF milestones.
 export const RELEASED_STAGES = new Set<number>([1, 2, 3, 4, 5]);
 export const TOOL_STAGES: Record<string, { stage: number; ops: string[]; tools: string }> = {
-  formula: { stage: 1, ops: ['formula.insert', 'formula.replace', 'list_formulas', 'analyze_formula', 'prepare_formula'], tools: '#formula-insert,#formula-edit,#formula-toggle' },
+  formula: { stage: 1, ops: ['formula.insert', 'formula.replace', 'list_formulas'], tools: '#formula-insert,#formula-edit,#formula-toggle' },
   formula_source: { stage: 1, ops: ['formula.replace_pdftex'], tools: '' },
   drawing: { stage: 3, ops: ['annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review'], tools: '#shapes-tools' },
-  bookmarks: { stage: 3, ops: ['bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote'], tools: '' },
-  links: { stage: 3, ops: ['link.add', 'link.set', 'link.delete'], tools: '' },
-  header_footer: { stage: 4, ops: ['page.header_footer', 'page.remove_header_footer'], tools: '' },
-  watermark: { stage: 4, ops: ['page.watermark', 'page.remove_watermark'], tools: '' },
   word_count: { stage: 4, ops: [], tools: '#word-count-tool' }, // counts in the webview from get_page_lines (0.1.x); hidden only
   anonymise_redact: { stage: 5, ops: ['privacy.metadata', 'privacy.remove_hidden', 'privacy.redact'], tools: '#redact-tool,#clear-details' },
   recovery_cleanup: { stage: 5, ops: ['list_obsolete_recoveries', 'discard_obsolete_recoveries'], tools: '#cleanup-recoveries' },
 };
-// The engine knows 37 apply_edit kinds. apply_edit and get_capabilities.edit_kinds pass only these 0.1.x kinds and the ops of released
-// groups, so a kind the viewer never named (a later stage's, or one the engine adds) is refused rather than let through.
-const BASE_KINDS = ['annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'page.rotate', 'page.delete', 'page.reorder', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker'];
+// apply_edit and get_capabilities.edit_kinds pass only these base kinds and the ops of released groups, so a kind the viewer
+// never named (a removed tool's, a later stage's, or one the engine adds) is refused rather than let through.
+const BASE_KINDS = ['annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'page.rotate', 'page.delete', 'page.reorder', 'text.insert', 'object.edit', 'form.fill', 'form.reset', 'form.create', 'form.update', 'form.bulk', 'form.duplicate', 'form.delete', 'form.tab_order', 'form.flatten', 'layer.set', 'tag.update', 'tag.move', 'tag.make', 'tag.artifact', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker'];
+// In the worker's method table but answered `not_implemented`, so never advertised.
+const UNIMPLEMENTED = new Set(['analyze_formula', 'prepare_formula', 'probe_style', 'math_capabilities']);
 const releasedKind = (kind: string) => BASE_KINDS.includes(kind) || Object.values(TOOL_STAGES).some(g => RELEASED_STAGES.has(g.stage) && g.ops.includes(kind));
 const isFormula = (op: unknown) => typeof op === 'string' && (op.startsWith('formula.') || TOOL_STAGES.formula.ops.includes(op));
 const unreleasedGroups = () => Object.values(TOOL_STAGES).filter(g => !RELEASED_STAGES.has(g.stage));
@@ -160,7 +155,18 @@ class Worker extends EventEmitter {
       } else waiter.resolve(frame.result);
     }
   }
-  request(method: string, o: { sessionId?: string; expectedRevision?: number; params?: unknown } = {}): Promise<any> {
+  /** The worker takes four reads at a time for a file and turns away the next before starting it; that one is sent again. */
+  async request(method: string, o: { sessionId?: string; expectedRevision?: number; params?: unknown } = {}): Promise<any> {
+    const until = Date.now() + 10_000;
+    for (let pause = 10; ; pause = Math.min(pause * 2, 200)) {
+      try { return await this.send(method, o); }
+      catch (e) {
+        if ((e as Err).reason !== 'session_reads_full' || Date.now() > until) throw e;
+        await new Promise(resolve => setTimeout(resolve, pause));
+      }
+    }
+  }
+  private send(method: string, o: { sessionId?: string; expectedRevision?: number; params?: unknown }): Promise<any> {
     if (!this.alive) return Promise.reject(hostError('WORKER_EXITED', 'The PDF worker is not running.'));
     const id = this.nextId++;
     const frame: any = { protocol_version: PROTOCOL_VERSION, request_id: id, method };
@@ -216,7 +222,7 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
   const store = context.globalStorageUri.fsPath;
   const dirs = { recovery: path.join(store, 'pdf-recovery'), work: path.join(store, 'pdf-work'), drafts: path.join(store, 'pdf-drafts') };
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
-  if (!fs.existsSync(executable)) throw hostError('UNAVAILABLE', `The PDF engine is missing from this extension build (${executable}).`, { status: 503 });
+  if (!fs.existsSync(executable) && !fs.existsSync(`${executable}.br`)) throw hostError('UNAVAILABLE', `The PDF engine is missing from this extension build (${executable}).`, { status: 503 });
   try { fs.accessSync(source, fs.constants.R_OK); } catch { throw hostError('NOT_FOUND', `Cannot read ${source}.`, { status: 404 }); }
 
   let worker!: Worker;
@@ -372,7 +378,7 @@ export async function createPdfHost(context: vscode.ExtensionContext, sourceUri:
       if (method === 'get_capabilities') {
         const keep = (kind: string) => !unreleased(kind) && (formulaEnabled() || !isFormula(kind));
         value = { ...result, edit_kinds: (result.edit_kinds ?? []).filter((kind: string) => releasedKind(kind) && keep(kind)) };
-        for (const list of ['methods', 'operations']) if (Array.isArray(result[list])) value[list] = result[list].filter(keep);
+        for (const list of ['methods', 'operations']) if (Array.isArray(result[list])) value[list] = result[list].filter((op: string) => keep(op) && !UNIMPLEMENTED.has(op));
         // The worker reports the search options under engine.search; the viewer bundle reads capabilities.search (SEARCH_PROTOCOL.md).
         if (value.search === undefined && result.engine?.search) value.search = result.engine.search;
       }

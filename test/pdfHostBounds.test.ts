@@ -44,6 +44,14 @@ test('PDF host bounds pending reads and preserves control capacity when its requ
   } finally { await f.close(); }
 });
 
+test('a read the worker turns away because four are pending is sent again', async () => {
+  const f = await fixture();
+  try {
+    assert.equal((await f.host.request('get_state', { fault: 'reads-full' }) as any).session_id, 'test-session');
+    assert.equal(f.calls().filter(c => c.params?.fault === 'reads-full').length, 4);
+  } finally { await f.close(); }
+});
+
 test('PDF frame and pending serialized-byte limits refuse before send, including multibyte payloads', async () => {
   const f = await fixture(); const held: Promise<any>[] = [];
   try {
@@ -119,10 +127,14 @@ test('R-GATE: tools of unreleased PDF stages are absent from capabilities and re
   try {
     const gated = Object.values(TOOL_STAGES).filter(g => !RELEASED_STAGES.has(g.stage)).flatMap(g => g.ops);
     const caps: any = await f.host.request('get_capabilities', {});
-    for (const kind of ['annot.note', 'text.reflow', 'annot.draw', 'bookmark.add', 'link.set', 'page.watermark', 'privacy.redact']) {
+    for (const kind of ['annot.note', 'text.reflow', 'annot.draw', 'privacy.redact']) {
       assert.ok(caps.edit_kinds.includes(kind), kind);
     }
     assert.ok(!caps.edit_kinds.some((kind: string) => kind.startsWith('formula.')));
+    for (const kind of ['bookmark.add', 'link.set', 'page.watermark', 'page.header_footer']) {
+      assert.ok(!caps.edit_kinds.includes(kind), `${kind} was removed`);
+      assert.equal(((await settle(f.host.request('apply_edit', { command: { kind } }))) as any).error?.reason, 'tool_not_released', kind);
+    }
     assert.deepEqual(caps.methods, ['get_state', 'list_recoveries']);
     for (const op of gated) {
       const direct: any = await settle(f.host.request(op, { page: 0 }));
@@ -149,7 +161,7 @@ test('R-GATE: tools of unreleased PDF stages are absent from capabilities and re
   const on = await fixture(true);
   try {
     const caps: any = await on.host.request('get_capabilities', {});
-    for (const kind of ['formula.insert', 'formula.replace', 'formula.replace_pdftex', 'annot.draw', 'page.watermark', 'privacy.redact']) {
+    for (const kind of ['formula.insert', 'formula.replace', 'formula.replace_pdftex', 'annot.draw', 'privacy.redact']) {
       assert.ok(caps.edit_kinds.includes(kind), kind);
     }
     assert.deepEqual(caps.methods, ['get_state', 'list_formulas', 'list_recoveries']);

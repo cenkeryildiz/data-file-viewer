@@ -1,0 +1,11 @@
+% A line followed closely by a displayed fraction: the numerator sits within half a text size of the line above.
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage[paperwidth=420pt,paperheight=300pt,margin=50pt]{geometry}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\begin{document}
+\setlength{\abovedisplayskip}{-3pt}\setlength{\abovedisplayshortskip}{-3pt}
+Let $x_i$ be iid with mean $\mu$ and variance $\sigma^2<\infty$. In the limit
+\[ \sqrt{n}\Bigl(\frac{1}{n}\,x-\mu\Bigr) \to N(0,\sigma^2). \]
+\end{document}

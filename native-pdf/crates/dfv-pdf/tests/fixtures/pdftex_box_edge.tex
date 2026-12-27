@@ -1,0 +1,15 @@
+% Synthetic: short lines with free paper to the right, the first with a box edge close beside it, the last with a link.
+\documentclass{article}
+\usepackage[paperwidth=420pt,paperheight=300pt,margin=50pt]{geometry}
+\usepackage[hidelinks]{hyperref}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\begin{document}
+A framed sentence\hspace{6pt}\rule[-6pt]{0.4pt}{18pt}
+
+\vspace{60pt}
+A second sentence
+
+\vspace{40pt}
+A third remark with a \href{https://example.org/}{link inside} it
+\end{document}

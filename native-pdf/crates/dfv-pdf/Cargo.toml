@@ -1,0 +1,23 @@
+[package]
+name = "dfv-pdf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dfv-pdf"
+path = "src/main.rs"
+
+[dependencies]
+dfv-pdf-protocol.workspace = true
+dfv-pdf-engine.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[features]
+# Test builds only: exposes the D4.6 internal test mutation on the wire.
+test-mutations = ["dfv-pdf-engine/test-mutations"]

@@ -61,7 +61,7 @@ test('every confirm() call site in the shipped bundle is routed to the host', { 
   try {
     const html: string = fx.provider.html(fx.webview);
     assert.doesNotMatch(html, /(?<![\w$.])confirm\s*\(/, 'no synchronous confirm() is left in the served page');
-    assert.equal(html.match(/!await dfvConfirm\(/g)?.length, 6, 'page delete, annotation delete, 2x Export anyway, Restore session, Discard checkpoint');
+    assert.equal(html.match(/!await dfvConfirm\(/g)?.length, 7, 'page delete, annotation delete, 2x Export anyway, Restore session, Discard checkpoint, replacement font for one line');
     for (const label of ['Delete', 'Export anyway', 'Restore session', 'Discard']) assert.ok(html.includes(`dfvConfirm('${label}'`), label);
     assert.match(html, /<script nonce="[^"]+">[^]*dfvConfirm/, 'patched scripts are inlined under the CSP nonce');
     const inline = [...html.matchAll(/<script nonce="[^"]+">([^]*?)<\/script>/g)].map(m => m[1]);

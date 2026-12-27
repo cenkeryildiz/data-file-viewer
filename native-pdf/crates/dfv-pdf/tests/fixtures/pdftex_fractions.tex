@@ -1,0 +1,11 @@
+% Synthetic justified paragraph with inline fractions, a root and a bar, and an underlined link below.
+\documentclass{article}
+\usepackage[paperwidth=420pt,paperheight=500pt,margin=50pt]{geometry}
+\usepackage[hidelinks]{hyperref}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\begin{document}
+The average household keeps a steady share of income, so the growth rate stays near $\frac{1}{2}$ of the former level while the spread $\sqrt{x+y}$ between both markets narrows. When the price moves to $\frac{a+b}{c}$ the buyers return slowly, and the mean $\overline{xy}$ of the sample hardly changes over the whole period that we study here.\par
+\vspace{60pt}
+A second paragraph holds \href{https://example.org/}{\underline{two words}} with a line under them and then runs on until it needs another row of the same column to end.
+\end{document}

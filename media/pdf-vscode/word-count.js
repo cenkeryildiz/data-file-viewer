@@ -22,7 +22,8 @@
         if (token !== epoch) return;
         if (S.doc?.doc !== doc || S.revision !== revision) throw Error('The document changed; count again.');
         if (answer.truncated || !Array.isArray(answer.lines)) throw Error(`Page ${page + 1} could not be counted.`);
-        total += count(answer.lines.map(line => line.chars.map(c => c.c).join('')).join('\n'));
+        const chars = flatChars(answer.lines);
+        total += count(selectionText(chars, chars.length ? [0, chars.length - 1] : null));
       }
       running = false; show(words(total));
     } catch (error) { if (token === epoch) { stop(); toast(error.message, 'warn'); } }

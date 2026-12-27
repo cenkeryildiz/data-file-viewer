@@ -74,14 +74,16 @@ test(`native resource feasibility: ${baselineOnly ? 'three-feature baseline only
   };
   const sampler = setInterval(sample, 100);
   const env = { TMPDIR: scratch, DFV_TABLE_STATE_DIR: state };
-  const start = async () => { c = await NativeTableClient.start({ executable: tableBinary, env }); owned.add(c.pid!); return c; };
+  // Queries are unrestricted by default, so the RSS budget below holds only with a configured memory cap.
+  const cappedArgs = ['--stdio', '--memory-mb', '512', '--threads', String(os.availableParallelism()), '--deadline-ms', '0'];
+  const start = async () => { c = await NativeTableClient.start({ executable: tableBinary, env, args: cappedArgs }); owned.add(c.pid!); return c; };
   const open = async () => c!.call('open', { path: csv, force_read_only: true }) as Promise<any>;
   const release = async (r: any) => { if (r.resource) await c!.call('releaseResource', { resource: r.resource.id }); };
   const query = async (session: string, sql: string, extra: Record<string, unknown> = {}) => c!.call('runQuery', { session, sql, max_rows: 100000, page_size: 1000, ...extra }) as Promise<any>;
   try {
     const started = performance.now(); await start(); let opened = await open();
     report('machine-and-caps', { platform: `${process.platform}/${process.arch}`, cpus: os.cpus().length, cpu: os.cpus()[0]?.model, totalMemoryMiB: os.totalmem() / miB, coldOpenMs: performance.now() - started, caps: c!.capabilities.limits,
-      managedEngineMemory: 'unrestricted by default; optional user budget', spill: '0B', aggregateRssBudget: null, defaultDeadlineMs: c!.capabilities.limits.deadline_ms, defaultHostGraceMs: 5000 });
+      managedEngineMemory: '512 MB configured for this run; unrestricted by default', spill: '0B', aggregateRssBudget: null, defaultDeadlineMs: c!.capabilities.limits.deadline_ms, defaultHostGraceMs: 5000 });
     assert.equal(c!.capabilities.limits.max_frame_bytes, 32 * miB); assert.equal(c!.capabilities.limits.queued_requests, 8);
     if (!baselineOnly) {
     for (const sql of ["select rpad('', 5 * 1024 * 1024, 'x') as big", "select rpad('', 3 * 1024 * 1024, 'é') as big", "select rpad('', 1024 * 1024, 'x') as v from range(40)"]) {

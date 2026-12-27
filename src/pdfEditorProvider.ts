@@ -3,12 +3,9 @@ import * as fs from 'fs';
 import { createPdfHost, formulaTools, NO_SMALLER_COPY, PdfHost, unreleasedTools } from './pdfHost';
 
 // Operations that change the document: each success marks the VS Code document dirty.
-const CHANGES = new Set(['commit_edit', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker',
+const CHANGES = new Set(['commit_edit', 'text.insert', 'object.edit', 'form.fill', 'form.reset', 'form.create', 'form.update', 'form.bulk', 'form.duplicate', 'form.delete', 'form.tab_order', 'form.flatten', 'layer.set', 'tag.update', 'tag.make', 'tag.artifact', 'tag.move', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker',
   'annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review', 'page.rotate', 'page.delete', 'page.reorder',
-  'page.header_footer', 'page.remove_header_footer', 'page.watermark', 'page.remove_watermark',
   'privacy.metadata', 'privacy.remove_hidden', 'privacy.redact',
-  'link.add', 'link.set', 'link.delete',
-  'bookmark.add', 'bookmark.rename', 'bookmark.target', 'bookmark.move', 'bookmark.delete', 'bookmark.open', 'bookmark.promote',
   'formula.insert', 'formula.replace', 'formula.replace_pdftex', 'undo', 'redo']);
 
 // Replaces the localhost fetch of editorTransport.js: the viewer's own EditorTransport contract,
@@ -221,7 +218,8 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
         if (m.op !== 'export_verified' || !params.compact || !NO_SMALLER_COPY.has(e?.reason)) throw e;
         value = await doc.host.request(m.op, { ...params, compact: false });
       }
-      if (CHANGES.has(m.op)) this.markEdited(doc);
+      // object.edit also answers a click (select) and a preview (prepare); only a real edit dirties the document.
+      if (CHANGES.has(m.op) && !(m.op === 'object.edit' && (params.action === 'select' || params.prepare === true))) this.markEdited(doc);
       reply = { type: 'res', id: m.id, value };
     } catch (e: any) {
       if (/^WORKER_(RESTARTED|EXITED|UNAVAILABLE)$/.test(e?.code)) void this.notify(doc, `PDF worker problem (${e.code}): ${String(e.message)}`);
