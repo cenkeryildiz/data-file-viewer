@@ -21,6 +21,7 @@
   background: var(--vscode-menu-selectionBackground, var(--accent-soft)); color: var(--vscode-menu-selectionForeground, var(--accent-strong));
   outline: 1px solid var(--vscode-menu-selectionBorder, transparent); outline-offset: -1px;
 }
+.obj-bar button[aria-pressed="true"] { border-color: currentColor; }
 .obj-bar button:disabled, .form-pop button:disabled { opacity: .5; cursor: default; }
 
 .form-pop {

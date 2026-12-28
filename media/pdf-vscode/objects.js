@@ -9,6 +9,10 @@
   const MIN = 4, MAX_FILE = 4 * 1024 * 1024, MAX_PIXELS = 4000000; // the engine takes 6 MiB of base64 and 4 million pixels
   const r2 = n => Math.round(n * 100) / 100;
   const caps = new Set();
+  // Whether what stands below keeps its distance to an object that changes size, is cropped or deleted. Remembered; on at first.
+  const FOLLOW_KEY = 'pdf-move-below';
+  let follow = true;
+  try { follow = localStorage.getItem(FOLLOW_KEY) !== 'off'; } catch { /* no storage: on */ }
   const inEdit = () => !!S.doc && PDFUI.workspace?.() === 'edit';
   const wrapOf = i => document.getElementById(`page-${i}`);
   const say = e => typeof explain === 'function' ? explain(e) : e.message;
@@ -19,7 +23,7 @@
   const make = (tag, cls, attrs = {}) => Object.assign(document.createElement(tag), { className: cls }, attrs);
   const named = (b, title) => { b.title = title; b.setAttribute('aria-label', title); return b; };
   const status = make('span', 'sr-only'); status.setAttribute('role', 'status'); document.body.append(status);
-  let author = null, busy = false, sel = null, pending = null, cropping = null, nudge = null, asked = 0, staging = null, picking = 0, armed = null, swallow = false, forms = null, loadingForms = null, pop = null;
+  let author = null, busy = false, sel = null, pending = null, cropping = null, aligning = false, nudge = null, asked = 0, staging = null, picking = 0, armed = null, swallow = false, forms = null, loadingForms = null, pop = null;
 
   // ---- one change at a time, sent like Add text: raw request, then the viewer's own redraw and undo bookkeeping ----
   async function change(op, params, done) {
@@ -48,7 +52,7 @@
     } catch (e) { if (e.status === 409) resync().catch(() => {}); return null; } // a refusal means nothing selectable is there
   }
   function clearSel() {
-    picking++; cropping = null;
+    picking++; cropping = null; aligning = false;
     cancelPending(); document.querySelectorAll('.obj-sel,.obj-crop').forEach(el => el.remove()); sel = null; status.textContent = '';
   }
   const release = token => { if (token) request('cancel_edit', { token }).catch(() => {}); };
@@ -86,8 +90,9 @@
     const last = sel.items.at(-1), room = (page.height - shown(last)[3]) / page.height * wrap.getBoundingClientRect().height;
     const bar = make('div', `obj-bar${room < 56 ? ' above' : ''}${shown(last)[0] + shown(last)[2] > page.width ? ' end' : ''}`);
     bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', solo ? `${noun(last)} actions` : 'Align');
-    for (const [text, title, run] of buttons()) {
+    for (const [text, title, run, pressed] of buttons()) {
       const b = make('button', '', { type: 'button', textContent: text }); named(b, title);
+      if (pressed !== undefined) b.setAttribute('aria-pressed', String(pressed));
       b.onclick = async () => { await run(); if (sel?.items.length) focusBox(); };
       bar.append(b);
     }
@@ -112,11 +117,16 @@
   function buttons() {
     const it = sel.items[0], image = it.type === 'image', act = (cmd, done) => () => direct(cmd, done);
     const turn = cmd => () => stage(it, { action: 'transform', point: it.point, ...cmd });
-    if (pending) return [['Apply', 'Apply this change (Enter)', applyPending], ['Cancel', 'Discard the preview (Escape)', () => { cancelPending(); show(); }]];
+    const align = ['Align', 'Line it up with the text area of the page', () => { aligning = true; show(); }];
+    const placed = !pending || pending.cmd.rect && pending.cmd.action === 'transform'; // a turn or crop is applied or cancelled first
+    const edges = run => EDGES.map(([e, name]) => [name, sel.items.length > 1 ? `Align ${name.toLowerCase()} with the first object` : `Align ${name.toLowerCase()} in the text area`, () => run(e)]);
+    if (pending) return [...aligning && placed ? edges(alignTo) : [], ['Apply', 'Apply this change (Enter)', applyPending], ['Cancel', 'Discard the preview (Escape)', () => { cancelPending(); show(); }],
+      ...!aligning && placed && sel.items.length === 1 ? [align] : [], ...followButton()];
     if (cropping) return [['Apply crop', 'Crop the picture to this area (Enter)', applyCrop], ['Cancel', 'Leave crop (Escape)', () => { cropping = null; show(); }]];
-    if (sel.items.length > 1) return ['left', 'right', 'top', 'bottom'].map(e => [e[0].toUpperCase() + e.slice(1), `Align ${e} edges with the first object`,
-      () => stage(sel.items[1], { action: 'align', point: sel.items[1].point, anchor: it.point, edge: e })]);
+    if (sel.items.length > 1) return edges(e => stage(sel.items[1], { action: 'align', point: sel.items[1].point, anchor: it.point, edge: e }));
+    if (aligning) return [...edges(alignTo), ['Back', 'Back to the other actions', () => { aligning = false; show(); }]];
     return [
+      align,
       ['Rotate', 'Rotate 90 degrees clockwise', turn({ quarters: 1 })],
       ['Flip ↔', 'Flip horizontally', turn({ flip_h: true })],
       ['Flip ↕', 'Flip vertically', turn({ flip_v: true })],
@@ -125,6 +135,40 @@
       ['Front', 'Bring to front', act({ action: 'front' }, 'Brought to front.')],
       ['Back', 'Send to back', act({ action: 'back' }, 'Sent to back.')],
       ['Delete', `Delete this ${noun(it)}`, remove]];
+  }
+
+  // ---- the text below: offered while a preview changes the size of the object and something below could move ----
+  const resizes = p => { const a = p.rect, b = p.it.rect; return Math.abs(a[2] - a[0] - b[2] + b[0]) > .5 || Math.abs(a[3] - a[1] - b[3] + b[1]) > .5; };
+  function followButton() {
+    const p = pending;
+    if (!p?.token || !['transform', 'crop'].includes(p.cmd.action) || !resizes(p) || follow && !p.moved) return [];
+    return [['Move text below', follow ? 'What is below moves with this change. Press to leave it in place.' : 'What is below stays in place. Press to move it with this change.', () => {
+      follow = !follow;
+      try { localStorage.setItem(FOLLOW_KEY, follow ? 'on' : 'off'); } catch { /* this tab only */ }
+      return stage(p.it, p.cmd);
+    }, follow]];
+  }
+  function stays(why) {
+    toast(`The text below stays where it is: ${why === 'below_bottom_margin' ? 'there is no room for it further down the page' : 'it cannot be moved safely here'}.`, 'warn');
+  }
+
+  // ---- one object lines up with the area the page's text fills; a page without text counts as a whole ----
+  const EDGES = [['left', 'Left'], ['center', 'Centre'], ['right', 'Right'], ['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']];
+  async function textArea(index, page) {
+    const { spans = [] } = await api('get_page_text', { page: index, v: page.geo }).catch(() => ({}));
+    // Text running up the side is no column, and a page number or running head is no body text.
+    const text = spans.filter(s => s.bbox && !(s.bbox[3] - s.bbox[1] > 2 * (s.bbox[2] - s.bbox[0]) && s.text?.length > 2)).map(s => s.bbox);
+    const body = text.filter(b => { const y = (b[1] + b[3]) / 2 / page.height; return y > .075 && y < .925; }), use = body.length ? body : text;
+    return use.length ? use.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]) : [0, 0, page.width, page.height];
+  }
+  async function alignTo(e) {
+    const it = sel.items[0], index = sel.page, page = S.doc.pages[index], revision = S.revision, area = await textArea(index, page);
+    if (sel?.items[0] !== it || revision !== S.revision) return;
+    const r = nudge?.rect ?? pending?.rect ?? it.rect, stretch = pending?.cmd.stretch;
+    clearTimeout(nudge?.timer); nudge = null;
+    const dx = { left: area[0] - r[0], center: (area[0] + area[2] - r[0] - r[2]) / 2, right: area[2] - r[2] }[e] ?? 0;
+    const dy = { top: area[1] - r[1], middle: (area[1] + area[3] - r[1] - r[3]) / 2, bottom: area[3] - r[3] }[e] ?? 0;
+    await stage(it, { action: 'transform', point: it.point, rect: edge(moved(r, dx, dy, [0, 0, page.width, page.height]), page), ...stretch === undefined ? {} : { stretch } });
   }
 
   // ---- drag to move, drag a corner to resize (aspect kept unless Shift is held) ----
@@ -168,12 +212,13 @@
     pending = { img: pending?.img, rect: cmd.rect ?? it.rect, it, cmd };
     show(); if (focused) focusBox();
     try {
-      const r = await request('object.edit', { ...frame(page), ...cmd, prepare: true, dpi: Math.round(renderDpi()), ...(supersedes ? { supersedes } : {}) });
+      const r = await request('object.edit', { ...frame(page), ...cmd, move_below: follow, prepare: true, dpi: Math.round(renderDpi()), ...(supersedes ? { supersedes } : {}) });
       if (ticket !== asked || doc !== S.doc?.doc || revision !== S.revision) return release(r.token); // asked over or out of date
       if (!r.token || !Array.isArray(r.rect) || !r.preview?.png) throw Object.assign(new Error('The engine returned no preview.'), { refused: true });
       const img = make('img', 'obj-preview', { alt: '', src: `data:image/png;base64,${r.preview.png}` }); place(img, r.preview.box, S.doc.pages[page]);
       pending.img?.remove();
-      pending = { token: r.token, geo: r.geo, revision, doc, page, img, rect: r.rect, it, cmd };
+      pending = { token: r.token, geo: r.geo, revision, doc, page, img, rect: r.rect, it, cmd, moved: !!r.moved_below };
+      if (r.below_blocked) stays(r.below_blocked.reason);
     } catch (e) {
       if (ticket !== asked) return;
       cancelPending();
@@ -191,7 +236,10 @@
     pending = null; p.img.remove();
     const r = await change('commit_edit', { token: p.token, geo: p.geo }, 'Updated.');
     if (r) await again(r.rect, p.page); else if (sel) show();
+    return !!r;
   }
+  globalThis.dfvUnsaved?.add({ open: () => !!(pending || nudge || cropping), apply: () => cropping ? false : applyPending(), why: 'Apply or cancel the change to the picture first.' });
+  globalThis.dfvUnsaved?.add({ open: () => !!pop?.typed, apply: async () => { if (pop.typed !== 'value' || !pop.apply) return false; await pop.apply(); return !pop; }, why: 'Apply or close the form field first.' });
   async function applyCrop() {
     const [a, b, c, d] = cropping.rect, c2 = v => Math.ceil(v * 100) / 100, f2 = v => Math.floor(v * 100) / 100; // inward, so the crop stays inside the picture
     const it = sel.items[0];
@@ -212,7 +260,8 @@
     if (!sel || !await dfvConfirm('Delete', `Delete this ${noun(sel.items[0])} from the page?`)) return;
     cancelPending();
     const it = sel.items[0], page = sel.page;
-    const r = await change('object.edit', { ...frame(page), point: it.point, action: 'delete' }, 'Deleted.');
+    const r = await change('object.edit', { ...frame(page), point: it.point, action: 'delete', move_below: follow }, 'Deleted.');
+    if (r?.below_blocked) stays(r.below_blocked.reason);
     if (r) clearSel(); else if (sel) show();
   }
 
@@ -393,7 +442,9 @@
       const cmd = { expected_revision: S.revision, name: f.name, doc: now.doc, layout: now.layout };
       if (await change('form.fill', { ...cmd, values: collect() }, 'Field filled.')) closeForm(true);
     };
+    pop.addEventListener('input', ev => { if (pop && pop.typed !== 'settings') pop.typed = ev.target.closest('.form-settings') ? 'settings' : 'value'; });
     if (!locked) {
+      pop.apply = apply;
       actions.append(button('Apply', 'Apply this value to the field', apply, 'primary'),
         button('Reset field', 'Put the field back to its default value', async () => {
           if (await change('form.reset', { expected_revision: S.revision, name: f.name, doc: now.doc, layout: now.layout }, 'Field reset.')) closeForm(true);

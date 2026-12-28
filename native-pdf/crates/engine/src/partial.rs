@@ -198,6 +198,11 @@ impl Parts {
         self.codes.iter().any(|c| !c.0.is_empty())
     }
 
+    /// Whether it draws nothing but spaces.
+    pub fn spaces(&self) -> bool {
+        self.codes.iter().all(|c| c.1.is_whitespace())
+    }
+
     /// How far the whole operator advances, text space.
     pub fn total_advance(&self) -> f64 {
         self.total_advance

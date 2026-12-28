@@ -2596,6 +2596,8 @@ async function openInPlace(pageIndex, x, y, probe) {
     <span class="iplines"></span>
     <span class="ipstatus"></span>
     <button class="ebtn ghost hidden" id="ipgoto" type="button">Show</button>
+    <span class="ipalign" role="group" aria-label="Paragraph alignment">${[["left", "Left"], ["center", "Centre"], ["right", "Right"], ["justify", "Justify"]].map(([v, name]) =>
+      `<button class="ebtn ghost" type="button" data-align="${v}" title="${name} in its column">${name}</button>`).join("")}</span>
     <label class="ipfit" title="When there is no room, set this paragraph slightly closer and smaller (at least 95%); what still does not fit goes on to the next page. No page is added."><input type="checkbox" id="ipfittext"> Adjust text</label>
     <label class="ipfit" title="When there is no room, make the pictures below slightly smaller (at least 90%)"><input type="checkbox" id="ipfitpictures"> Adjust pictures</label>
     <button class="ebtn hidden" id="ipnextpage" type="button" title="Preview moving what no longer fits, the end of this paragraph or what is below it, to the top of the next page">Continue on the next page</button>
@@ -2650,6 +2652,14 @@ async function openInPlace(pageIndex, x, y, probe) {
       draftChanged(ed, 0);
     });
   }
+  ed.alignment = para.justified ? "justify" : para.align || "left";
+  bar.querySelectorAll("[data-align]").forEach((b) => {
+    b.onclick = () => {
+      ed.align = b.dataset.align === ed.alignment ? null : b.dataset.align;
+      area.style.textAlign = b.dataset.align;
+      draftChanged(ed, 0);
+    };
+  });
   bar.querySelector("#ipnextpage").onclick = () => {
     if (ed.answered !== ed.gen || !ed.refusal?.canContinue) return;
     ed.nextPageText = ed.text();
@@ -2833,7 +2843,11 @@ function showDraft(ed, v) {
     }
     area.contentEditable = moved ? "false" : "plaintext-only";
     const move = host.querySelector(".ipmove"), size = host.querySelector(".ipsize");
-    if (move) move.disabled = ed.width != null || ed.text() !== ed.original;
+    bar.querySelectorAll("[data-align]").forEach((b) => {
+      b.disabled = moved || ed.mode === "latex";
+      b.setAttribute("aria-pressed", String(b.dataset.align === (ed.align || ed.alignment)));
+    });
+    if (move) move.disabled = !!ed.align || ed.width != null || ed.text() !== ed.original;
     if (size) size.disabled = moved;
   }
   const p = ready && r?.preview;
@@ -3469,7 +3483,7 @@ function newDraft(at) {
 
 const draftReady = (ed) => !ed.closed && !ed.composing && !!ed.token && ed.readyGen === ed.gen;
 const draftMoved = (ed) => !!(ed.move?.[0] || ed.move?.[1]);
-const draftDirty = (ed) => ed.text() !== ed.original || draftMoved(ed) || ed.width != null
+const draftDirty = (ed) => ed.text() !== ed.original || draftMoved(ed) || ed.width != null || !!ed.align
   || (ed.mode || "text") !== (ed.originalMode || ed.mode || "text");
 function startComposition(ed) {
   ed.composing = true;
@@ -3528,6 +3542,7 @@ async function runPrepare(ed) {
     : { page: ed.page, new_text: ed.text(), allow_growth: true, allow_move_below: true,
         ...(draftMoved(ed) ? { move: ed.move } : {}),
         ...(ed.width != null ? { width: ed.width } : {}),
+        ...(ed.align ? { format: { align: ed.align } } : {}),
         allow_fit_text: FIT.text, allow_fit_pictures: FIT.pictures,
         ...(ed.nextPageText != null && ed.nextPageText === ed.text() ? { allow_next_page: true } : {}),
         mode: ed.mode || "text", ...common,

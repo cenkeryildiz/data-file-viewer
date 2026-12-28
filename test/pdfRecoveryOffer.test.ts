@@ -196,7 +196,7 @@ test('the webview shim blocks formula tools and any edit kind the engine does no
     const listeners: Record<string, ((e: any) => void)[]> = {};
     const toasts: string[] = [];
     let caps: (v: any) => any = v => v;
-    const win: any = { addEventListener: (n: string, f: any) => (listeners[n] ??= []).push(f), toast: (m: string) => toasts.push(m) };
+    const win: any = { setTimeout, addEventListener: (n: string, f: any) => (listeners[n] ??= []).push(f), toast: (m: string) => toasts.push(m) };
     win.globalThis = win;
     const tools: any[] = [];
     win.PDFUI = { addTool: (id: string) => tools.push(id) };
@@ -283,6 +283,19 @@ test('a tab VS Code reopens from its hot-exit backup is restored without a promp
         await fx.settle(() => fx.warnings.length > 0);
         assert.match(fx.warnings[0].text, /no record of them/);
       } finally { bare.dispose(); }
+
+      // A tab whose only change was never applied: the backup says so, and the reopened tab names it instead of "lost edits".
+      fx.warnings.length = 0;
+      const typed = await fx.provider.openCustomDocument(uri(fx.source), {});
+      typed.draft = true;
+      const { id } = await fx.provider.backupCustomDocument(typed, { destination: { toString: () => 'vscode-custom-editor://x/backup' } });
+      typed.dispose();
+      const back = await fx.provider.openCustomDocument(uri(fx.source), { backupId: id });
+      try {
+        await fx.provider.resolveCustomEditor(back, panel);
+        await fx.settle(() => fx.warnings.length > 0);
+        assert.match(fx.warnings[0].text, /never applied/);
+      } finally { back.dispose(); }
     } finally { doc.dispose(); }
   } finally { fx.close(); }
 });

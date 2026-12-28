@@ -539,6 +539,8 @@ main{flex:1 1 auto; display:flex; min-height:0; position:relative}
 .iplines.warn{color:var(--inverse-warn)}
 .ipfit{display:flex; align-items:center; gap:var(--space-1); cursor:pointer}
 .ipfit.hidden{display:none}
+.ipalign{display:flex; gap:var(--space-1)}
+.ipbar .ipalign .ebtn[aria-pressed="true"]{outline:1px solid currentColor; outline-offset:-1px}
 /* Wraps rather than running off a narrow window; placeBar keeps it on screen. */
 .ipbar{flex-wrap:wrap; max-width:calc(100vw - 32px)}
 .ipstatus{max-width:32em; overflow:hidden; text-overflow:ellipsis}

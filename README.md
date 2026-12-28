@@ -18,7 +18,7 @@ The table interface is based on
   (opt-in), and rotate, reorder or delete pages. Changes are saved to a new,
   verified copy; the original PDF is never modified.
 
-This is version **1.0.3**.
+This is version **1.0.4**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-1.0.3-darwin-arm64.vsix
+code --install-extension data-file-viewer-1.0.4-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -478,13 +478,21 @@ fill. Text boxes and callouts currently support ASCII text.
 - **Style:** bold, italic, underline, size, colour, alignment and bulleted or
   numbered lists apply to selected text where the document's fonts and layout
   allow it. Beside the quick colours, the colour wheel opens a palette with
-  every colour. Highlights start with the colours of macOS Preview and have the
+  every colour. While you edit a paragraph, **Left**, **Centre**, **Right** and
+  **Justify** are in the side panel and align it within its column. Highlights start with the colours of macOS Preview and have the
   same palette under **More colours…**.
 - **Add text:** click on the page, choose a font and size, and type. The result
   is ordinary text you can edit again.
 - **Pictures and shapes:** click one to move, resize, rotate, flip, crop,
-  replace, align, restack or delete it. **Add image** places a PNG or JPEG of up
-  to 4 MB and 4 million pixels.
+  replace, align, restack or delete it. **Align** lines it up with the area the
+  page's text fills: left, centre or right, and top, middle or bottom. To line up
+  one with another, click the first, then Shift-click the second. A move, new size,
+  turn, crop or alignment is a preview until you press **Apply** or Enter.
+  When a new size, a crop or a deletion changes how much room it takes, the text
+  and pictures below move with it; press **Move text below** in the preview to
+  leave them in place. The choice is remembered. They also stay, with a message,
+  when the page has no room or something beside the picture is in the way.
+  **Add image** places a PNG or JPEG of up to 4 MB and 4 million pixels.
 - **Other scripts:** Hebrew, Arabic, Devanagari and Thai lines can be replaced
   or inserted when a suitable font is installed, but not restyled or re-wrapped.
   Vertical text is limited to replacing a single column.
@@ -538,6 +546,10 @@ formula request.
 ### Organize
 
 - **Pages:** rotate, reorder and delete.
+- **Closing a tab:** VS Code asks whether to save when the PDF has changes, also
+  ones you have not applied yet. **Save** applies them first and writes a copy; if
+  that is not possible, it says why and the tab stays open. With VS Code's Auto
+  Save on, changes that are not applied are not asked about.
 - **Recover drafts:** unsaved edits are kept in extension-owned storage and
   offered again after a restart or worker crash; individual drafts can be
   discarded. Power-loss durability is not guaranteed.
@@ -647,7 +659,7 @@ cargo test --manifest-path native/Cargo.toml --offline --locked --release --work
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.3-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.4-darwin-arm64.vsix
 ```
 
 The source of the PDF engine is in

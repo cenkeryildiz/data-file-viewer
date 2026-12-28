@@ -892,11 +892,14 @@ fn bitmap(doc: &mut Document, encoded: &Value) -> Result<(Object, Rect), ErrorBo
         [0., 0., w.into(), h.into()],
     ))
 }
+/// Where the object was and, unless it was deleted, where it is now, in page space.
+type Bounds = (Rect, Option<Rect>);
 type Expected = ([u8; 32], Dict, Rect, Option<FormCopy>, Option<(Shape, Rect)>);
 pub struct Edit {
     pub page: usize,
     pub command: Map<String, Value>,
     expected: RefCell<Option<Expected>>,
+    bounds: std::cell::Cell<Option<Bounds>>,
 }
 impl Edit {
     pub fn new(page: usize, command: &Map<String, Value>) -> Self {
@@ -904,7 +907,12 @@ impl Edit {
             page,
             command: command.clone(),
             expected: RefCell::new(None),
+            bounds: std::cell::Cell::new(None),
         }
+    }
+    /// Of the last `apply`.
+    pub(crate) fn bounds(&self) -> Option<Bounds> {
+        self.bounds.get()
     }
     pub fn probe(
         &self,
@@ -1043,6 +1051,8 @@ impl Mutation for Edit {
                     Some("right") => (a[2] - before[2], 0.),
                     Some("top") => (0., a[3] - before[3]),
                     Some("bottom") => (0., a[1] - before[1]),
+                    Some("center") => ((a[0] + a[2] - before[0] - before[2]) / 2., 0.),
+                    Some("middle") => (0., (a[1] + a[3] - before[1] - before[3]) / 2.),
                     _ => return Err(bad()),
                 };
                 prepend(&mut ops, conj(Matrix::translate(x, y))?);
@@ -1162,6 +1172,7 @@ impl Mutation for Edit {
         let placed = (action != "delete").then(|| {
             (old.map_or(Shape::Image, |o| o.shape), after)
         });
+        self.bounds.set(Some((before, (action != "delete").then_some(after))));
         self.expected.replace(Some((digest, res, region, copy, placed)));
         let attrs = json!({"rect":crate::overlay::displayed_box(&p,doc,after)?,"action":action,"region":region});
         Ok(Some(Staged {

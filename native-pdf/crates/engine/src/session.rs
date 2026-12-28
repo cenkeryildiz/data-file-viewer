@@ -1269,16 +1269,19 @@ impl Sessions {
             let geo=session.geo(page);
             session.rev.versions().require(command.get("geo").and_then(Value::as_str),&geo)?;
             let mutation=crate::page_objects::Edit::new(page,command);
+            let resizes=matches!(command.get("action").and_then(Value::as_str),Some("transform"|"crop"|"delete"));
             if command.get("action").and_then(Value::as_str)==Some("select") { return mutation.probe(session.rev.document(),control); }
+            // What is below the object keeps its distance to it, where the user wants that.
+            let mutation:Box<dyn crate::transaction::Mutation>=if resizes&&command.get("move_below").and_then(Value::as_bool)==Some(true){Box::new(crate::below::object::Following::new(mutation))}else{Box::new(mutation)};
             if command.get("prepare").and_then(Value::as_bool)==Some(true) {
                 if let Some(token)=command.get("supersedes").and_then(Value::as_str) { session.rev.cancel(token); }
-                let snapshot=session.rev.prepare_snapshot(Box::new(mutation),Some(page),control)?.ok_or_else(||ErrorBody::new(REFUSED,"No object changed.").reason("object_no_change"))?;
+                let snapshot=session.rev.prepare_snapshot(mutation,Some(page),control)?.ok_or_else(||ErrorBody::new(REFUSED,"No object changed.").reason("object_no_change"))?;
                 // The candidate's own rendering of everything the change touches.
                 let preview=object_preview(&snapshot,page,command.get("dpi").and_then(Value::as_u64),control);
                 if preview.is_err() { session.rev.cancel(&snapshot.token); }
-                return Ok(json!({"ok":true,"revision":session.rev.revision(),"token":snapshot.token,"geo":geo,"rect":snapshot.fields.get("rect"),"preview":preview?}));
+                return Ok(json!({"ok":true,"revision":session.rev.revision(),"token":snapshot.token,"geo":geo,"rect":snapshot.fields.get("rect"),"moved_below":snapshot.fields.get("moved_below"),"below_blocked":snapshot.fields.get("below_blocked"),"preview":preview?}));
             }
-            let (response,published)=session.run(&mutation,control,request_id)?;
+            let (response,published)=session.run(&*mutation,control,request_id)?;
             if let Some(published)=published{self.published(id,"edit",&published);}
             return Ok(response);
         }

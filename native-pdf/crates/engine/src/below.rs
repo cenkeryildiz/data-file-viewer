@@ -23,6 +23,7 @@ mod carry;
 mod fresh;
 mod chain;
 mod next;
+pub(crate) mod object;
 mod pictures;
 mod table;
 pub(crate) mod tagging;
@@ -124,6 +125,8 @@ struct Item {
     /// Text size on the page; empty runs do not vote.
     size: f64,
     neutral: bool,
+    /// Only spaces: nothing to see, such as the one Word sets after a picture standing in a line.
+    blank: bool,
     background: bool,
     /// A single upright filled rectangle, a picture or a shading: something that can stand behind text.
     plain: bool,
@@ -212,6 +215,7 @@ fn scan(document: &Document, page: &Page, control: Option<&ExecutionControl>) ->
             pattern,
             size,
             neutral: false,
+            blank: false,
             background,
             plain: false,
             part: 1.,
@@ -313,7 +317,9 @@ fn scan(document: &Document, page: &Page, control: Option<&ExecutionControl>) ->
                     }
                 };
                 add(&mut items, kind, bbox, &clips, &marked, false, None, seg, size);
-                items.last_mut().ok_or_else(bad)?.neutral = neutral;
+                let item = items.last_mut().ok_or_else(bad)?;
+                item.neutral = neutral;
+                item.blank = show.parts.as_ref().is_some_and(crate::partial::Parts::spaces);
             }
             b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h" => {
                 let entry = path.get_or_insert((i, EMPTY, 0, 0));

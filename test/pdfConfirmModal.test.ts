@@ -116,7 +116,7 @@ test('the injected shim hides recoveries from the viewer only and carries confir
     const shim = [...html.matchAll(/<script nonce="[^"]+">([^]*?)<\/script>/g)].map(m => m[1]).find(c => c.includes('acquireVsCodeApi'))!;
     assert.ok(shim.includes("globalThis.PDFUI.addTool(cleanup.id,'organize')"), 'recovery cleanup is available only in Organize');
     const sent: any[] = [];
-    const g: any = { acquireVsCodeApi: () => ({ postMessage: (m: any) => sent.push(m) }), addEventListener() {}, document: { querySelectorAll: () => [] },
+    const g: any = { setTimeout, acquireVsCodeApi: () => ({ postMessage: (m: any) => sent.push(m) }), addEventListener() {}, document: { querySelectorAll: () => [] },
       PDFStudioNativeTransport: { create: (channel: any) => channel } };
     g.globalThis = g;
     vm.runInNewContext(shim, g);

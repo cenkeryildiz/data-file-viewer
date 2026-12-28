@@ -3,7 +3,7 @@
   "scope": "Integrated PDF engine (P1-P14, RE and A8), built from engine.commit.",
   "engine": {
     "branch": "work/p7-integration-20261221",
-    "commit": "112e041828c56a0d8d04a13b6189ab70466c62d2",
+    "commit": "3aa3acaa571ff590f8208fa8db464cfcd60dd16a",
     "update": "scripts/stage-vsix.sh build-pdf <commit> --repin (the one place the engine pin changes)"
   },
   "provenance": {
@@ -59,8 +59,8 @@
   "files": [
     {
       "path": "bin/dfv-pdf",
-      "bytes": 16242144,
-      "sha256": "5506f3308d398cf988517056505b58567283e5c1a3f663a171af92e89109de6c"
+      "bytes": 16258672,
+      "sha256": "237bdf80f8d6b2442d19d31d2cf3e79c9321c2cea13727f75c42649ba719a56b"
     },
     {
       "path": "licenses/OFL-Inter.txt",
@@ -94,13 +94,13 @@
     },
     {
       "path": "web/static/style.css",
-      "bytes": 51749,
-      "sha256": "b46ebe3915927cc10031964caea3d7d74e80d734a6844aa0ed859dc10fdcff66"
+      "bytes": 51888,
+      "sha256": "b0435d934fc767329c05d1602e97b7373417ff4318651f7dc31abc821382e4f3"
     },
     {
       "path": "web/static/viewer.js",
-      "bytes": 257089,
-      "sha256": "24dd9798c19e4c7191482f60434ed7d9b63b84e02c8f20171aa5df80019db949"
+      "bytes": 258008,
+      "sha256": "9ef09d596267348196c4c07f8212414e7f280aade89f5db2b22cb97c98792421"
     },
     {
       "path": "web/static/viewerDraftRecovery.js",
@@ -134,8 +134,8 @@
     },
     {
       "path": "web/static/workspace.js",
-      "bytes": 56010,
-      "sha256": "79ad32a3f4598695a7326c2cf92e766401023aa940bb5a688ff007a5005d2b25"
+      "bytes": 56029,
+      "sha256": "e21fec77c572c023b7fb8334a8f88a8ad9864309197920c675717d8ad8f31d98"
     }
   ]
 }

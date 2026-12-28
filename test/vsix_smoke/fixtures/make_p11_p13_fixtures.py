@@ -287,6 +287,16 @@ write("picture.pdf", [
     stream("/Type /XObject /Subtype /Image /Width 8 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
            zlib.compress(pixels))])
 
+# two pictures between two text rows that fill x 20 to 320, for aligning and for closing with unapplied changes
+document("pictures.pdf", ["q 80 0 0 40 40 200 cm /Im1 Do Q\nq 40 0 0 40 200 100 cm /Im1 Do Q\n" + text(20, 262, "abcd " * 10) + text(20, 40, "wxyz " * 10)],
+         resources="/XObject << /Im1 5 0 R >>",
+         more=[stream("/Type /XObject /Subtype /Image /Width 8 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", zlib.compress(pixels))])
+
+# a picture with a row above it, two rows below it and a page number
+document("picture_below.pdf", ["q 160 0 0 80 40 150 cm /Im1 Do Q\n" + text(40, 250, "above it") + text(40, 130, "first row below") + text(40, 116, "second row below") + text(200, 20, "7")],
+         resources="/XObject << /Im1 5 0 R >>",
+         more=[stream("/Type /XObject /Subtype /Image /Width 8 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", zlib.compress(pixels))])
+
 # ---------------------------------------------------------------- P13-4: a broken word, a compound, and Hebrew drawn beside Latin
 document("words.pdf", [text(20, 250, "an exam-") + text(20, 236, "ple of a well-") + text(20, 222, "known and well known")])
 # codes x y z mean alef bet gimel; drawn left to right as the page shows them: gimel bet alef

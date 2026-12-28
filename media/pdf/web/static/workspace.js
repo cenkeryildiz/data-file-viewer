@@ -376,7 +376,7 @@ function visiblePageChoice(viewport, candidates, fallback) {
     }
   });
   function unsentDraft() {
-    return !!globalThis.PDFNoteDraft?.contents || !!globalThis.PDFNoteDraft?.busy || !!(S.draft && draftDirty(S.draft)) || !!globalThis.PDFDraftRecovery?.legacyDirty() || NOTES.drafts.size > 0;
+    return !!globalThis.PDFNoteDraft?.contents || !!globalThis.PDFNoteDraft?.busy || !!(S.draft && draftDirty(S.draft)) || !!globalThis.PDFDraftRecovery?.legacyDirty() || NOTES.drafts.size > 0 || !!globalThis.dfvUnsaved?.open();
   }
   let saved = {doc:null,last:null,pending:null,error:'',busy:null};
   const exportDetails=document.createElement('details');exportDetails.id='export-details';
@@ -414,7 +414,7 @@ function visiblePageChoice(viewport, candidates, fallback) {
   exportDetails.querySelector('#export-reconcile').onclick=()=>{if(saved.pending && !saved.busy)void acknowledgeExport(saved,true);};
   async function exportDocument() {
     syncSaveStatus();if(!S.doc || saved.busy || saved.pending)return;
-    if(unsentDraft() && !confirm('Unapplied text and comment drafts are not included. Export the verified document anyway?'))return;
+    if(unsentDraft() && !confirm('Unapplied changes are not included. Export the verified document anyway?'))return;
     // The Export button is disabled while busy, which drops its focus.
     const from=document.activeElement;
     const owner=saved;owner.busy='export';owner.error='';syncSaveStatus();

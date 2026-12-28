@@ -131,6 +131,7 @@
       toast(e.message,'err');
     } finally { busy = false; for (const el of [add,font,size,text,apply,cancel]) el.disabled = false; }
   };
+  globalThis.dfvUnsaved?.add({ open: () => !!draft && !!text.value.trim(), apply: async () => { await apply.onclick(); return !draft; }, why: 'Apply or cancel the added text first.' });
   const leaving = PDFUI.workspaceChanged;
   PDFUI.workspaceChanged = function(next,...args) {
     leaving?.call(this,next,...args); if (next !== 'edit') arm(false);

@@ -83,6 +83,7 @@ await packagedSmoke(['FEEL'], 'fixtures/make_p11_p13_fixtures.py', 'pdf_tags_rea
         await h.closeDoc();
       }
       if (await page.locator('.part.sidebar').isVisible()) await page.locator('.activitybar a[aria-label^="Explorer"]').click();
+      await page.mouse.move(700, 450); // off the icon: its tooltip covers the tab
     });
     await h.run(`FEEL file ${n}, edit`, async () => {
       await h.openDoc(file, name);

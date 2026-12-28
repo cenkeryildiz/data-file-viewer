@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import { createPdfHost, formulaTools, NO_SMALLER_COPY, PdfHost, unreleasedTools } from './pdfHost';
 
+// Marks a hot-exit backup of a tab whose only change was not applied: there is no engine record to restore.
+const DRAFT_ONLY = '#draft';
 // Operations that change the document: each success marks the VS Code document dirty.
 const CHANGES = new Set(['commit_edit', 'text.insert', 'object.edit', 'form.fill', 'form.reset', 'form.create', 'form.update', 'form.bulk', 'form.duplicate', 'form.delete', 'form.tab_order', 'form.flatten', 'layer.set', 'tag.update', 'tag.make', 'tag.artifact', 'tag.move', 'text.replace', 'text.style', 'text.reflow', 'list.remove_marker',
   'annot.note', 'annot.mark', 'annot.update', 'annot.delete', 'annot.draw', 'annot.move', 'annot.resize', 'annot.style', 'annot.reply', 'annot.review', 'page.rotate', 'page.delete', 'page.reorder',
@@ -14,7 +16,8 @@ const SHIM = `(()=>{const vs=acquireVsCodeApi();let seq=0;const pending=new Map(
 addEventListener('message',({data:m})=>{
  if(m.type==='res'){const p=pending.get(m.id);if(!p)return;pending.delete(m.id);m.error?p.reject(Object.assign(new Error(m.error.message),m.error)):p.resolve(m.value);}
  else if(m.type==='event'){for(const f of listeners)f(m.event);}
- else if(m.type==='cmd'){document.getElementById(m.name)?.click();}});
+ else if(m.type==='cmd'){document.getElementById(m.name)?.click();}
+ else if(m.type==='settle'){globalThis.dfvUnsaved.settle().then(why=>channel.request('ui.settled',{why}));}});
 // VS Code offers recoverable sessions itself (notify() asks the host's own list_recoveries); the viewer's duplicate banner goes stale after a restore, so its call sees none.
 const channel={request(op,params,options={}){if(op==='list_recoveries')return Promise.resolve({recoveries:[]});return new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});vs.postMessage({type:'req',id,op,params,requestId:options.requestId});});},
  subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
@@ -35,6 +38,23 @@ addEventListener('DOMContentLoaded',async()=>{
  try{const m=await channel.request('get_math_capabilities',{});if(!m.available)block('#formula-toggle',m.reason||'Formula editing is not supported yet.');}catch{block('#formula-toggle','Formula editing is not supported yet.');}});
 // Webviews are sandboxed without allow-modals, so the built-in confirm dialog silently answers no. This asks the host for a real modal; any failure means "no".
 globalThis.dfvConfirm=(label,message)=>channel.request('ui.confirm',{label,message}).then(v=>v===true,()=>false);
+// What is typed or previewed but not applied yet. VS Code asks "save changes?" only for a document it knows is changed, so the host is
+// told whenever such work begins or ends; before a save, settle() applies it, or says what stands in the way.
+globalThis.dfvUnsaved=(()=>{const kinds=[];let told=false,timer=0;
+ const open=()=>kinds.some(k=>k.open());
+ const note=()=>!!globalThis.PDFNoteDraft?.contents||NOTES.drafts.size>0;
+ const look=()=>{timer=0;if(typeof S==='undefined'||!S.doc)return;const on=open()||editorDirty()||note();if(on!==told){told=on;channel.request('ui.draft',{on}).catch(()=>{});}};
+ const soon=()=>{timer||=setTimeout(look,50);};
+ for(const t of ['input','keyup','pointerup','click','message'])addEventListener(t,soon,true);
+ async function settle(){
+  for(const k of kinds)if(k.open()&&!await k.apply())return k.why;
+  if(editorDirty()){
+   for(let i=0;i<150&&S.draft&&!S.draft.refusal&&!transitionApply().ok&&(S.draft.pending||S.draft.readyGen!==S.draft.gen);i++)await new Promise(r=>setTimeout(r,100));
+   const a=transitionApply();if(!a.ok)return 'The edited text is not applied. '+a.why;
+   if(!await S.draft.apply())return 'The edited text could not be applied.';
+  }
+  return note()?'Apply or cancel your comment first.':'';}
+ return{add:k=>kinds.push(k),open,settle:()=>settle().catch(e=>e.message||'The unapplied change could not be applied.')};})();
 globalThis.PDFStudioHost={createTransport(contract){return PDFStudioNativeTransport.create(channel,contract);}};})();`;
 
 // Every confirm() call site in the viewer bundle, patched in the served script text (the bundle on disk is generated and never edited).
@@ -47,7 +67,7 @@ const CONFIRM_PATCHES: Record<string, [from: string, to: string][]> = {
     ['$("#notes").addEventListener("click", (ev) => {', '$("#notes").addEventListener("click", async (ev) => {'], // the annotation prompt above now awaits
   ],
   'workspace.js': [
-    ["!confirm('Unapplied text and comment drafts", "!await dfvConfirm('Export anyway', 'Unapplied text and comment drafts"],
+    ["!confirm('Unapplied changes", "!await dfvConfirm('Export anyway', 'Unapplied changes"],
     ["!confirm('Unapplied comment drafts", "!await dfvConfirm('Export anyway', 'Unapplied comment drafts"],
     ["!confirm('Restore this earlier session", "!await dfvConfirm('Restore session', 'Restore this earlier session"],
   ],
@@ -91,7 +111,10 @@ export const problemPage = (name: string, problem: string): string => `<!doctype
 <body><main><h1>${escapeHtml(name)} could not be opened</h1><p role="alert">${escapeHtml(problem)}</p><p>The file was not changed. You can open it in another PDF app.</p></main></body></html>`;
 
 class PdfDocument implements vscode.CustomDocument {
-  constructor(readonly uri: vscode.Uri, readonly host: PdfHost, readonly fromBackup = false, readonly problem = '') {}
+  constructor(readonly uri: vscode.Uri, readonly host: PdfHost, readonly fromBackup: false | 'edits' | 'draft' = false, readonly problem = '') {}
+  draft = false; // something typed or previewed in the page is not applied yet
+  clearing = false; // our own revert, which only takes the dirty mark away
+  settled?: (why: string) => void;
   readonly changed = new vscode.EventEmitter<vscode.CustomDocumentEditEvent<PdfDocument>>();
   panel?: vscode.WebviewPanel;
   notifying = false;
@@ -100,8 +123,8 @@ class PdfDocument implements vscode.CustomDocument {
 
 export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocument> {
   static readonly viewType = 'dataFileViewer.pdf';
-  private readonly emitter = new vscode.EventEmitter<vscode.CustomDocumentEditEvent<PdfDocument>>();
-  readonly onDidChangeCustomDocument = this.emitter.event;
+  private readonly emitter = new vscode.EventEmitter<vscode.CustomDocumentEditEvent<PdfDocument> | vscode.CustomDocumentContentChangeEvent<PdfDocument>>();
+  readonly onDidChangeCustomDocument = this.emitter.event as vscode.Event<vscode.CustomDocumentEditEvent<PdfDocument>>;
 
   static register(context: vscode.ExtensionContext): vscode.Disposable {
     return vscode.window.registerCustomEditorProvider(PdfEditorProvider.viewType, new PdfEditorProvider(context),
@@ -117,7 +140,8 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
   // A backupId means VS Code itself reopened this tab from its hot-exit backup and already shows it dirty.
   async openCustomDocument(uri: vscode.Uri, openContext?: vscode.CustomDocumentOpenContext): Promise<PdfDocument> {
     try {
-      return new PdfDocument(uri, await createPdfHost(this.context, uri, () => vscode.workspace.getConfiguration('dataFileViewer', uri).get<boolean>('formulaEditing', false)), !!openContext?.backupId);
+      return new PdfDocument(uri, await createPdfHost(this.context, uri, () => vscode.workspace.getConfiguration('dataFileViewer', uri).get<boolean>('formulaEditing', false)),
+        !!openContext?.backupId && (openContext.backupId.endsWith(DRAFT_ONLY) ? 'draft' : 'edits'));
     } catch (e: any) {
       if (openContext?.backupId) throw e; // VS Code keeps the backup of unsaved edits when opening fails
       // Say why in the tab; otherwise VS Code shows only "unexpected error".
@@ -133,6 +157,7 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
     if (doc.fromBackup) {
       const record = await this.newestFor(doc);
       if (record) { if (!await this.restore(doc, record)) lost = 'The unsaved edits VS Code kept for this tab could not be restored.'; }
+      else if (doc.fromBackup === 'draft') lost = 'The last change to this PDF was never applied, so it is not in the page. Typed text may be listed under Recover drafts; a picture change has to be made again.';
       else lost = 'VS Code reopened this tab with unsaved edits, but the PDF engine has no record of them; they cannot be restored.';
     }
     doc.panel = panel;
@@ -188,6 +213,8 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
   private async onMessage(doc: PdfDocument, webview: vscode.Webview, m: any): Promise<void> {
     if (!m || m.type !== 'req' || !Number.isSafeInteger(m.id) || typeof m.op !== 'string') return;
     if (m.op === 'ui.confirm') { void webview.postMessage({ type: 'res', id: m.id, value: await confirmModal(m.params) }); return; }
+    if (m.op === 'ui.settled') { doc.settled?.(typeof m.params?.why === 'string' ? m.params.why : 'The unapplied change could not be applied.'); return; }
+    if (m.op === 'ui.draft') { void this.markDraft(doc, m.params?.on === true); void webview.postMessage({ type: 'res', id: m.id, value: true }); return; }
     let reply: unknown;
     try {
       if (m.op === 'list_obsolete_recoveries' || m.op === 'discard_obsolete_recoveries')
@@ -243,16 +270,46 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
     this.emitter.fire({ document: doc, label: 'PDF edit', undo: () => post('undo'), redo: () => post('redo') });
   }
 
+  // Unapplied work makes the tab dirty, so closing it asks. Cancelling that work takes the mark away again, unless edits remain.
+  private async markDraft(doc: PdfDocument, on: boolean): Promise<void> {
+    if (on === doc.draft) return;
+    // shortcut: with auto save on, VS Code would save (and so apply) half-typed text, so nothing is marked; upgrade if it lets a document opt out.
+    if (on && vscode.workspace.getConfiguration('files', doc.uri).get<string>('autoSave', 'off') !== 'off') return;
+    doc.draft = on;
+    if (on) { this.emitter.fire({ document: doc }); return; }
+    const state = await doc.host.request('get_state', {}).catch(() => ({ dirty: true })) as any; // answers after an apply still under way
+    // shortcut: VS Code reverts only the active tab; one left in the background stays marked until it is saved or closed.
+    if (state.dirty || doc.draft || !doc.panel?.active) return;
+    doc.clearing = true;
+    try { await vscode.commands.executeCommand('workbench.action.files.revert'); } finally { doc.clearing = false; }
+  }
+
+  /** Apply what the page still holds unapplied before a save; a save that would leave it out fails and says why. */
+  private async settle(doc: PdfDocument): Promise<void> {
+    if (!doc.draft || !doc.panel) return;
+    const panel = doc.panel;
+    const why = await new Promise<string>((resolve) => {
+      const timer = setTimeout(() => resolve('The page did not answer. Apply or cancel your change, then save again.'), 60000);
+      doc.settled = (w) => { clearTimeout(timer); resolve(w); };
+      void panel.webview.postMessage({ type: 'settle' });
+    });
+    doc.settled = undefined;
+    if (why) throw new Error(why);
+  }
+
   async saveCustomDocument(doc: PdfDocument): Promise<void> {
+    await this.settle(doc);
     const target = await vscode.window.showSaveDialog({
       defaultUri: vscode.Uri.joinPath(doc.uri, '..', `edited_${doc.uri.path.replace(/^.*\//, '')}`), filters: { PDF: ['pdf'] } });
     if (!target) throw new vscode.CancellationError();
     await doc.host.exportTo(target);
   }
 
-  async saveCustomDocumentAs(doc: PdfDocument, destination: vscode.Uri): Promise<void> { await doc.host.exportTo(destination); }
+  async saveCustomDocumentAs(doc: PdfDocument, destination: vscode.Uri): Promise<void> { await this.settle(doc); await doc.host.exportTo(destination); }
 
   async revertCustomDocument(doc: PdfDocument): Promise<void> {
+    if (doc.clearing) return;
+    doc.draft = false;
     await doc.host.request('revert_to_saved', {});
     if (doc.panel) doc.panel.webview.html = this.html(doc.panel.webview);
   }
@@ -264,7 +321,7 @@ export class PdfEditorProvider implements vscode.CustomEditorProvider<PdfDocumen
   async backupCustomDocument(doc: PdfDocument, ctx: vscode.CustomDocumentBackupContext): Promise<vscode.CustomDocumentBackup> {
     const state = await doc.host.request('get_state', {}) as any;
     if (state.dirty && state.recovery !== 'ok') throw new Error(`The PDF engine could not record the unsaved edits for recovery (${state.recovery ?? 'unknown'}); export a copy now.`);
-    return { id: ctx.destination.toString(), delete: () => {} };
+    return { id: ctx.destination.toString() + (doc.draft && !state.dirty ? DRAFT_ONLY : ''), delete: () => {} };
   }
 
   private html(webview: vscode.Webview): string {

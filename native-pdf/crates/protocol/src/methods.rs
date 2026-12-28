@@ -901,7 +901,7 @@ pub const COMMANDS: &[(&str, &[Field])] = &[
         ("action", Str, true), ("point", OptNums, false), ("rect", OptNums, false),
         ("image", OptStr, false), ("anchor", OptNums, false), ("edge", OptStr, false),
         ("stretch", OptBool, false), ("flip_h", OptBool, false), ("flip_v", OptBool, false),
-        ("quarters", OptInt, false), ("prepare", OptBool, false), ("dpi", OptInt, false), ("supersedes", OptStr, false)]),
+        ("quarters", OptInt, false), ("move_below", OptBool, false), ("prepare", OptBool, false), ("dpi", OptInt, false), ("supersedes", OptStr, false)]),
     ("layer.set", &[("kind", Str, true), ("id", Int, true), ("name", OptStr, false), ("visible", OptBool, false), ("doc", Str, true), ("layout", Str, true)]),
     ("tag.update", &[("kind", Str, true), ("id", Int, true), ("alt", OptStr, false), ("actual_text", OptStr, false), ("title", OptStr, false),
         ("lang", OptStr, false), ("role", OptStr, false), ("doc", Str, true), ("layout", Str, true)]),
