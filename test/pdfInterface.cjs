@@ -98,7 +98,7 @@ async function main() {
       document.getElementById('pages').append(paper);
       const host = document.getElementById('sample-host'), area = document.getElementById('sample-text');
       const bar = document.createElement('div'); bar.className = 'ipbar';
-      bar.innerHTML = '<span class="ipwas">Helvetica · 12pt</span><span class="iplines">3 lines</span><span class="ipstatus">Preview ready. Review the change on the page before applying.</span><label class="ipgrow hidden"><input type="checkbox">Allow taller content</label><button id="ipcancel">Cancel</button><button id="ipsave" disabled>Apply</button>';
+      bar.innerHTML = '<span class="ipwas">Helvetica · 12pt</span><span class="iplines">3 lines</span><span class="ipstatus">Preview ready. Review the change on the page before applying.</span><button id="ipcancel">Cancel</button><button id="ipsave" disabled>Apply</button>';
       const source = { ta: document.createElement('textarea') };
       window.originalApply = bar.querySelector('#ipsave');
       window.applies = 0; window.originalApply.onclick = () => window.applies++;

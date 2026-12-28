@@ -143,9 +143,6 @@ async function main() {
       const line = f.locator('#ipline');
       assert(await line.isHidden(), 'line editing is offered only after a refusal');
       await f.locator('#editor .iptext').fill(' The quick brown fox jumps over the lazy dog.'.repeat(60).trim());
-      await waitFor('growth refused', async () => f.evaluate(() => S.draft?.refusal?.code === 'growth_needs_permission'), 20000);
-      assert(await line.isHidden(), 'growth is asked for first');
-      await f.locator('#ipgrowbox').check();
       const code = await waitFor('paragraph refused', async () => f.evaluate(() => S.draft?.refusal?.code?.startsWith('paragraph_') && S.draft.refusal.code), 20000);
       await line.click();
       await f.locator('#editor-transition-discard').click();
@@ -170,16 +167,8 @@ async function main() {
       await area.fill(NEW);
       await waitFor('typed source reaches its draft generation', async () => f.evaluate(expected => S.draft?.gen > 0 && S.draft.text() === expected, NEW), 15000);
       await waitFor('new preview or explicit refusal', async () => f.evaluate(() => S.draft?.refusal || (S.draft?.token && S.draft.readyGen === S.draft.gen)), 15000);
-      if (await f.evaluate(() => S.draft?.refusal?.code === 'growth_needs_permission')) {
-        assert(await f.locator('#ipsave').isDisabled(), 'Growth cannot be accepted silently');
-        assert.notEqual(await f.locator('.ippreview').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)', 'The original paragraph must stay covered while growth is refused');
-        await f.locator('#ipgrowbox').check();
-      }
       if (below) {
-        await waitFor('make room offered', () => f.locator('#ipmovebelow').isVisible(), 20000);
-        assert(await f.locator('#ipsave').isDisabled());
         assert.equal(await f.evaluate(() => S.revision), 0);
-        await f.locator('#ipmovebelow').click();
         await waitFor('move preview', () => f.evaluate(() => S.draft?.result?.moved_below?.height > 0 && S.draft.readyGen === S.draft.gen), 20000);
         const covers = await f.evaluate(() => { const r = S.draft.result; return r.moved_below.box.every((v, i) => i < 2 ? r.preview.box[i] <= v : r.preview.box[i] >= v); });
         assert(covers, 'preview covers all moved objects');

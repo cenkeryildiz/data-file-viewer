@@ -6,15 +6,20 @@
 //! the paragraph continues, so a later edit of either sets it as one.
 //!
 //! shortcut: a single-column page whose paragraph is the last block above the footer, a next page with the same
-//! column and a top margin like this page's, and nothing but plain text rows carried. What stands below the
-//! paragraph, links and formula bars are refused by name; upgrade by carrying objects across pages.
+//! column and a top margin like this page's. When what follows cannot take the rows, a page is added (`below::fresh`).
 use super::*;
 use super::chain;
 use crate::flow::Tail;
 use crate::text_edit::{source_lines, unchanged_line};
 
-/// What the second page shows after the move, for the check.
-pub(super) struct Carried {
+/// What the other pages show after the move, for the check.
+pub(super) enum Carried {
+    /// The paragraph's own last rows, set again at the top of the next page.
+    Rows(SetAgain),
+    /// What stood below the paragraph, taken on as it was.
+    Below { rows: usize, height: f64, pages: Vec<Value>, rest: chain::Expected },
+}
+pub(super) struct SetAgain {
     pub(super) index: usize,
     pub(super) rows: usize,
     pub(super) height: f64,
@@ -25,12 +30,21 @@ pub(super) struct Carried {
     pub(super) rest: Option<chain::Expected>,
 }
 impl Carried {
-    pub(super) fn rows(&self) -> usize {
-        self.rows
+    /// Rows, height and pages, as the consent names them.
+    pub(super) fn summary(&self) -> (usize, f64, &[Value]) {
+        match self {
+            Self::Rows(t) => (t.rows, t.height, &t.pages),
+            Self::Below { rows, height, pages, .. } => (*rows, *height, pages),
+        }
     }
-    pub(super) fn height(&self) -> f64 {
-        self.height
+    pub(super) fn check(&self, mid: &Document, after: &Document) -> Result<(), ErrorBody> {
+        match self {
+            Self::Rows(t) => t.check(mid, after),
+            Self::Below { rest, .. } => rest.check(after),
+        }
     }
+}
+impl SetAgain {
     /// The second page read back: its old text moved down by the carried height or stayed, the carried rows
     /// standing at the top as written, the font entries only added, and the content only extended.
     pub(super) fn check(&self, mid: &Document, after: &Document) -> Result<(), ErrorBody> {
@@ -83,6 +97,9 @@ impl Carried {
         }
         let mut added = new.iter().enumerate().filter(|(i, _)| free[*i]).map(|(_, l)| l).collect::<Vec<_>>();
         added.sort_by(|x, y| y.baseline()[1].total_cmp(&x.baseline()[1]));
+        if self.tail.mixed {
+            return self.check_mixed((mid, &a), (after, &b), &added);
+        }
         if added.len() != self.tail.rows.len() {
             return Err(flaw("The carried rows did not read back as written."));
         }
@@ -99,21 +116,89 @@ impl Carried {
         }
         self.rest.as_ref().map_or(Ok(()), |rest| rest.check(after))
     }
+    /// Rows with fractions, raised marks or underlines read back as more lines than they are: the same letters, all
+    /// where the rows were drawn, and as many bars.
+    fn check_mixed(&self, (mid, a): (&Document, &Page), (after, b): (&Document, &Page), added: &[&pdfcraft_edit::text::TextLine]) -> Result<(), ErrorBody> {
+        let flaw = || failure("next_page_readback", "The carried rows did not read back where and as they were written.");
+        let sorted = |text: String| {
+            let mut c = text.chars().filter(|c| !c.is_whitespace()).collect::<Vec<_>>();
+            c.sort_unstable();
+            c
+        };
+        if sorted(added.iter().map(|l| l.text.as_str()).collect()) != sorted(self.tail.letters.clone()) {
+            return Err(flaw());
+        }
+        let reach = self.tail.size;
+        let drawn = |x: f64, y: f64| self.tail.ink.iter().any(|r| x > r[0] - reach && x < r[2] + reach && y > r[1] - reach && y < r[3] + reach);
+        if added.iter().any(|l| !l.text.trim().is_empty() && !drawn((l.rect[0] + l.rect[2]) / 2., (l.rect[1] + l.rect[3]) / 2.)) {
+            return Err(flaw());
+        }
+        let shapes = |d: &Document, p: &Page| Ok::<_, ErrorBody>(scan(d, p, None)?.items.iter().filter(|i| i.kind == Kind::Shape).count());
+        if shapes(after, b)? != shapes(mid, a)? + self.tail.bars {
+            return Err(flaw());
+        }
+        self.rest.as_ref().map_or(Ok(()), |rest| rest.check(after))
+    }
 }
 
 /// The continuation for a paragraph that the planner could not make room for, when the page is full:
 /// `None` when this is not about the bottom margin, else the finished edit or the reason it cannot be done.
-pub(super) fn offer(m: &Moving, document: &Document, band: &Band, height: f64, why: &ErrorBody, control: Option<&ExecutionControl>) -> Option<Result<(Document, Moved, Staged), ErrorBody>> {
+pub(super) fn offer(m: &Moving, document: &Document, band: &Band, height: f64, why: &ErrorBody, fresh: Option<usize>, control: Option<&ExecutionControl>) -> Option<Result<(Document, Moved, Staged), ErrorBody>> {
     match &*why.reason {
-        "below_nothing" => run(m, document, band, height, control).transpose(),
-        "below_bottom_margin" => Some(Err(refused(
-            "next_page_below_unsupported",
-            "What stands below the paragraph would have to continue on the next page as well, which is not supported; nothing was changed.",
-        )
-        .detail("object", why.details.get("object").cloned().unwrap_or(Value::Null))
-        .detail("at", why.details.get("at").cloned().unwrap_or(Value::Null)))),
+        "below_nothing" => run(m, document, band, height, chain::Work::on(document, m.page()?, fresh, control)).transpose(),
+        "below_bottom_margin" => Some(match below(m, document, band, height, fresh, control) {
+            Err(e) if e.reason == "next_page_paragraph_unsupported" => both(m, document, band, height, fresh, control),
+            other => other,
+        }),
         _ => None,
     }
+}
+
+/// Neither what stands below the paragraph nor all of its own rows fit on the page: all of the former goes on to the
+/// next one, and then the paragraph's last rows go in above it.
+fn both(m: &Moving, document: &Document, band: &Band, height: f64, fresh: Option<usize>, control: Option<&ExecutionControl>) -> Result<(Document, Moved, Staged), ErrorBody> {
+    let index = m.page().ok_or_else(bad)?;
+    let mut work = chain::Work::on(document, index, fresh, control);
+    work.all = true;
+    work.carry(index, band, height)?;
+    work.all = false;
+    let mid = work.doc.clone();
+    run(&m.again(&mid, control)?, &mid, band, height, work)?.ok_or_else(bad)
+}
+
+/// What stands below the paragraph does not fit on the page: its lowest part goes on to the next one as it stands,
+/// and the paragraph is written above what stays.
+fn below(m: &Moving, document: &Document, band: &Band, height: f64, fresh: Option<usize>, control: Option<&ExecutionControl>) -> Result<(Document, Moved, Staged), ErrorBody> {
+    let index = m.page().ok_or_else(bad)?;
+    let mut work = chain::Work::on(document, index, fresh, control);
+    work.carry(index, band, height)?;
+    let mid = work.doc.clone();
+    let mut command = m.command.clone();
+    command.insert("room_made".into(), json!(true));
+    let mut second = m.parsed(&mid, &command, control)?;
+    if m.preview {
+        second = second.for_preview();
+    }
+    let same = |a: [f64; 4], b: [f64; 4]| [0, 1, 3].iter().all(|n| (a[*n] - b[*n]).abs() < 1.);
+    if !same(second.old_box(&mid)?, m.first.old_box(document)?) {
+        return Err(refused("below_unsupported", "With the text below moved, the paragraph would take in another line; nothing was changed."));
+    }
+    let mut result = mid.clone();
+    let mut staged = second.apply(&mut result, control)?.ok_or_else(bad)?;
+    // The rewritten rows are tagged against the page as it is without the carried part.
+    let mut here = crate::verify::AllowedChanges { pages: BTreeSet::from([index]), ..Default::default() };
+    tagging::follow(&mid, &mut result, &mut here, true)?;
+    staged.allowed.objects.extend(here.objects);
+    let (rows, moved_height) = work.carried;
+    let pages = work.report(&result);
+    let rest = work.expected([index, usize::MAX]);
+    staged.allowed.objects.extend(work.objects.iter().copied());
+    staged.allowed.pages.extend(work.touched.iter().copied());
+    staged.allowed.pages.extend(work.changed.keys().copied());
+    staged.allowed.new_objects = true;
+    staged.fields.insert("continued_pages".into(), json!(pages));
+    let carried = Carried::Below { rows, height: moved_height, pages, rest };
+    Ok((result, Moved { shifted: mid, second: Box::new(second), next: Some(carried) }, staged))
 }
 
 /// The top of the first body text of the page in the column (a header set apart at the top is not body).
@@ -157,7 +242,9 @@ pub(super) fn one_column(s: &Scanned, l: &Layout, band: &Band, top: f64, bounds:
     }
 }
 
-fn run(m: &Moving, document: &Document, band: &Band, height: f64, control: Option<&ExecutionControl>) -> Result<Option<(Document, Moved, Staged)>, ErrorBody> {
+/// The paragraph's last rows go on at the top of the next page. `work` holds what was done to `document` before.
+fn run(m: &Moving, document: &Document, band: &Band, height: f64, mut work: chain::Work) -> Result<Option<(Document, Moved, Staged)>, ErrorBody> {
+    let control = work.control;
     let index = m.page().ok_or_else(bad)?;
     let pages = pdfcraft_model::pages(document);
     let here = pages.get(index).ok_or_else(bad)?;
@@ -178,10 +265,11 @@ fn run(m: &Moving, document: &Document, band: &Band, height: f64, control: Optio
     let bounds = |b: [f64; 4]| shown(here, b);
     let top = body_top(&s, &l, band).ok_or_else(bad)?;
     one_column(&s, &l, band, top, &bounds)?;
-    // Notes on the rows that go on would stay behind.
+    // Links go with their words. Any other note on the rows that go on would stay behind.
+    let links = whole.carried_links(document, &carry)?;
     if let Some(old) = carry.old {
         let entries = crate::annotations::entries(document, here)?;
-        for entry in &entries {
+        for (_, entry) in entries.iter().enumerate().filter(|(n, _)| !links.iter().any(|l| l.0 == *n)) {
             let dict = crate::annotations::dict_for(document, entry)?;
             if dict.name(b"Subtype") == Some(b"Popup") {
                 continue;
@@ -196,25 +284,32 @@ fn run(m: &Moving, document: &Document, band: &Band, height: f64, control: Optio
             }
         }
     }
-    let top1 = arrive(document, here, index + 1, band, &l, top, control)?;
+    let top1 = arrive(document, here, index + 1, band, &l, top, work.fresh, control)?;
     // What the next page shows moves down by the carried height; a full page passes its own last rows on in turn.
-    let mut work = chain::Work::new(document, index, control);
     work.room(index + 1, band.x, band.size, top1, carry.height)?;
     let mut mid = work.doc.clone();
     let rest = work.expected([index, index + 1]);
     let tail = whole.tail(document, &carry, top1)?;
     // Both pages remember that the paragraph continues.
-    let rows = whole.placed_rows(document)?;
-    let id = crate::reflow::stable_id(document, index, &crate::flow::digest_of(&rows), 16)?;
+    // shortcut: rows with a list marker, formula bar or underline go on without that memory, so each page's rows are
+    // a paragraph of their own afterwards; give the joined paragraph those marks to change that.
+    let rows = match whole.placed_rows(document) {
+        Err(e) if e.reason == "next_page_formula_unsupported" => None,
+        rows => Some(rows?),
+    };
+    let id = crate::reflow::stable_id(document, index, &rows.as_deref().map_or_else(String::new, crate::flow::digest_of), 16)?;
     let link = |part: u8, rows: &[crate::flow::LinkRow]| {
         let link = crate::flow::Link { id: id.clone(), part, of: 2, leading: whole.measures().2, text: crate::flow::digest_of(rows) };
         Some(link)
     };
-    let (stay, go) = rows.split_at_checked(carry.keep).ok_or_else(bad)?;
+    let (stay, go) = rows.as_deref().unwrap_or_default().split_at_checked(if rows.is_some() { carry.keep } else { 0 }).ok_or_else(bad)?;
     let stay_shape = stay.iter().map(|r| r.shape()).collect::<Vec<_>>();
     let go_shape = go.iter().zip(&tail.rows).map(|(r, t)| [r.shape()[0], t.1, r.shape()[2]]).collect::<Vec<_>>();
-    let splits = whole.hints_of(&rows);
-    crate::flow::record(&mut mid, index + 1, &[], &go_shape, whole, &splits, link(1, go))?;
+    let splits = whole.hints_of(rows.as_deref().unwrap_or_default());
+    if rows.is_some() {
+        crate::flow::record(&mut mid, index + 1, &[], &go_shape, whole, &splits, link(1, go))?;
+    }
+    work.objects.extend(take_links(document, &mut mid, index, &links, tail.lift)?);
     let mid_page = pdfcraft_model::pages(&mid).into_iter().nth(index + 1).ok_or_else(bad)?;
     let standing = drawn_boxes(&mid, &mid_page, control)?;
     if let Some(hit) = tail.ink.iter().find(|r| {
@@ -232,7 +327,7 @@ fn run(m: &Moving, document: &Document, band: &Band, height: f64, control: Optio
     list.push(Object::Ref(result.add(Object::Stream(Stream::flate(Dict::new(), &content)))));
     result.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).map_err(|_| bad())?;
     // The first rows stay on this page: the same paragraph writer, cut after them.
-    let mut second = Rewrite::parse(&mid, &m.command, control, m.fallback)?;
+    let mut second = m.parsed(&mid, &m.command, control)?;
     match &mut second {
         Rewrite::Rows(rows) => rows.split = Some(carry.keep),
         Rewrite::Block(_) => return Err(bad()),
@@ -241,10 +336,12 @@ fn run(m: &Moving, document: &Document, band: &Band, height: f64, control: Optio
         second = second.for_preview();
     }
     let mut staged = second.apply(&mut result, control)?.ok_or_else(bad)?;
-    crate::flow::record(&mut result, index, &[], &stay_shape, whole, &splits, link(0, stay))?;
+    if rows.is_some() {
+        crate::flow::record(&mut result, index, &[], &stay_shape, whole, &splits, link(0, stay))?;
+    }
     staged.allowed.objects.extend(work.objects.iter().copied());
     staged.allowed.objects.insert(page.obj.num);
-    staged.allowed.pages.extend(work.changed.keys().copied());
+    staged.allowed.pages.extend(work.touched.iter().chain(work.changed.keys()).copied());
     staged.allowed.pages.insert(index + 1);
     staged.allowed.new_objects = true;
     let ink = tail.ink.iter().fold(EMPTY, |mut b, r| {
@@ -258,8 +355,59 @@ fn run(m: &Moving, document: &Document, band: &Band, height: f64, control: Optio
     work.mark(index + 1, carry.moved, carry.height, ink);
     let pages = work.report(&result);
     staged.fields.insert("continued_pages".into(), json!(pages));
-    let moved = Moved { shifted: mid, second: Box::new(second), next: Some(Carried { index: index + 1, rows: carry.moved, height: carry.height, tail, pages, rest: Some(rest) }) };
+    let next = Carried::Rows(SetAgain { index: index + 1, rows: carry.moved + work.carried.0, height: carry.height + work.carried.1, tail, pages, rest: Some(rest) });
+    let moved = Moved { shifted: mid, second: Box::new(second), next: Some(next) };
     Ok(Some((result, moved, staged)))
+}
+
+/// The links on the carried rows, on the next page `up` higher: (entry, whether its first words stay, places).
+fn take_links(document: &Document, to: &mut Document, index: usize, links: &[(usize, bool, Vec<[f64; 4]>)], up: f64) -> Result<BTreeSet<u32>, ErrorBody> {
+    let mut objects = BTreeSet::new();
+    if links.is_empty() {
+        return Ok(objects);
+    }
+    let (page, other) = (chain::page_at(to, index)?, chain::page_at(to, index + 1)?);
+    let mut entries = crate::annotations::entries(document, &page)?;
+    let mut there = crate::annotations::entries(to, &other)?;
+    let mut gone = vec![];
+    for (n, stays, places) in links {
+        let link = crate::annotations::dict_for(document, &entries[*n])?;
+        if !stays && link.contains(b"StructParent") {
+            return Err(refused("next_page_link_unsupported", "A tagged link on the rows that continue on the next page cannot move with them; nothing was changed."));
+        }
+        for (i, r) in places.iter().enumerate() {
+            let mut placed = crate::flow::placed_link(&link, [r[0], r[1] + up, r[2], r[3] + up]);
+            if placed.contains(b"P") {
+                placed.set(b"P".to_vec(), Object::Ref(other.obj));
+            }
+            match entries[*n].as_ref().filter(|_| i == 0 && !stays) {
+                Some(own) => {
+                    objects.insert(own.num);
+                    to.set(own, Object::Dict(placed));
+                    there.push(Object::Ref(own));
+                }
+                None => {
+                    // Names and structure numbers are unique to the first one.
+                    for key in [b"NM".as_slice(), b"StructParent", b"AP"] {
+                        placed.remove(key);
+                    }
+                    there.push(Object::Ref(to.add(Object::Dict(placed))));
+                }
+            }
+        }
+        if !stays {
+            gone.push(*n);
+        }
+    }
+    gone.sort_unstable();
+    for n in gone.into_iter().rev() {
+        entries.remove(n);
+    }
+    for (at, list) in [(page.obj, entries), (other.obj, there)] {
+        to.update_dict(at, |d| d.set(b"Annots".to_vec(), Object::Array(list))).map_err(|_| bad())?;
+        objects.insert(at.num);
+    }
+    Ok(objects)
 }
 
 /// Rows move only between pages of one size and upright.
@@ -273,10 +421,14 @@ pub(super) fn same_shape(document: &Document, here: &Page, next: &Page) -> Resul
 
 /// Whether page `index` can take rows of the column that begins at `top` on the page `here` laid out as `l`;
 /// answers where its own text begins.
-pub(super) fn arrive(document: &Document, here: &Page, index: usize, band: &Band, l: &Layout, top: f64, control: Option<&ExecutionControl>) -> Result<f64, ErrorBody> {
+pub(super) fn arrive(document: &Document, here: &Page, index: usize, band: &Band, l: &Layout, top: f64, fresh: Option<usize>, control: Option<&ExecutionControl>) -> Result<f64, ErrorBody> {
     let pages = pdfcraft_model::pages(document);
     let next = pages.get(index).ok_or_else(|| refused("next_page_missing", "There is no next page to continue on; nothing was changed."))?;
     same_shape(document, here, next)?;
+    // An added page is this one's column; what was carried there already begins where this page's text does.
+    if fresh == Some(index) {
+        return Ok(top);
+    }
     let shown = |b: [f64; 4]| crate::overlay::displayed_box(next, document, b).unwrap_or(b);
     let s1 = scan(document, next, control)?;
     let top_band = Band { x: band.x, top: s1.crop[3], bottom: s1.crop[3], size: band.size };

@@ -52,6 +52,161 @@ fn kid_list(document: &Document, d: &Dict) -> Vec<Object> {
     }
 }
 
+/// The carried part's operators for the next page, and the operators of the old page's tags that lost everything.
+pub(super) struct Follow {
+    pub(super) copy: Vec<Op>,
+    pub(super) emptied: Vec<usize>,
+}
+
+/// The drawing operators `gone` of page `from` move to page `to`, with whatever `annots` were already moved there.
+/// Their elements keep them: each gets the new marked content where the old one stood in its kids.
+pub(super) fn carry_over(document: &mut Document, from: usize, to: usize, ops: &[Op], gone: &BTreeSet<usize>, annots: &[ObjRef], touched: &mut Touched) -> Result<Follow, ErrorBody> {
+    let refuse = |m: &str| refused("next_page_tags_unsupported", m);
+    let (page, other) = (page_at(document, from)?, page_at(document, to)?);
+    let tagged = tagged(document);
+    let resources = page.dict.get(b"Resources").and_then(|r| document.dict(r)).unwrap_or_default();
+    for op in ops.iter().filter(|o| o.is("BDC") || o.is("BMC")) {
+        // A layer would be lost, and so would replacement text that is no part of a tag.
+        let spoken = tag_properties(document, &resources, op).is_some_and(|d| d.int(b"MCID").is_none() && (d.contains(b"ActualText") || d.contains(b"Alt")));
+        if op.name(0) == Some(b"OC") || spoken {
+            return Err(refuse("The carried part is in a layer or has replacement text that cannot go with it; nothing was changed."));
+        }
+    }
+    let state = states(document, &page, ops).0;
+    let there = page_ops(document, &other);
+    let parents = other.dict.int(b"StructParents").map(|k| parent_array(document, k)).unwrap_or_default();
+    let mut next = free_id(&parents, &states(document, &other, &there).0);
+    let drawing = |n: usize| matches!(ops[n].op.as_slice(), b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"Tj" | b"TJ" | b"Do" | b"sh" | b"BI");
+    // Old marked content id: the operator that opens it, and the ids it goes on as.
+    let mut ids = BTreeMap::<i64, (usize, Vec<i64>)>::new();
+    let mut out = Follow { copy: Vec::new(), emptied: Vec::new() };
+    // The tag open in the copy: its old id, or `None` for decoration.
+    let mut open: Option<Option<i64>> = None;
+    for (n, op) in ops.iter().enumerate() {
+        if matches!(op.op.as_slice(), b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP") {
+            continue;
+        }
+        let carried = drawing(n) && gone.contains(&n);
+        let want = if carried && tagged {
+            match (state[n].mcid, state[n].artifact) {
+                (Some((id, _)), _) => Some(Some(id)),
+                (None, Some(_)) => Some(None),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        // A tag's sequence ends before the graphics state or text object around it does.
+        if open.is_some() && (matches!(op.op.as_slice(), b"q" | b"Q" | b"BT" | b"ET") || carried && want != open) {
+            out.copy.push(Op::new("EMC", vec![]));
+            open = None;
+        }
+        if let Some(tag) = want
+            && open != want
+        {
+            out.copy.push(match tag {
+                None => Op::new("BMC", vec![Object::name("Artifact")]),
+                Some(id) => {
+                    let at = state[n].mcid.map_or(n, |m| m.1);
+                    let role = ops[at].operands.first().cloned().ok_or_else(unsupported_content)?;
+                    let mut properties = tag_properties(document, &resources, &ops[at]).ok_or_else(unsupported_content)?;
+                    properties.set(b"MCID".to_vec(), Object::Int(next));
+                    ids.entry(id).or_insert((at, Vec::new())).1.push(next);
+                    next += 1;
+                    Op::new("BDC", vec![role, Object::Dict(properties)])
+                }
+            });
+            open = want;
+        }
+        if drawing(n) && !gone.contains(&n) {
+            if !matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"Do" | b"sh" | b"BI") {
+                out.copy.push(Op::new("n", vec![]));
+            }
+        } else {
+            out.copy.push(op.clone());
+        }
+    }
+    if open.is_some() {
+        out.copy.push(Op::new("EMC", vec![]));
+    }
+    if !tagged {
+        return Ok(out);
+    }
+    if page.dict.int(b"StructParents").is_none() && !ids.is_empty() {
+        return Err(refuse("This page's tags cannot be matched to its content; nothing was changed."));
+    }
+    let owned = owners(document);
+    let mut old = page.dict.int(b"StructParents").map(|k| parent_array(document, k)).unwrap_or_default();
+    let mut new = parents;
+    for (id, (at, news)) in &ids {
+        let target = owned.sole(page.obj, *id).ok_or_else(|| refuse("A tag of the carried part has no clear owner; nothing was changed."))?;
+        let whole = state.iter().enumerate().all(|(n, s)| !drawing(n) || gone.contains(&n) || s.mcid.map(|m| m.0) != Some(*id));
+        let d = document.dict(&Object::Ref(target)).ok_or_else(unsupported_tree)?;
+        let own = d.reference(b"Pg");
+        let mut kids = kid_list(document, &d);
+        let place = kids.iter().position(|k| holds(document, k, own, None, page.obj, *id)).ok_or_else(unsupported_tree)?;
+        let added = news.iter().map(|n| {
+            let mut m = Dict::new();
+            m.set(b"Type".to_vec(), Object::name("MCR"));
+            m.set(b"Pg".to_vec(), Object::Ref(other.obj));
+            m.set(b"MCID".to_vec(), Object::Int(*n));
+            Object::Dict(m)
+        });
+        kids.splice(if whole { place..place + 1 } else { place + 1..place + 1 }, added);
+        document.update_dict(target, |d| d.set(b"K".to_vec(), Object::Array(kids))).map_err(|_| unsupported_tree())?;
+        touched.insert(target.num);
+        for n in news {
+            claim(&mut new, *n, Object::Ref(target))?;
+        }
+        if whole {
+            if let Some(slot) = usize::try_from(*id).ok().and_then(|i| old.get_mut(i)) {
+                *slot = Object::Null;
+            }
+            // The opening operator and the one that closes it.
+            let mut depth = 0i32;
+            for (n, op) in ops.iter().enumerate().skip(*at) {
+                match op.op.as_slice() {
+                    b"BMC" | b"BDC" => depth += 1,
+                    b"EMC" => depth -= 1,
+                    _ => continue,
+                }
+                if depth == 0 {
+                    out.emptied.extend([*at, n]);
+                    break;
+                }
+            }
+        }
+    }
+    if !ids.is_empty() {
+        put_parents(document, &page, old, touched)?;
+        let other = page_at(document, to)?;
+        put_parents(document, &other, new, touched)?;
+    }
+    // A tagged link says which page it stands on.
+    for (element, _, target) in owned.objects.iter().filter(|o| annots.contains(&o.2)) {
+        let mut d = document.dict(&Object::Ref(*element)).ok_or_else(unsupported_tree)?;
+        let mut kids = kid_list(document, &d);
+        for kid in &mut kids {
+            let Some(mut m) = document.dict(kid) else { continue };
+            if m.name(b"Type") != Some(b"OBJR") || m.reference(b"Obj") != Some(*target) {
+                continue;
+            }
+            m.set(b"Pg".to_vec(), Object::Ref(other.obj));
+            match kid {
+                Object::Ref(r) => {
+                    touched.insert(r.num);
+                    document.set(*r, Object::Dict(m));
+                }
+                _ => *kid = Object::Dict(m),
+            }
+        }
+        d.set(b"K".to_vec(), Object::Array(kids));
+        document.set(*element, Object::Dict(d));
+        touched.insert(element.num);
+    }
+    Ok(out)
+}
+
 /// Who owns what, read from the structure tree: marked-content ids and object references.
 #[derive(Default)]
 struct Owners {
@@ -316,12 +471,13 @@ pub(crate) fn follow(before: &Document, document: &mut Document, allowed: &mut A
         return Ok(());
     }
     let mut held = None;
+    // A link that went to another of the edit's pages is not gone.
+    let left = allowed.pages.iter().filter_map(|i| page_at(document, *i).ok()).flat_map(|p| annotations(document, &p)).collect::<Vec<_>>();
     for &index in &allowed.pages.clone() {
         let (Ok(was), Ok(is)) = (page_at(before, index), page_at(document, index)) else { continue };
         if was.obj != is.obj {
             continue;
         }
-        let left = annotations(document, &is);
         let gone: Vec<ObjRef> = annotations(before, &was).into_iter().filter(|a| !left.contains(a)).collect();
         let moved = if was.dict.get(b"Contents") == is.dict.get(b"Contents") { None } else { redrawn(before, &was, document, &is, rewrites) };
         if gone.is_empty() && moved.is_none() {

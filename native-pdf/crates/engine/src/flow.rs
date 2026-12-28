@@ -106,7 +106,9 @@ impl Glyph {
             return [self.x[0], self.y - 0.1, self.x[1], self.y + 0.1];
         }
         if self.hung {
-            return [self.x[0], self.y - self.size * 0.9, self.x[1], self.y];
+            // A bracket of TeX is at least this tall, most are taller.
+            let tall = self.opaque() || self.text.starts_with(|c| "()[]{}|‖".contains(c) || ('⎛'..='⎭').contains(&c));
+            return [self.x[0], self.y - self.size * if tall { 1.2 } else { 0.9 }, self.x[1], self.y];
         }
         let tail = |c: char| !c.is_ascii_alphanumeric() || "gjpqyQJ".contains(c);
         if !self.opaque() && !self.text.chars().any(tail) {
@@ -135,6 +137,9 @@ struct Sheet {
     faces: Vec<String>,
     /// Shows that cannot be rewritten: unreadable, tilted, invisible or blended.
     fixed: Vec<bool>,
+    /// Which of its operator's glyphs each show holds: cells or columns drawn by one operator are
+    /// separate shows of it, so that one can be rewritten while the others stay.
+    held: Vec<std::ops::Range<usize>>,
 }
 fn blended(document: &Document, page: &Page, ext: &[Vec<u8>]) -> bool {
     let states = page
@@ -167,6 +172,8 @@ fn sheet(
 ) -> Result<Sheet, ErrorBody> {
     let (pieces, ops, shows, rules, pictures) = sim_style::scan_with(document, page, control, true)?;
     let (mut styles, mut glyphs, mut fixed) = (Vec::<Style>::new(), vec![], vec![]);
+    // The further shows of an operator, numbered after all operators: (operator's show, its glyphs).
+    let (mut held, mut more) = (vec![0..0; shows.len()], Vec::<(usize, std::ops::Range<usize>)>::new());
     for (n, show) in shows.iter().enumerate() {
         let (Some(at), Some((font, size)), Some(parts)) = (show.at, &show.font, &show.parts) else {
             fixed.push(true);
@@ -190,14 +197,24 @@ fn sheet(
             styles.push(style);
             styles.len() - 1
         });
-        for (bytes, text, x0, x1) in parts.glyphs() {
+        let (mut id, mut from, mut end) = (n, 0, f64::MAX);
+        for (k, (bytes, text, x0, x1)) in parts.glyphs().into_iter().enumerate() {
             // `x0`/`x1` already hold the horizontal scale.
             let x = [at[4] + x0 * at[0], at[4] + x1 * at[0]];
             if !x.iter().all(|v| v.is_finite()) || glyphs.len() > 200_000 {
                 return Err(unsupported());
             }
+            // A gap no word space has parts the operator: list markers, cells and columns.
+            if !text.trim().is_empty() {
+                if x[0] - end >= size * at[3] * SHOW_GAP {
+                    if id == n { held[n] = from..k } else { more[id - shows.len()].1 = from..k }
+                    (id, from) = (shows.len() + more.len(), k);
+                    more.push((n, k..k));
+                }
+                end = x[1];
+            }
             glyphs.push(Glyph {
-                show: n,
+                show: id,
                 style: index,
                 bytes,
                 text,
@@ -209,6 +226,14 @@ fn sheet(
                 hung: false,
             });
         }
+        let count = parts.glyphs().len();
+        if id == n { held[n] = from..count } else { more[id - shows.len()].1 = from..count }
+    }
+    let mut shows = shows;
+    for (n, of) in more {
+        shows.push(shows[n].clone());
+        fixed.push(fixed[n]);
+        held.push(of);
     }
     // Bars share one style, with no font, that nothing is ever typed or drawn in.
     if !rules.is_empty() {
@@ -259,6 +284,7 @@ fn sheet(
         glyphs,
         faces,
         fixed,
+        held,
     })
 }
 
@@ -274,6 +300,10 @@ struct Row {
 const COLUMN_GAP: f64 = 1.5;
 /// A gap this wide (in type sizes) parts two words; the page reader uses the same rule.
 const WORD_GAP: f64 = 0.2;
+/// A tightly justified row has word gaps below `WORD_GAP`; this is the narrowest taken for one.
+const TIGHT_GAP: f64 = 0.12;
+/// A gap (in type sizes) inside one operator that parts it into separate shows.
+const SHOW_GAP: f64 = 0.8;
 
 /// A strip no text crosses between two columns set closer together than `COLUMN_GAP`.
 struct Gutter {
@@ -707,6 +737,8 @@ pub struct Paragraph {
     /// The normal gap between words.
     gap: f64,
     justified: bool,
+    /// Justified, and its last row is no end of a paragraph: that row stays as wide as the others.
+    open: bool,
     strokes: Vec<Stroke>,
     /// The end of a line whose beginning is not part of this text.
     tail: bool,
@@ -724,7 +756,20 @@ pub struct Paragraph {
     marker_object: bool,
     /// The item's marker is turned text, which stays where it is.
     marker_turned: bool,
+    /// Set when an earlier edit made it smaller or closer to fit: its type size and row distance as parts of the
+    /// original ones, and the original word space.
+    fit: Option<[f64; 3]>,
 }
+/// How a paragraph is set to need less height, counted from its original setting however often it was edited.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Fit {
+    pub size: f64,
+    /// Every row is filled as far as the word spaces allow, and the rows stand closer, down to `CLOSEST`.
+    pub tight: bool,
+}
+/// The smallest row distance and the type sizes tried, as parts of the original.
+const CLOSEST: f64 = 0.97;
+pub(crate) const SMALLER: [f64; 2] = [0.975, 0.95];
 
 /// Page entry that keeps the column of an edited paragraph, so the next edit starts from the same width
 /// instead of from its longest row, which shrinks whenever a row's last word moves down.
@@ -745,6 +790,8 @@ struct Memo {
     hints: Vec<String>,
     /// These rows are one page's part of a paragraph that goes on across pages.
     link: Option<Link>,
+    /// `Paragraph::fit`.
+    fit: Option<[f64; 3]>,
 }
 impl Memo {
     fn json(&self) -> Value {
@@ -752,6 +799,7 @@ impl Memo {
         if let Some(f) = &self.fmt { v["f"] = f.json(); }
         if !self.hints.is_empty() { v["h"] = json!(self.hints); }
         if let Some(l) = &self.link { v["l"] = l.json(); }
+        if let Some(f) = &self.fit { v["z"] = json!(f); }
         v
     }
     fn parse(v: &Value) -> Option<Self> {
@@ -762,7 +810,13 @@ impl Memo {
         };
         Some(Self { rows, right: v["r"].as_f64()?, justified: v["j"].as_bool().unwrap_or(false), first: v["o"].as_str()?.to_owned(), breaks, fmt: State::parse(&v["f"]),
             hints: v["h"].as_array().into_iter().flatten().filter_map(|h| h.as_str().filter(|h| h.len() == 16)).take(MAX_HINTS).map(str::to_owned).collect(),
-            link: Link::parse(&v["l"]) })
+            link: Link::parse(&v["l"]),
+            fit: <[f64; 3]>::try_from(v["z"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect::<Vec<_>>()).ok()
+                .filter(|f| (0.9..=1.).contains(&f[0]) && (0.9..=1.).contains(&f[1]) && f[2] > 0. && f[2] < 1000.) })
+    }
+    /// Whether its rows begin where these do; a line edited on its own ends elsewhere.
+    fn begins(&self, rows: &[[f64; 3]]) -> bool {
+        self.rows.len() == rows.len() && self.rows.iter().zip(rows).all(|(a, b)| (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5)
     }
     /// Whether it describes rows standing where these do.
     fn matches(&self, rows: &[[f64; 3]]) -> bool {
@@ -786,10 +840,17 @@ fn memos(document: &Document, page: &Page) -> Vec<Memo> {
         .unwrap_or_default()
 }
 fn write_memos(document: &mut Document, page: &Page, all: &[Memo]) -> Result<(), ErrorBody> {
-    let skip = all.len().saturating_sub(MEMORY_MAX);
-    let bytes = serde_json::to_vec(&all[skip..].iter().map(Memo::json).collect::<Vec<_>>()).map_err(|_| unsupported())?;
+    // The oldest go first, but an entry that knows an original size goes last: without it the paragraph would shrink again.
+    let mut skip = all.len().saturating_sub(MEMORY_MAX);
+    let mut kept = all.iter().filter(|m| {
+        let gone = skip > 0 && m.fit.is_none();
+        skip -= usize::from(gone);
+        !gone
+    }).map(Memo::json).collect::<Vec<_>>();
+    let kept = kept.split_off(kept.len().saturating_sub(MEMORY_MAX));
+    let bytes = serde_json::to_vec(&kept).map_err(|_| unsupported())?;
     document.update_dict(page.obj, |d| {
-        if all.len() > skip { d.set(MEMORY.to_vec(), crate::partial::string(bytes)); }
+        if !kept.is_empty() { d.set(MEMORY.to_vec(), crate::partial::string(bytes)); }
         else { d.remove(MEMORY); }
     }).map_err(|_| unsupported())
 }
@@ -892,12 +953,30 @@ fn split(sheet: &Sheet, row: &Row) -> Vec<Unit> {
         .map(|g| (g.x[0] + g.x[1]) / 2.)
         .collect();
     blanks.sort_by(f64::total_cmp);
+    // A "word" of more than 25 letters holding two or more thinner gaps is several words set tight.
+    let word_gap = {
+        let (mut letters, mut thin, mut end, mut tight) = (0, 0, f64::MIN, false);
+        for g in row.glyphs.iter().map(|i| &sheet.glyphs[*i]) {
+            let gap = g.x[0] - end;
+            if gap > row.size * WORD_GAP || blanks.iter().any(|b| *b > end && *b < g.x[0]) {
+                (letters, thin) = (0, 0);
+            } else if gap > row.size * TIGHT_GAP {
+                thin += 1;
+            }
+            letters += g.text.chars().count();
+            tight |= letters > 25 && thin >= 2;
+            end = end.max(g.x[1]);
+        }
+        row.size * if tight { TIGHT_GAP } else { WORD_GAP }
+    };
     let mut units: Vec<Unit> = vec![];
     let mut end = f64::MIN;
     for i in &row.glyphs {
         let g = &sheet.glyphs[*i];
         let spaced = blanks.iter().any(|b| *b > end - row.size * 0.05 && *b < g.x[0] + row.size * 0.05);
-        let mut apart = g.x[0] - end > row.size * WORD_GAP || spaced;
+        // No word begins with closing punctuation: a thin space before it belongs to a formula.
+        let closing = g.text.starts_with([',', '.', ';', ':', ')', ']']);
+        let mut apart = g.x[0] - end > if closing { row.size * WORD_GAP } else { word_gap } || spaced;
         if let Some(unit) = units.last_mut().filter(|_| apart && !spaced)
             && let Some(last) = unit.glyphs.last().filter(|l| l.rule.is_none())
         {
@@ -905,7 +984,7 @@ fn split(sheet: &Sheet, row: &Row) -> Vec<Unit> {
             let gap = g.x[0] - end;
             if lean > 0. && (gap - lean).abs() < last.size * 0.03 {
                 apart = false;
-            } else if gap - lean > row.size * WORD_GAP {
+            } else if gap - lean > word_gap {
                 unit.lean = lean;
             }
         }
@@ -1022,15 +1101,7 @@ pub(crate) fn compound(head: &str, tail: &str) -> bool {
 /// The text of rows that end in hyphens, as the words are meant: a split word without its hyphen, a
 /// compound with it. `page` is every line of the page, which tells the two apart.
 pub(crate) fn join_rows<'a>(rows: impl Iterator<Item = &'a str>, page: &[pdfcraft_edit::text::TextLine]) -> String {
-    let words = page
-        .iter()
-        .flat_map(|l| {
-            let mut words = l.text.split_whitespace().collect::<Vec<_>>();
-            words.pop_if(|w| w.ends_with(HYPHENS));
-            words
-        })
-        .map(bare)
-        .collect::<std::collections::HashSet<_>>();
+    let words = whole_words(page.iter().map(|l| l.text.split_whitespace().map(str::to_string).collect()));
     let mut out = String::new();
     for row in rows.map(str::trim).filter(|r| !r.is_empty()) {
         let head = out.split_whitespace().next_back().unwrap_or_default();
@@ -1053,16 +1124,22 @@ fn own_line(lines: &[pdfcraft_edit::text::TextLine], y: f64, size: f64, x: [f64;
         .max_by(|a, b| a.rect[2].total_cmp(&b.rect[2]))
 }
 
-/// The words of a page. Half of a word at the end of a row is none.
+/// The words of a page. The halves of a word parted at the end of a row are none.
 fn vocabulary(sheet: &Sheet, rows: &[Row]) -> std::collections::HashSet<String> {
-    rows.iter()
-        .flat_map(|r| {
-            let mut units = split(sheet, r);
-            units.pop_if(|u| u.text().ends_with(HYPHENS));
-            units
-        })
-        .map(|u| bare(&u.text()))
-        .collect()
+    whole_words(rows.iter().map(|r| split(sheet, r).iter().map(|u| u.text().to_string()).collect()))
+}
+
+pub(crate) fn whole_words(rows: impl Iterator<Item = Vec<String>>) -> std::collections::HashSet<String> {
+    let mut words = std::collections::HashSet::new();
+    let mut parted = false;
+    for mut row in rows {
+        // The number in the margin of a row comes before the rest of the word.
+        let Some(first) = row.iter().position(|w| w.contains(char::is_alphabetic)) else { continue };
+        let first = if parted { first + 1 } else { 0 };
+        parted = row.pop_if(|w| w.ends_with(HYPHENS)).is_some();
+        words.extend(row.iter().skip(first).map(|w| bare(w)));
+    }
+    words
 }
 
 /// The paragraph printed at a displayed point, when its rows follow one column.
@@ -1131,6 +1208,16 @@ pub fn find(
     if leading == f64::MAX {
         leading = rows[clicked].size * 1.2;
     }
+    let ended = |r: &Row| {
+        let last = r.glyphs.iter().rev().map(|g| &sheet.glyphs[*g]).find(|g| !g.blank() && g.rule.is_none());
+        last.is_none_or(|g| g.text.ends_with(['.', '!', '?', ':', ';']))
+    };
+    // A full row of a justified text that ends in the middle of a sentence goes on below, although a formula in the next
+    // row, or a program that rounds its row places, sets that a little further down.
+    let runs_on = |upper: &Row, lower: &Row| {
+        (upper.x[0] - lower.x[0]).abs() < upper.size * 0.3 && !ended(upper)
+            && rows.iter().filter(|o| (o.x[1] - upper.x[1]).abs() <= 1. && (o.y - upper.y).abs() < upper.size * 8. && (o.x[0] - upper.x[0]).abs() < upper.size * 3.).count() > 2
+    };
     let mut column = vec![clicked];
     for down in [false, true] {
         let mut at = clicked;
@@ -1138,7 +1225,10 @@ pub fn find(
             check(control)?;
             // TeX sets a row with a fraction or a root a little further from its neighbours.
             let tall = |i: usize| rows[i].glyphs.iter().any(|g| sheet.glyphs[*g].rule.is_some());
-            let spread = if tall(at) || tall(i) || tall(clicked) { rows[i].size * 0.9 } else { 0.8 };
+            let (upper, lower) = if down { (at, i) } else { (i, at) };
+            let spread = if tall(at) || tall(i) || tall(clicked) { rows[i].size * 0.9 }
+                else if step > leading && runs_on(&rows[upper], &rows[lower]) { rows[i].size * 0.3 }
+                else { 0.8 };
             if (step - leading).abs() > spread || column.len() > 400 {
                 break;
             }
@@ -1196,7 +1286,30 @@ pub fn find(
         }).map(|own| own.filter(|w| *w > 0.).unwrap_or(size * 0.3)))
         .ok_or_else(unsupported)?
         .clamp(size * 0.205, size * 0.6);
+    let fonts = Fonts::new(document, &page);
+    let stress = |unit: &Unit| {
+        unit.glyphs.first().is_some_and(|g| {
+            let face = &sheet.faces[g.style];
+            let name = std::str::from_utf8(&sheet.styles[g.style].font).ok();
+            bold_face(face)
+                || ["Italic", "Oblique", "CMTI", "SFTI"].iter().any(|f| face.contains(f))
+                || name.and_then(|n| fonts.metrics(n).ok()).is_some_and(|m| m.bold)
+        })
+    };
     // Where paragraphs begin within the column.
+    let own_space = |i: usize| {
+        let mut own = words[i].windows(2).map(|p| p[1].start() - p[0].start() - p[0].width() - p[0].lean).collect::<Vec<_>>();
+        own.sort_by(f64::total_cmp);
+        own.get(own.len() / 2).copied()
+    };
+    let spread = |v: &[f64]| v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min);
+    // Entries of one length above a longer row are a list, not a justified text: the rows of one share out what is left.
+    if justified && let widest = column.iter().map(|i| rows[*i].x[1]).fold(right, f64::max) && widest - right > size * 4. {
+        let level = (0..column.len()).filter(|i| (row(*i).x[1] - right).abs() <= 1.).collect::<Vec<_>>();
+        if level.len() > 2 && (level.iter().all(|i| ended(row(*i))) || spread(&level.iter().filter_map(|i| own_space(*i)).collect::<Vec<_>>()) < 0.25) {
+            (right, justified) = (widest, false);
+        }
+    }
     let heavy = column.iter().map(|i| weights(document, &page, &sheet, &rows[*i])).collect::<Vec<_>>();
     let (mut starts, mut apart) = (vec![true], vec![false]);
     for i in 1..column.len() {
@@ -1206,7 +1319,13 @@ pub fn find(
         let heading = heavy[i - 1][1] && !heavy[i][0] || !heavy[i - 1][2] && heavy[i][1];
         let [a, b] = [row(i - 1).x, row(i).x];
         let alike = (a[0] + a[1] - b[0] - b[1]).abs() < size * 2. || (a[1] - b[1]).abs() < size * 0.5;
-        let displayed = (left - above).abs() > size * 4. && (!alike || row(i - 1).y - row(i).y > size * 1.7);
+        let wordless = |i: usize| {
+            let texts = words[i].iter().map(Unit::text).collect::<Vec<_>>();
+            texts.iter().any(|t| t.contains(['=', '→', '⟶', '≤', '≥', '∼', '−', '>', '<']))
+                && !texts.iter().any(|t| t.chars().filter(|c| c.is_alphabetic()).count() > 3)
+        };
+        let displayed = (left - above).abs() > size * 4.
+            && (!alike || row(i - 1).y - row(i).y > size * 1.7 || left > above && wordless(i) && !wordless(i - 1));
         // List entries can have separately painted bullets, and slide labels can be distinguished by colour.
         // A citation, a year or "(A)" can begin a wrapped row too. A bullet never does; a number or a dash
         // begins an entry after a short row, or with a gap behind it where the text above has ended or hangs.
@@ -1257,7 +1376,8 @@ pub fn find(
             && formula(&words[i - 1]) != formula(&words[i]);
         // A solution set in its own colour under the question.
         let ink = |units: &[Unit]| {
-            let mut fills = units.iter().flat_map(|u| &u.glyphs).map(|g| &sheet.styles[g.style].fill);
+            // The bars of fractions are painted by other operators, so only letters tell the colour.
+            let mut fills = units.iter().flat_map(|u| &u.glyphs).filter(|g| g.rule.is_none()).map(|g| &sheet.styles[g.style].fill);
             let first = fills.next();
             first.filter(|f| fills.all(|o| same_fill(o, f)))
         };
@@ -1265,10 +1385,54 @@ pub fn find(
         // The pieces of one large brace stand over each other: its rows are the cases of a formula, not running text.
         let pieces = |i: usize| row(i).glyphs.iter().map(|k| &sheet.glyphs[*k]).filter(|g| g.hung && g.text != "√");
         let braced = pieces(i - 1).any(|a| pieces(i).any(|b| (a.x[0] - b.x[0]).abs() < 0.5));
-        apart.push(heading || displayed || entry || separated_sentence || labelled || equation || recoloured || braced);
+        // An entry set off by a wide step, whose own next row follows much closer, starts there.
+        let step = row(i - 1).y - row(i).y;
+        let spaced_entry = step > size * 1.7
+            && words[i].first().is_some_and(|first| first.text().starts_with(char::is_uppercase))
+            && rows.iter().any(|next| {
+                let own = row(i).y - next.y;
+                (next.x[0] - left).abs() < size * 3. && own > size * 0.8 && own < step * 0.7
+            });
+        // A new item behind a finished sentence: it begins with its own bold or italic label ("Step 2:", "Solution.").
+        let stressed = words[i].iter().take(7).take_while(|w| stress(w)).count();
+        let labelled_item = (1..7).contains(&stressed)
+            && words[i].len() > stressed
+            && words[i][stressed - 1].text().ends_with([':', '.'])
+            && words[i - 1].last().is_some_and(|last| last.text().ends_with(['.', '!', '?']) && !stress(last));
+        // A bold case title that is otherwise a formula ("Case III: a = b") is a row of its own.
+        let case = words[i - 1].first().is_some_and(|w| stress(w))
+            && !words[i].first().is_some_and(|w| stress(w))
+            && words[i - 1].iter().take(3).position(|w| w.text().ends_with(':')).is_some_and(|k| {
+                let rest = &words[i - 1][k + 1..];
+                !rest.is_empty() && rest.iter().all(|w| w.text().chars().filter(|c| c.is_alphabetic()).count() < 3)
+                    && rest.iter().any(|w| w.text().contains('='))
+            });
+        // A date or name set far below and well inside the line above it is a line of a title, not its wrap.
+        let title = row(i - 1).y - row(i).y > size * 2.1
+            && left - above > size * 2.
+            && row(i - 1).x[1] - row(i).x[1] > size * 4.
+            && !entry
+            && words[i - 1].first().is_some_and(|w| crate::text_edit::marker_prefix(&format!("{} body", w.text())).is_none());
+        apart.push(labelled_item || case || title || heading || displayed || entry || separated_sentence || spaced_entry || labelled || equation || recoloured || braced);
         let below = (i + 1 < column.len()).then(|| row(i + 1).x[0]);
-        let indented = left > above + 0.6 && below.is_some_and(|b| left > b + 0.6);
-        let moved = (left - above).abs() > 1. && !starts[i - 1];
+        // The second row of a list item hangs under the item's text, not under its bullet, and is no new indent
+        // although the next item begins further left again.
+        let hanging = words[i - 1].first().is_some_and(|w| crate::text_edit::marker_prefix(&format!("{} body", w.text())).is_some())
+            && words[i - 1].iter().skip(1).take(3).any(|u| (u.start() - left).abs() <= 1.);
+        // Nor does a paragraph end in the middle of a sentence on a full row at the margin: the indented row
+        // below is that row going on (a reference entry, hanging). Nothing stands before such a row and it begins
+        // with a word; a bullet, readable or not, begins an item.
+        let bare = || !sheet.glyphs.iter().filter(|g| (g.opaque() || !g.blank()) && g.rule.is_none()).map(|g| [g.x[0], g.y])
+            .chain(sheet.pictures.iter().copied())
+            .chain(sheet.shows.iter().filter(|s| s.parts.is_none()).filter_map(|s| s.at.map(|at| [at[4], at[5]])))
+            .any(|p| p[0] < left - 1. && p[0] > left - size * 3. && (p[1] - row(i).y).abs() < size * 0.8);
+        let unfinished = !short && right - row(i - 1).x[1] < size && column.iter().all(|j| rows[*j].x[0] > above - 1.)
+            && words[i - 1].last().is_some_and(|w| w.text().ends_with(|c: char| c.is_alphabetic() || c == ','))
+            && first.starts_with(char::is_alphanumeric) && bare();
+        // The room at the side of a fraction or a sign is no indent.
+        let goes_on = justified && (row(i - 1).x[1] - right).abs() <= 1. && runs_on(row(i - 1), row(i));
+        let indented = !hanging && !unfinished && !goes_on && left > above + 0.6 && below.is_some_and(|b| left > b + 0.6);
+        let moved = (left - above).abs() > 1. && !starts[i - 1] && !goes_on;
         starts.push(apart[i] || indented || short || moved);
     }
     let memos = memos(document, &page);
@@ -1293,6 +1457,21 @@ pub fn find(
         (0..=c).rev().find(|i| starts[*i]).unwrap_or(0),
         (c + 1..column.len()).find(|i| starts[*i]).unwrap_or(column.len()),
     ));
+    let full = from..to.saturating_sub(1).max(from);
+    let ends = full.clone().map(|i| row(i).x[1]).collect::<Vec<_>>();
+    let spaces = full.filter_map(own_space).collect::<Vec<_>>();
+    if justified && ragged(&ends, &spaces, right, size) {
+        justified = false;
+        right = ends.iter().copied().fold(right, f64::max);
+    }
+    // The column says nothing where its entries hang or stand at several depths; the paragraph's own rows do.
+    let far = ends.iter().copied().fold(f64::MIN, f64::max);
+    let begins = (from + 1..to).map(|i| row(i).x[0]).collect::<Vec<_>>();
+    if !justified && ends.len() > 2 && spread(&ends) <= 1. && spread(&begins) <= 1. && spaces.len() > 2 && spread(&spaces) >= 0.1 {
+        (right, justified) = (far, true);
+    }
+    // Its last row is full and stops in a sentence: the text goes on where it was not read, on the next page or in another box.
+    let open = justified && (row(to - 1).x[1] - right).abs() <= 1. && !ended(row(to - 1));
     if (from..to).any(|i| has_leader(row(i))) {
         return Err(leader_layout());
     }
@@ -1399,6 +1578,7 @@ pub fn find(
     };
     // The column of an earlier edit of these very rows, which their longest row no longer shows.
     let shape = lines.iter().map(|l| [l.x[0], l.y, l.x[1]]).collect::<Vec<_>>();
+    let fit = memos.iter().rev().find(|m| m.begins(&shape)).and_then(|m| m.fit);
     let memo = memos.into_iter().rev().find(|m| m.matches(&shape));
     let linked = memo.as_ref().is_some_and(|m| m.link.is_some());
     if let Some(m) = memo.as_ref().filter(|_| lines.len() > 1 || linked) {
@@ -1488,6 +1668,10 @@ pub fn find(
         rows if !linked && marker_units.is_empty() && !marker_object && right_set(rows, size) => {
             (Anchor::Right, [rows.iter().map(|l| l.x[0]).fold(f64::MAX, f64::min), rows[0].x[1]])
         }
+        rows if !linked && !justified && marker_units.is_empty() && !marker_object && centre_set(rows, size) => {
+            let left = rows.iter().map(|l| l.x[0]).fold(f64::MAX, f64::min);
+            (Anchor::Centre, [left, rows.iter().map(|l| l.x[1]).fold(f64::MIN, f64::max)])
+        }
         _ => (Anchor::Left, [0.; 2]),
     };
     if anchor != Anchor::Left {
@@ -1506,6 +1690,7 @@ pub fn find(
         leading,
         gap,
         justified,
+        open,
         strokes,
         tail,
         hints,
@@ -1515,7 +1700,24 @@ pub fn find(
         marker: marker_units,
         marker_object,
         marker_turned: !turned.is_empty(),
+        fit,
     })
+}
+/// Whether rows (the last one left out) show a ragged right side: one ends short of the column's edge `right` although their
+/// word spaces are all alike, which justified rows cannot do. A justified column around them says nothing about them. Less
+/// than an em short proves nothing, and a row that sticks out is no sign either.
+fn ragged(ends: &[f64], spaces: &[f64], right: f64, size: f64) -> bool {
+    let spread = |v: &[f64]| v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min);
+    ends.len() > 2 && spaces.len() > 2 && ends.iter().any(|e| right - e > size) && spread(spaces) < 0.25
+}
+/// Whether rows are centred on one line although they begin apart.
+fn centre_set(rows: &[Line], size: f64) -> bool {
+    let middle = |l: &Line| (l.x[0] + l.x[1]) / 2.;
+    rows.len() > 1
+        // Rows that begin far apart are centred also where a space or an accent at an end puts one a little off.
+        && { let off = if rows.windows(2).all(|w| (w[0].x[0] - w[1].x[0]).abs() > size * 2.) { size * 0.15 } else { 1. };
+            rows.iter().all(|l| (middle(l) - middle(&rows[0])).abs() <= off.max(1.)) }
+        && rows.windows(2).all(|w| (w[0].x[0] - w[1].x[0]).abs() > size * 0.5)
 }
 /// Rows that end together and begin apart are set at the right. An indented first row, or a hanging one, of a filled
 /// paragraph begins apart too, but the rows below it begin together, and with two rows it is not indented so far.
@@ -1691,6 +1893,26 @@ impl Paragraph {
     pub(crate) fn linked(&self) -> bool {
         self.memo.as_ref().is_some_and(|m| m.link.is_some())
     }
+    /// An earlier edit made it smaller or closer to fit.
+    pub(crate) fn fitted(&self) -> bool {
+        self.fit.is_some()
+    }
+    /// The end of a line whose beginning is not part of this text.
+    pub(crate) fn is_tail(&self) -> bool {
+        self.tail
+    }
+    /// A title: one or two rows larger than most of the page's text, or bold throughout. Its size marks its rank.
+    pub(crate) fn heading(&self) -> bool {
+        if self.lines.len() > 2 {
+            return false;
+        }
+        let mut sizes = std::collections::BTreeMap::<i64, usize>::new();
+        for g in self.sheet.glyphs.iter().filter(|g| g.rule.is_none() && !g.blank()) {
+            *sizes.entry((g.size * 10.).round() as i64).or_default() += 1;
+        }
+        let usual = sizes.into_iter().max_by_key(|s| s.1).map_or(self.size, |s| s.0 as f64 / 10.);
+        self.size > usual * 1.05 || self.units.iter().flat_map(|u| &u.glyphs).filter(|g| g.rule.is_none()).all(|g| bold_face(&self.sheet.faces[g.style]))
+    }
     /// This writer set these very rows last (its column record still describes them).
     pub fn written(&self) -> bool {
         self.memo.is_some()
@@ -1715,6 +1937,50 @@ impl Paragraph {
                 + row.iter().rev().skip(1).map(|u| u.lean).sum::<f64>();
             (gaps > 0).then(|| (self.right - l.x[0] - wide) / gaps as f64 + 0.01)
         }).fold(self.gap * STRETCH, f64::max)
+    }
+    /// The narrowest mean word space of a full source row, the last one too: TeX sets such rows closer than the paragraph's usual space.
+    fn narrowest_space(&self) -> f64 {
+        self.lines.iter().filter(|l| (l.x[1] - self.right).abs() <= 1.).filter_map(|l| {
+            let row = &self.units[l.units.clone()];
+            let gaps = row.iter().skip(1).filter(|u| !u.glued).count();
+            let wide = row.iter().map(Unit::width).sum::<f64>()
+                + row.iter().skip(1).map(|u| u.ahead).sum::<f64>()
+                + row.iter().rev().skip(1).map(|u| u.lean).sum::<f64>();
+            // A row of a few words says too little about its spaces.
+            (gaps > 2).then(|| (l.x[1] - l.x[0] - wide) / gaps as f64)
+        }).fold(f64::INFINITY, f64::min)
+    }
+    /// Whether a unit holds a word of prose: two letters side by side at its full size, in no math font.
+    fn wordy(&self, u: &Unit) -> bool {
+        let face = |g: &Glyph| crate::text_edit::MATH_FONTS.iter().any(|m| self.sheet.faces[g.style].starts_with(m));
+        let mut run = 0;
+        let full = u.glyphs.iter().filter(|g| g.rule.is_none()).map(|g| g.size).fold(0., f64::max) * 0.85;
+        u.glyphs.iter().filter(|g| g.rule.is_none() && g.size >= full).any(|g| {
+            run = if !face(g) && g.text.chars().all(char::is_alphabetic) && !g.text.is_empty() { run + g.text.chars().count() } else { 0 };
+            run > 1
+        })
+    }
+    /// Whether the rows are a displayed formula: math signs and no word of prose.
+    fn is_formula(&self) -> bool {
+        self.units.iter().any(operator) && !self.units.iter().any(|u| self.wordy(u))
+    }
+    /// Whether a brace over or under a part of a row, which is no part of the text, would stay behind when that part moves.
+    fn leaves_brace(&self, rows: &[Placed]) -> bool {
+        let owned = |g: &Glyph| self.units.iter().chain(&self.marker).flat_map(|u| &u.glyphs).any(|o| o.show == g.show && o.x == g.x && o.y == g.y);
+        let braces = self.sheet.glyphs.iter().filter(|g| {
+            g.hung && self.lines.iter().any(|l| (l.y - self.size * 0.8..l.y + self.size * 1.2).contains(&g.y) && g.x[1] > l.x[0] && g.x[0] < l.x[1])
+        });
+        let braces = braces.filter(|g| !owned(g)).collect::<Vec<_>>();
+        !braces.is_empty() && self.lines.iter().any(|l| l.units.clone().any(|i| {
+            let old = &self.units[i];
+            let x = [old.start(), old.start() + old.width()];
+            braces.iter().any(|g| (l.y - self.size * 0.8..l.y + self.size * 1.2).contains(&g.y) && g.x[1] > x[0] && g.x[0] < x[1])
+                && rows.iter().flat_map(|r| r.units.iter().map(move |u| (r.y, u))).any(|(y, (u, at))| u.source == Some(i) && ((at - x[0]).abs() > 0.3 || (y - l.y).abs() > 0.3))
+        }))
+    }
+    /// The width justified rows are set to.
+    pub(crate) fn justified_width(&self) -> Option<f64> {
+        self.justified.then(|| self.right - self.left())
     }
     /// Where each row begins: its word, and how far inside it (`INSIDE`).
     fn breaks(&self) -> Option<Vec<usize>> {
@@ -1839,9 +2105,9 @@ fn tied_pair(a: &str, a_math: bool, b: &str, b_math: bool) -> bool {
 fn operator(b: &Unit) -> bool {
     b.glyphs.first().is_some_and(|g| g.opaque() && !g.hung) || b.text().starts_with(|c| "=<>≤≥≠≈∼≃≡∝∈∉⊂⊆→⇒↦−+±×·∪∩∧∨⊕⊗".contains(c))
 }
-/// Whether a unit is nothing but a relation or an operator of a formula.
+/// Whether a unit is nothing but a relation or an operator of a formula, or ends with one that has no readable text.
 fn behind_sign(a: &Unit) -> bool {
-    a.text().chars().count() == 1 && operator(a)
+    a.text().chars().count() == 1 && operator(a) || a.glyphs.last().is_some_and(|g| g.opaque() && !g.hung)
 }
 /// Whether TeX would never end a row between these neighbours of one formula: before a relation or an operator (it breaks behind
 /// them), behind a large sign and its limits, behind a comma inside brackets, and before the `dx` of an integral.
@@ -1990,6 +2256,8 @@ struct Plan {
     fmt: Option<(State, f64, Option<String>)>,
     /// How far what follows must move down for the space after the paragraph.
     after: f64,
+    /// `Paragraph::fit` of the new rows.
+    fit: Option<[f64; 3]>,
 }
 /// A paragraph format applied to the rows: where each row begins, how they are spaced and which marker leads.
 struct Layout {
@@ -2028,6 +2296,13 @@ pub(crate) struct Tail {
     pub rows: Vec<(f64, f64, String)>,
     pub ink: Vec<[f64; 4]>,
     pub size: f64,
+    /// Every letter drawn, and whether marks above, below or under the row make it read back as several lines.
+    pub letters: String,
+    pub mixed: bool,
+    /// Fraction bars and underlines drawn.
+    pub bars: usize,
+    /// How much higher the rows stand than they would have on their own page.
+    pub lift: f64,
 }
 
 pub struct FlowMutation {
@@ -2053,6 +2328,8 @@ pub struct FlowMutation {
     offer: bool,
     /// What such a preview took: the letters and the face.
     near: std::sync::Mutex<BTreeSet<(String, char)>>,
+    /// The paragraph is set again as a whole, this large and this close.
+    fit: Option<Fit>,
 }
 impl FlowMutation {
     pub fn parse(target: Paragraph, command: &Map<String, Value>) -> Result<Self, ErrorBody> {
@@ -2098,7 +2375,50 @@ impl FlowMutation {
             letters: Default::default(),
             offer: false,
             near: Default::default(),
+            fit: None,
         })
+    }
+    /// Sets the whole paragraph again as `fit` says. A changed format is set as asked, at the size the text has.
+    pub(crate) fn refit(mut self, fit: Fit) -> Self {
+        if self.format.is_some() {
+            return self;
+        }
+        let k = fit.size / self.target.fit.map_or(1., |f| f[0]);
+        let sheet = &mut self.target.sheet;
+        // The styles at the new size stand behind the page's own, in the same order; a second call replaces them.
+        let own = if self.fit.is_some() { sheet.styles.len() / 2 } else { sheet.styles.len() };
+        sheet.styles.truncate(own);
+        sheet.faces.truncate(own);
+        sheet.styles.extend_from_within(..);
+        sheet.faces.extend_from_within(..);
+        for style in &mut sheet.styles[own..] {
+            style.scale = style.scale.map(|v| v * k);
+        }
+        self.fit = Some(fit);
+        self
+    }
+    /// How much larger the words are drawn than they stand on the page.
+    fn enlarged(&self) -> f64 {
+        self.fit.map_or(1., |f| f.size / self.target.fit.map_or(1., |t| t[0]))
+    }
+    /// `unit` at the new size, around its left edge and the baseline of its row.
+    /// shortcut: a list marker and the weight of a formula's bars stay as they are, at most a twentieth too large;
+    /// scale them too if that ever shows.
+    fn resized(&self, unit: &mut Unit, k: f64) {
+        let (start, own) = (unit.start(), self.target.sheet.styles.len() / 2);
+        let row = unit.source.and_then(|i| self.target.lines.iter().find(|l| l.units.contains(&i))).map(|l| l.y);
+        for g in &mut unit.glyphs {
+            let base = row.or_else(|| self.base(g)).unwrap_or(g.y);
+            g.x = g.x.map(|x| start + (x - start) * k);
+            g.y = base + (g.y - base) * k;
+            g.rise *= k;
+            if g.rule.is_none() {
+                g.size *= k;
+                g.style += own;
+            }
+        }
+        unit.ahead *= k;
+        unit.lean *= k;
     }
     /// Space after the paragraph asks for room below it even where nothing would be overlapped.
     pub(crate) fn forces_room(&self) -> bool {
@@ -2173,7 +2493,8 @@ impl FlowMutation {
     /// For each unit, whether it stands in an inline expression with the one before it, so that no row ends between them:
     /// short symbols (`tied_pair`), and the places where TeX never breaks a formula of any length (`unbroken`).
     /// shortcut: judged from fonts and characters, so `x = y` in a text font is not tied; upgrade if such expressions split.
-    fn tied(&self, units: &[Unit]) -> Vec<bool> {
+    /// With each: whether the place lies inside the brackets of a formula.
+    fn tied(&self, units: &[Unit]) -> Vec<(bool, bool)> {
         let sheet = &self.target.sheet;
         let face = |g: &Glyph| crate::text_edit::MATH_FONTS.iter().any(|m| sheet.faces[g.style].starts_with(m));
         let mut math = units.iter().map(|u| u.glyphs.iter().any(face)).collect::<Vec<_>>();
@@ -2183,22 +2504,12 @@ impl FlowMutation {
             math[i] |= beside && matches!(units[i].text().as_str(), "=" | "<" | ">" | "+");
         }
         let short = |i: usize| math[i] && units[i].text().chars().count() <= 4;
-        let words = units
-            .iter()
-            .map(|u| {
-                let mut run = 0;
-                let full = u.glyphs.iter().filter(|g| g.rule.is_none()).map(|g| g.size).fold(0., f64::max) * 0.85;
-                u.glyphs.iter().filter(|g| g.rule.is_none() && g.size >= full).any(|g| {
-                    run = if !face(g) && g.text.chars().all(char::is_alphabetic) && !g.text.is_empty() { run + g.text.chars().count() } else { 0 };
-                    run > 1
-                })
-            })
-            .collect::<Vec<_>>();
+        let words = units.iter().map(|u| self.target.wordy(u)).collect::<Vec<_>>();
         let mut depth = 0i32;
         (0..units.len())
             .map(|i| {
                 if i == 0 {
-                    return false;
+                    return (false, false);
                 }
                 let (a, b) = (&units[i - 1], &units[i]);
                 for c in a.text().chars() {
@@ -2211,9 +2522,10 @@ impl FlowMutation {
                 if words[i - 1] {
                     depth = 0;
                 }
-                tied_pair(&a.text(), short(i - 1), &b.text(), short(i))
+                let tied = tied_pair(&a.text(), short(i - 1), &b.text(), short(i))
                     || b.glyphs.first().is_some_and(|g| face(g) && !g.hung && operator(b))
-                    || (math[i - 1] || math[i] || a.tall() || b.tall()) && !words[i - 1] && (!words[i] || a.tall()) && unbroken(a, b, depth > 0)
+                    || (math[i - 1] || math[i] || a.tall() || b.tall()) && !words[i - 1] && (!words[i] || a.tall()) && unbroken(a, b, depth > 0);
+                (tied, depth > 0 && (math[i - 1] || math[i]))
             })
             .collect()
     }
@@ -2505,6 +2817,8 @@ impl FlowMutation {
                 .detail("word", json!(word.0)));
             }
         }
+        let symbol = |g: &Glyph| !g.text.chars().any(char::is_alphabetic)
+            || crate::text_edit::MATH_FONTS.iter().any(|m| t.sheet.faces[g.style].starts_with(m));
         let mut out = vec![];
         // The next old word not yet passed: a typed word takes the style of the one it replaces.
         let mut at = 0;
@@ -2518,11 +2832,21 @@ impl FlowMutation {
             let replaces = at < until;
             let i = if replaces { at } else { at.saturating_sub(1).min(old.len() - 1) };
             let like = joined(&t.units[words[i].1.clone()]);
-            let mut typed = self.word(&fonts, &like, word, replaces)?;
+            let mut typed = match self.word(&fonts, &like, word, replaces) {
+                // A word put in after a symbol whose face has no letters takes the style of the word after it.
+                Err(e) if !replaces && e.reason == "missing_glyph" && at < old.len() && like.iter().all(symbol) => {
+                    self.word(&fonts, &joined(&t.units[words[at].1.clone()]), word, false).map_err(|_| e)?
+                }
+                typed => typed?,
+            };
             typed.place = replaces.then_some(words[i].1.start);
             typed.ahead = if replaces { t.units[words[i].1.start].ahead } else { 0. };
             out.push(typed);
             at += usize::from(replaces);
+        }
+        if self.fit.is_some() {
+            let k = self.enlarged();
+            out.iter_mut().for_each(|unit| self.resized(unit, k));
         }
         Ok(out)
     }
@@ -2641,6 +2965,26 @@ impl FlowMutation {
             })
     }
 
+    /// The free room at the right of a text of two ragged rows, or on both sides of two or three centred ones.
+    fn beside(&self, document: &Document, page: &Page) -> Option<f64> {
+        let t = &self.target;
+        // A left-set text of three rows is a paragraph, whose column would get wider with every edit.
+        let most = if t.anchor == Anchor::Left { 2 } else { 3 };
+        if !(2..=most).contains(&t.lines.len()) || t.justified || t.tail || t.anchor == Anchor::Right || self.fit.is_some() {
+            return None;
+        }
+        let all = crate::text_edit::source_lines(document, t.page).ok()?;
+        let room = t.lines.iter().map(|l| {
+            let own = own_line(&all, l.y, t.size, l.x)?;
+            if t.anchor == Anchor::Left {
+                return Some(crate::text_edit::line_limit_in(document, page, &all, own) - t.right);
+            }
+            let (anchor, span) = crate::text_edit::lone_anchor(&all, own, l.x, page.crop(document));
+            (anchor == Anchor::Centre).then(|| (t.span[0] - span[0]).min(span[1] - t.span[1]))
+        });
+        room.collect::<Option<Vec<_>>>()?.into_iter().reduce(f64::min).filter(|r| *r > 0.)
+    }
+
     fn plan_in(&self, document: &Document, page: &Page, memory: bool, inside: bool) -> Result<Option<Plan>, ErrorBody> {
         let t = &self.target;
         let mut units = self.draft(document, page)?;
@@ -2649,14 +2993,20 @@ impl FlowMutation {
         let lay = self.layout(document, page)?;
         // A format edit sets every row again, from the first.
         let whole = self.format.is_some();
+        let tight_fit = self.fit.is_some_and(|f| f.tight);
+        // The type size and the word space the rows are set with.
+        let k = self.enlarged();
+        let size = t.size * k;
+        let first_space = t.fit.map_or(t.gap, |f| f[2]);
+        let space = self.fit.map_or(t.gap, |f| first_space * f.size);
         let last = t.lines.len() - 1;
         let same = units.len() == t.units.len()
             && units.iter().enumerate().all(|(i, u)| u.source == Some(i));
-        if same && !self.preview && !lay.as_ref().is_some_and(|l| whole && l.changed) {
+        if same && !self.preview && self.fit.is_none() && !lay.as_ref().is_some_and(|l| whole && l.changed) {
             return Ok(None);
         }
         // The first wording typed back goes to its first breaks, as long as each of its rows fits.
-        let restore = t.memo.as_ref().filter(|_| memory && !whole).and_then(|m| m.breaks.as_deref()).filter(|b| {
+        let restore = t.memo.as_ref().filter(|_| memory && !whole && !tight_fit).and_then(|m| m.breaks.as_deref()).filter(|b| {
             let new = self.source.split_whitespace();
             words_of(&units).len() == new.clone().count()
                 && t.memo.as_ref().is_some_and(|m| m.first == words_digest(new.clone()))
@@ -2680,7 +3030,7 @@ impl FlowMutation {
         }
         // Rows above the change that already stand where the first wording had them stay; only the rest is set again.
         let (first, mut at) = match (restore, row) {
-            _ if whole => (0, 0),
+            _ if whole || self.fit.is_some() => (0, 0),
             (Some(b), Some(row)) => {
                 let now = t.breaks().unwrap_or_default();
                 let held = memo_breaks.unwrap_or_default().iter().zip(&now).take_while(|(a, c)| a == c).count();
@@ -2699,6 +3049,8 @@ impl FlowMutation {
             rows: 0,
             fmt: lay.as_ref().map(|l| (l.state, l.leading, l.marker.as_ref().map(|m| m.1.clone()).or_else(|| (!l.moves_marker).then(|| t.marker_text()).flatten()))),
             after: lay.as_ref().map_or(0., |l| l.after),
+            // A row distance the person sets is the new original one.
+            fit: t.fit.map(|f| if self.format.as_ref().is_some_and(|f| f.leading.is_some()) { [f[0], 1., f[2]] } else { f }),
         };
         if inside {
             let parted = self.cut(&fonts, &units[at..], |_, word| opportunities(word, &known));
@@ -2710,26 +3062,28 @@ impl FlowMutation {
         for pair in words_of(&units).windows(2) {
             held[pair[1].1.start] = known.contains(&tie_key(&pair[0].0, &pair[1].0));
         }
-        let mut tied = self.tied(&units);
+        let (mut tied, bracketed): (Vec<_>, Vec<_>) = self.tied(&units).into_iter().unzip();
         tied.iter_mut().zip(&held).for_each(|(t, h)| *t |= *h);
         // What a break inside a word costs beside an uneven row: a new hyphen more than one the word has. One behind a
-        // sign of a formula costs as much as a row stretched to its limit: as in TeX, it is the last place to end a row.
+        // sign of a formula costs more than several rows stretched to their limit, and one inside its brackets more than
+        // any: as in TeX, they are the last places to end a row.
         let extra = units
             .iter()
             .enumerate()
             .map(|(i, u)| match u.compound {
-                _ if i > 0 && behind_sign(&units[i - 1]) => 1.,
+                _ if bracketed[i] => 100.,
+                _ if i > 0 && behind_sign(&units[i - 1]) => 10.,
                 _ if !inside || !u.glued => 0.,
                 false => 0.5,
                 true if units[i - 1].text().ends_with(cjk) => 0.,
                 true => 0.25,
             })
             .collect::<Vec<_>>();
-        let most = t.widest_space();
+        let most = (t.widest_space() * k).max(if self.fit.is_some() { space * STRETCH } else { 0. });
         let mut j = first;
         while at < units.len() {
             // A row of the source that stands where the restored breaks put it stays: its spacing is the source's, which may be tighter than a new row may be set.
-            if let Some(line) = t.lines.get(j).filter(|_| !same && !whole) {
+            if let Some(line) = t.lines.get(j).filter(|_| !same && !whole && self.fit.is_none()) {
                 // Every unit of the row, with all the parts of one that was parted here.
                 let mut end = at;
                 let whole_row = line.units.clone().all(|o| {
@@ -2743,7 +3097,7 @@ impl FlowMutation {
                     && at_break(restore, j, end, units.len())
                     // A word typed behind it may still fit on it.
                     && (restore.is_some()
-                        || units.get(end).is_none_or(|u| j < last && (u.source.is_some() || u.place.is_some()) || line.x[1] + t.gap + u.width() > t.right))
+                        || units.get(end).is_none_or(|u| j < last && (u.source.is_some() || u.place.is_some()) || line.x[1] + space + u.width() > t.right))
                 {
                     (at, j) = (end, j + 1);
                     continue;
@@ -2756,6 +3110,11 @@ impl FlowMutation {
                         t.lines[last.min(1)..].iter().map(|l| l.x[0]).fold(f64::MAX, f64::min),
                         t.lines[last].y - (j - last) as f64 * t.leading,
                     ),
+                };
+                // Rows an earlier edit set closer go back to their own distance first.
+                let y = match t.fit.filter(|_| self.fit.is_some()) {
+                    Some(f) => t.lines[0].y + (y - t.lines[0].y) / f[1],
+                    None => y,
                 };
                 // A formatted paragraph sets its rows where its format puts them.
                 match &lay {
@@ -2794,10 +3153,15 @@ impl FlowMutation {
             };
             // The first wording stood on these very rows, so it fits them even where the source set its words closer,
             // and one set at the right had its room on the left.
-            let tight = if restore.is_some() && units.iter().all(spaced) { t.size * 0.15 } else { (t.gap * 0.8).max(t.size * 0.205) };
+            let tight = if restore.is_some() && units.iter().all(spaced) { size * 0.15 } else {
+                // Where the page's own rows are closer still, the new ones may be too.
+                let own = t.narrowest_space() * k;
+                let least = if own < size * 0.205 && units.iter().all(spaced) { own.max(size * 0.15) } else { size * 0.205 };
+                (space * 0.8).min(own).max(least)
+            };
             if let Some(b) = restore.filter(|_| anchor == Anchor::Right) {
                 let (wide, gaps) = measure(&set(b.get(j + 1).copied().unwrap_or(units.len())));
-                room = room.max(wide + gaps as f64 * t.gap);
+                room = room.max(wide + gaps as f64 * space);
             }
             let fits = |end: usize| {
                 let (wide, gaps) = measure(&set(end));
@@ -2806,6 +3170,8 @@ impl FlowMutation {
             // The source's own break is kept when the row still looks right with it.
             let own = if let Some(b) = restore {
                 Some(b.get(j + 1).copied().unwrap_or(units.len()))
+            } else if tight_fit {
+                None
             } else if j == last {
                 Some(units.len())
             } else {
@@ -2815,14 +3181,23 @@ impl FlowMutation {
             };
             let loose = |end: usize| {
                 let (wide, gaps) = measure(&set(end));
-                gaps > 0 && (room - wide) / gaps as f64 <= t.gap * 1.8
+                gaps > 0 && (room - wide) / gaps as f64 <= space * 1.8
             };
             // A ragged row with room for the next word reads as the end of its paragraph; `find` measures the same.
             let short = |end: usize| {
                 let (wide, gaps) = measure(&set(end));
-                units.get(end).is_some_and(|next| room - wide - gaps as f64 * t.gap > t.gap + next.width() + 1.)
+                units.get(end).is_some_and(|next| room - wide - gaps as f64 * space > space + next.width() + 1.)
             };
+            // A heading or another text of a few rows keeps its own breaks in the free room beside it: its column is only
+            // as wide as its widest row, which a slightly wider word would pass.
+            let side = own.filter(|end| restore.is_none() && lay.is_none() && !fits(*end)).and_then(|_| self.beside(document, page));
+            let more = side.zip(own).map(|(side, end)| {
+                let (wide, gaps) = measure(&set(end));
+                (if anchor == Anchor::Centre { side * 2. } else { side }, wide + gaps as f64 * space - room, end)
+            });
+            let more = more.filter(|(side, need, end)| need <= side && *need <= (t.right - t.left()) * 0.15 && !held.get(*end).is_some_and(|h| *h)).map(|m| m.1);
             let end = match own {
+                Some(end) if more.is_some() => end,
                 Some(end) if fits(end) && !held.get(end).is_some_and(|h| *h) && (restore.is_some() || j == last || if justified { loose(end) } else { !short(end) }) => end,
                 _ => {
                     let mut end = at + 1;
@@ -2833,15 +3208,21 @@ impl FlowMutation {
                     while end > at + 1 && end < units.len() && tied[end] {
                         end -= 1;
                     }
+                    // A ragged row ends before the formula rather than in it, unless that leaves it much too short.
+                    if !justified && end < units.len() && extra[end] >= 10. {
+                        let whole = (at + 1..end).rev().find(|n| !tied[*n] && extra[*n] < 10.);
+                        end = whole.filter(|n| { let (wide, gaps) = measure(&set(*n)); wide + gaps as f64 * space > room * 0.6 }).unwrap_or(end);
+                    }
                     // A justified paragraph breaks where the whole of it spreads best, not where the row happens to fill.
                     if justified && anchor == Anchor::Left {
                         let rooms = [room, t.right - origin(j + 1).0];
                         // One unit alone, where more fit, would leave the row short: the filled row stands instead.
-                        end = fit_first(&units[at..], &tied[at..], &extra[at..], rooms, t.gap, tight, most).filter(|n| *n > 1).map_or(end, |n| at + n);
+                        end = fit_first(&units[at..], &tied[at..], &extra[at..], rooms, space, tight, most).filter(|n| *n > 1).map_or(end, |n| at + n);
                     }
                     end
                 }
             };
+            let room = room + more.unwrap_or(0.).max(0.);
             let row = set(end);
             let (wide, gaps) = measure(&row);
             if wide > room + 0.5 || held.get(end).is_some_and(|h| *h) {
@@ -2858,16 +3239,21 @@ impl FlowMutation {
                 ));
             }
             // Words set so close that they read as one would move down together and leave a hole.
-            let hole = room - wide - gaps as f64 * t.gap;
-            if units.get(end).is_some_and(|u| u.text().chars().count() > 25) && hole > room * 0.3 {
+            let hole = room - wide - gaps as f64 * space;
+            if units.get(end).is_some_and(|u| { let text = u.text(); text.chars().count() > 25 && !text.contains("://") && !text.contains("www.") }) && hole > room * 0.3 {
                 return Err(refused(
                     "paragraph_layout_unsupported",
                     "The words here are set too close to tell apart, so the line is edited on its own.",
                 ));
             }
-            let even = if gaps == 0 { t.gap } else { (room - wide) / gaps as f64 };
-            let gap = if justified && end < units.len() {
-                if even > most {
+            let even = if gaps == 0 { space } else { (room - wide) / gaps as f64 };
+            let open = t.open && justified && lay.is_none() && end == units.len();
+            // One word on a full row is nothing to spread: a longer word below may be parted first.
+            let alone = justified && !inside && gaps == 0 && end < units.len() && room - wide > room * 0.35;
+            let gap = if open && even <= most {
+                even
+            } else if justified && end < units.len() || open && self.fit.is_some() {
+                if even > most || alone {
                     return Err(refused(
                         "paragraph_justification_unsupported",
                         "Justifying this text would need hyphenation or excessively wide word spaces; nothing was changed.",
@@ -2875,7 +3261,7 @@ impl FlowMutation {
                 }
                 even
             } else {
-                t.gap.min(even)
+                space.min(even)
             };
             let mut placed = vec![];
             let mut pen = x;
@@ -2913,6 +3299,20 @@ impl FlowMutation {
         plan.rows = j;
         plan.old.extend(j..=last);
         plan.old.dedup();
+        if let Some(fit) = self.fit {
+            let (top, end) = (t.lines[0].y, t.lines[last].y);
+            let deep = plan.new.last().map_or(0., |r| top - r.y);
+            // Only as close as it takes to end where the paragraph ended.
+            let lead = if fit.tight && deep > top - end { ((top - end) / deep).max(CLOSEST) } else { 1. };
+            plan.new.iter_mut().for_each(|r| r.y = top - (top - r.y) * lead);
+            plan.fit = (fit.size < 1. || lead < 1.).then_some([fit.size, lead, first_space]);
+        }
+        if j > last + 1 && t.is_formula() || t.leaves_brace(&plan.new) {
+            return Err(refused(
+                "formula_not_editable",
+                "This change would pull a formula apart; nothing was changed. Use fewer words, or edit the text beside the formula.",
+            ));
+        }
         if j > last + 1 && t.tail {
             return Err(refused(
                 "paragraph_layout_unsupported",
@@ -2975,7 +3375,7 @@ impl FlowMutation {
         }
         // A lone row is recorded only for what it can no longer show.
         // Its room is one: a shorter wording would leave the first one no place on its own row.
-        let shorter = rows.iter().all(|r| t.right - r[2] > 0.5);
+        let shorter = plan.fit.is_some() || rows.iter().all(|r| t.right - r[2] > 0.5);
         if (if fmt.is_some() || !hints.is_empty() || shorter { 1 } else { 2 }..=256).contains(&rows.len()) {
             // The first wording's breaks belong to the format they were set in, so a format edit starts them afresh.
             let first = match &t.memo {
@@ -2992,6 +3392,7 @@ impl FlowMutation {
                 fmt,
                 hints: hints.into_iter().take(MAX_HINTS).collect(),
                 link: None,
+                fit: plan.fit,
             });
         }
         write_memos(document, page, &all)
@@ -3004,6 +3405,12 @@ impl FlowMutation {
             .is_err_and(|e| e.reason == "paragraph_growth_required")
     }
 
+    /// Where the paragraph stands, how many rows it has and how far apart they are.
+    pub(crate) fn spot(&self) -> (crate::below::Band, usize, f64) {
+        let (t, frame) = (&self.target, self.frame());
+        (crate::below::Band { x: [frame[0], frame[2]], top: frame[3], bottom: frame[1], size: t.size }, t.lines.len(), t.leading)
+    }
+
     /// How far the paragraph grows downward, and the column it grows in, for making room below it.
     pub(crate) fn below_need(&self, document: &Document) -> Result<Option<(crate::below::Band, f64)>, ErrorBody> {
         let Some(plan) = self.plan(document, &self.page(document)?)? else {
@@ -3012,7 +3419,8 @@ impl FlowMutation {
         let t = &self.target;
         let added = plan.rows.saturating_sub(t.lines.len());
         // A format moves the last row by its leading and spacing, and asks for room after it.
-        let height = if self.format.is_some() {
+        let set_again = self.format.is_some() || self.fit.is_some();
+        let height = if set_again {
             t.lines[t.lines.len() - 1].y - plan.new.last().map_or(t.lines[t.lines.len() - 1].y, |r| r.y) + plan.after
         } else {
             added as f64 * t.leading
@@ -3021,14 +3429,13 @@ impl FlowMutation {
         // Fractions and roots of the old rows hang below their baseline.
         let hung = t.units.iter().filter(|u| u.extends_row()).flat_map(|u| u.glyphs.iter().map(|g| g.rect()[1])).fold(frame[1], f64::min);
         let band = crate::below::Band { x: [frame[0], frame[2]], top: frame[3], bottom: hung, size: t.size };
-        Ok((if self.format.is_some() { height > 0.01 } else { added > 0 }).then_some((band, height)))
+        Ok((if set_again { height > 0.01 } else { added > 0 }).then_some((band, height)))
     }
 
     /// How the rewritten paragraph divides when the page ends above its last rows: those that stay (the rows
     /// whose baseline is at or above `floor`) and those that go on at the top of the next page.
     /// `None` when every row fits.
-    /// shortcut: plain text rows only (no list marker, formula bars, underline, format change or link on the
-    /// carried rows); upgrade with the rule and link writers.
+    /// shortcut: a format change and a list marker's own row are not carried.
     pub(crate) fn carry(&self, document: &Document, floor: f64) -> Result<Option<Carry>, ErrorBody> {
         let t = &self.target;
         let no = |reason: &'static str, what: &str| refused(reason, &format!("{what}; nothing was changed."));
@@ -3048,19 +3455,27 @@ impl FlowMutation {
         if self.format.is_some() {
             return Err(no("next_page_format_unsupported", "A change of alignment, indent or spacing cannot continue on the next page"));
         }
-        if rows.iter().any(|r| r.lead > 0 || r.units.iter().any(|(u, _)| u.glyphs.iter().any(|g| g.rule.is_some()))) || !t.strokes.is_empty() {
-            return Err(no("next_page_formula_unsupported", "Rows with a list marker, a formula bar or an underline cannot continue on the next page"));
+        if rows.iter().any(|r| r.lead > 0) {
+            return Err(no("next_page_formula_unsupported", "A row with a list marker cannot continue on the next page"));
         }
         let first = slots[keep].0;
-        // A link on a carried row would have to move to the next page's annotations.
-        for (_, places) in self.links(document, &page, &plan)? {
-            if places.iter().any(|r| (r[1] + r[3]) / 2. < first + 0.5 * t.leading) {
-                return Err(no("next_page_link_unsupported", "A link on the rows that continue on the next page cannot move with them"));
-            }
-        }
         let drops = slots[keep..].iter().map(|s| first - s.0).collect::<Vec<_>>();
         let height = drops.last().copied().unwrap_or(0.) + t.leading;
         Ok(Some(Carry { keep, moved: drops.len(), drops, height, old: t.lines.get(keep).map(|l| l.y) }))
+    }
+
+    /// The links that have words on the carried rows: which entry, whether some of its words stay, and the places on
+    /// the carried rows where they would stand on this page.
+    pub(crate) fn carried_links(&self, document: &Document, carry: &Carry) -> Result<Vec<(usize, bool, Vec<[f64; 4]>)>, ErrorBody> {
+        let page = self.page(document)?;
+        let plan = self.plan_own(document, &page)?.ok_or_else(unsupported)?;
+        let first = self.slots(&plan)?.get(carry.keep).ok_or_else(unsupported)?.0;
+        let below = first + 0.5 * self.target.leading;
+        let found = self.links(document, &page, &plan)?.into_iter().map(|(n, places)| {
+            let (go, stay): (Vec<_>, Vec<_>) = places.into_iter().partition(|r| (r[1] + r[3]) / 2. < below);
+            (n, !stay.is_empty(), go)
+        });
+        Ok(found.filter(|l| !l.2.is_empty()).collect())
     }
 
     /// The carried rows drawn as they would stand on a page whose first text row has its top at `top`.
@@ -3075,20 +3490,23 @@ impl FlowMutation {
             .ok_or_else(unsupported)?;
         let ink = |row: &Placed| self.glyphs(row).iter().filter(|g| !g.blank()).map(|g| g.rect()[3]).fold(f64::MIN, f64::max);
         let first = top - (ink(rows[0]) - rows[0].y);
+        let from = slots[carry.keep].0;
         let moved = Plan {
-            old: vec![],
+            // The underlines of the rewritten rows are found by these.
+            old: plan.old.clone(),
             new: rows.iter().zip(&carry.drops).map(|(r, d)| Placed { y: first - d, units: r.units.clone(), lead: 0 }).collect(),
             rows: rows.len(),
             fmt: None,
             after: 0.,
+            fit: None,
         };
-        self.drawn(document, &page, moved)
+        self.drawn(document, &page, moved).map(|t| Tail { lift: first - from, ..t })
     }
 
     /// `moved`'s rows, all of them new, as content for `page` with what the read-back expects of them.
     fn drawn(&self, document: &Document, page: &Page, moved: Plan) -> Result<Tail, ErrorBody> {
         let t = &self.target;
-        let mut out = Tail { ops: vec![], fonts: vec![], rows: vec![], ink: vec![], size: t.size };
+        let mut out = Tail { ops: vec![], fonts: vec![], rows: vec![], ink: vec![], size: t.size, letters: String::new(), mixed: false, bars: 0, lift: 0. };
         for row in &moved.new {
             let glyphs = self.glyphs(row);
             for g in &glyphs {
@@ -3101,9 +3519,16 @@ impl FlowMutation {
                 }
             }
             out.ink.extend(glyphs.iter().filter(|g| !g.blank()).map(Glyph::rect));
+            out.letters.extend(glyphs.iter().filter(|g| g.rule.is_none()).map(|g| g.text.as_str()));
+            out.bars += glyphs.iter().filter(|g| g.rule.is_some()).count();
+            out.mixed |= row.units.iter().any(|(u, _)| u.extends_row());
             let text = row.units.iter().map(|(u, _)| u.text()).collect::<String>();
             out.rows.push((row.units.first().map_or(0., |u| u.1), row.y, text.split_whitespace().collect()));
         }
+        let lines = self.underlines(&moved);
+        out.bars += lines.len();
+        out.mixed |= !lines.is_empty();
+        out.ink.extend(lines.iter().map(Glyph::rect));
         out.ops = self.draw(document, page, &moved)?;
         Ok(out)
     }
@@ -3396,6 +3821,21 @@ impl FlowMutation {
             *spaces.entry(g.show).or_insert(true) &= here;
         }
         set.extend(spaces.into_iter().filter(|s| s.1 && !t.sheet.fixed[s.0]).map(|s| s.0));
+        // Where one operator also draws text that stays, a wide gap inside a row is a cell boundary of a
+        // table, and the paragraph read across it is not one.
+        let operator = |n: usize| t.sheet.shows.get(n).map(|s| s.index);
+        let stays = t.sheet.glyphs.iter()
+            .filter(|g| g.rule.is_none() && !g.blank() && !set.contains(&g.show))
+            .filter_map(|g| operator(g.show))
+            .collect::<std::collections::BTreeSet<_>>();
+        if plan.old.iter().map(|j| &t.lines[*j]).any(|l| {
+            let mut own = std::collections::BTreeMap::new();
+            t.units[l.units.clone()].iter().flat_map(|u| &u.glyphs).filter(|g| g.rule.is_none() && !g.blank()).any(|g| {
+                operator(g.show).filter(|o| stays.contains(o)).is_some_and(|o| *own.entry(o).or_insert(g.show) != g.show)
+            })
+        }) {
+            return Err(unsupported());
+        }
         if t.sheet
             .glyphs
             .iter()
@@ -3621,17 +4061,36 @@ fn emptied(sheet: &Sheet, gone: &dyn Fn(usize) -> bool, extra: Vec<(std::ops::Ra
     let shown = sheet.shows.len();
     let mut edits = extra;
     // An empty advance in its place: whatever follows in the text object stays where it is.
-    for (_, show) in sheet.shows.iter().enumerate().filter(|(n, _)| gone(*n)) {
+    // What the operator draws for other shows keeps its codes and its place.
+    let mut operators = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+    for (n, show) in sheet.shows.iter().enumerate() {
+        operators.entry(show.index).or_default().push(n);
+    }
+    for of in operators.values().filter(|of| of.iter().any(|n| gone(*n))) {
+        let show = &sheet.shows[of[0]];
         let (Some(parts), Some((_, size))) = (&show.parts, &show.font) else {
             continue;
         };
+        let unit = 1000. / (size * show.spacing.2);
+        let (mut items, mut pen): (Vec<Object>, f64) = (vec![], 0.);
+        if of.iter().any(|n| !gone(*n)) {
+            for (k, (code, _, x0, x1)) in parts.glyphs().into_iter().enumerate() {
+                if of.iter().any(|n| gone(*n) && sheet.held[*n].contains(&k)) {
+                    continue;
+                }
+                if (x0 - pen).abs() > 1e-6 {
+                    items.push(num(-(x0 - pen) * unit));
+                }
+                match items.last_mut() {
+                    Some(Object::String(s)) => s.bytes.extend(&code),
+                    _ => items.push(crate::partial::string(code)),
+                }
+                pen = x1;
+            }
+        }
+        items.push(num(-(parts.total_advance() - pen) * unit));
         let mut bytes = vec![b' '];
-        bytes.extend(serialize_ops(&[Op::new(
-            "TJ",
-            vec![Object::Array(vec![num(
-                -parts.total_advance() * 1000. / (size * show.spacing.2),
-            )])],
-        )]));
+        bytes.extend(serialize_ops(&[Op::new("TJ", vec![Object::Array(items)])]));
         bytes.push(b' ');
         edits.push((sheet.ops[show.index].span.clone(), bytes));
     }
@@ -3708,6 +4167,14 @@ impl Mutation for FlowMutation {
             ));
         }
         // Whatever stands in the middle of a new row, or where one of its letters is drawn.
+        // A row the paragraph did not have must not land against what is below it. Once that has moved down, the
+        // row has the gap the old last row had.
+        let end = t.lines[t.lines.len() - 1].y;
+        let added = |y: f64| !self.room_made && y < end - if self.fit.is_some() { 0.5 } else { t.size * 0.5 };
+        // Nor closer to the next text than the paragraph's own rows stand.
+        let closest = (t.leading * 0.95).max(t.size * 0.9);
+        // What an added row may not stand against is anything in its column, also beside a short row.
+        let [left, right] = t.lines.iter().fold([f64::MAX, f64::MIN], |a, l| [a[0].min(l.x[0]), a[1].max(l.x[1])]);
         let drawn = plan
             .new
             .iter()
@@ -3720,17 +4187,38 @@ impl Mutation for FlowMutation {
                 if t.lines.len() == 1 && row[0] < t.lines[0].x[0] - 0.5 {
                     row[0] -= t.size * 0.15;
                 }
-                (row, self.glyphs(r))
+                if added(r.y) {
+                    (row[0], row[2]) = (row[0].min(left), row[2].max(right));
+                }
+                (row, self.glyphs(r), added(r.y))
             })
             .collect::<Vec<_>>();
+        // A bar that touches the old letters is drawn with them: rows set closer would only leave it behind.
+        let left_behind = |ink: [f64; 4]| plan.old.iter()
+            .flat_map(|j| t.lines[*j].units.clone().map(move |n| (&t.lines[*j], &t.units[n])))
+            .flat_map(|(l, u)| u.glyphs.iter().map(move |o| (l, o)))
+            .any(|(l, o)| {
+                // The band `strokes` looks for underlines in, also under letters that do not reach down to the bar.
+                // A bar longer than the row is a separator and stays where it is.
+                let near = self.fit.is_some() && ink[0] > l.x[0] - t.size * 0.35 && ink[2] < l.x[1] + t.size * 0.35
+                    && hits([o.x[0], l.y - t.size * 0.35, o.x[1], l.y + t.size * 0.42], ink);
+                o.rule.is_none() && !o.blank() && (near || hits(o.rect(), ink))
+            });
         if let Some(g) = t.sheet.glyphs.iter().find(|g| {
             let ink = g.rect();
             !g.blank()
                 && !set.contains(&g.show)
-                && drawn.iter().any(|(row, new)| {
+                && (g.rule.is_some() && left_behind(ink) || drawn.iter().any(|(row, new, added)| {
                     let core = [row[0], row[1] + t.size * 0.2, row[2], row[1] + t.size * 0.7];
-                    hits(core, ink) || new.iter().any(|n| !n.blank() && hits(n.rect(), ink))
-                })
+                    // Text of this size whose baseline is less than a row under an added one.
+                    let base = row[1] + t.size * 0.25;
+                    let near = *added && g.size > t.size * 0.8 && g.y < base && g.y > base - closest
+                        && ink[0] < row[2] && ink[2] > row[0];
+                    // A rule an added row would jump over or sit on: it would no longer part what it parted.
+                    let crossed = *added && g.rule.is_some()
+                        && hits([row[0], row[1] - t.size * 0.2, row[2], end - t.size * 0.25], ink);
+                    crossed || near || hits(core, ink) || new.iter().any(|n| !n.blank() && hits(n.rect(), ink))
+                }))
         }) {
             let what = if g.rule.is_some() {
                 obstacle("graphics", "A line is drawn with this text and would not move with it; nothing was changed.")
@@ -3868,6 +4356,9 @@ impl Mutation for FlowMutation {
             ("block_id".into(), Value::Null),
             ("lines".into(), json!(plan.rows)),
         ]);
+        if let Some([size, rows, _]) = plan.fit.filter(|_| self.fit.is_some()) {
+            fields.insert("fitted".into(), json!({"text": size, "rows": rows}));
+        }
         if self.preview {
             let bottom = plan.new.iter().map(|r| r.y).fold(t.lines[t.lines.len() - 1].y, f64::min);
             let mut frame = self.frame();
@@ -3889,7 +4380,7 @@ impl Mutation for FlowMutation {
             fields.insert(
                 "flow".into(),
                 json!({"valid":true,"box":t.displayed(document, frame)?,"lines":plan.rows,"block":t.block,
-                    "layout":{"width":width,"align":align,"size":t.size,"lines":plan.rows,"display_align":null},
+                    "layout":{"width":width,"align":align,"size":t.size * self.enlarged(),"lines":plan.rows,"display_align":null},
                     "format":plan.fmt.as_ref().map(|(state, leading, marker)| t.format_json(state, *leading, marker.as_deref()))}),
             );
         }
@@ -3948,15 +4439,28 @@ impl Mutation for FlowMutation {
         // Everything else is drawn as it was, glyph for glyph.
         let new = sheet(after, &b, None)?;
         let added = plan.new.iter().flat_map(|r| self.glyphs(r)).chain(self.underlines(&plan)).collect::<Vec<_>>();
-        let keep = t
-            .sheet
-            .glyphs
-            .iter()
-            .filter(|g| !set.contains(&g.show) && !g.blank());
+        // The installed letters can make runs readable that the page as it was does not give up: what is left alone is
+        // read from the page with the same fonts, and must agree with the first reading wherever that had it.
+        let widened = wide.is_some().then(|| sheet(before, &a, None)).transpose()?;
+        let base = widened.as_ref().unwrap_or(&t.sheet);
+        // The two readings may number shows and bars apart, so both go by the operator and the glyph a show begins at.
+        let key = |of: &Sheet, n: usize| of.shows.get(n).map_or_else(|| (usize::MAX, n - of.shows.len()), |s| (s.index, of.held[n].start));
+        let gone = set.iter().map(|n| key(&t.sheet, *n)).collect::<BTreeSet<_>>();
+        let left = |of: &Sheet, g: &Glyph| !gone.contains(&key(of, g.show)) && !g.blank();
+        if widened.is_some() {
+            let read = t.sheet.shows.iter().filter(|s| s.at.is_some() && s.parts.is_some()).map(|s| s.index).collect::<BTreeSet<_>>();
+            let first = t.sheet.glyphs.iter().filter(|g| left(&t.sheet, g));
+            let again = base.glyphs.iter().filter(|g| left(base, g) && (g.rule.is_some() || read.contains(&key(base, g.show).0)));
+            let seen = |of: &Sheet, g: &Glyph| (key(of, g.show), g.bytes.clone(), g.text.clone(), g.x, g.y);
+            if !first.map(|g| seen(&t.sheet, g)).eq(again.map(|g| seen(base, g))) {
+                return Err(failure("paragraph_readback", "Text beside the paragraph reads differently with the added letters."));
+            }
+        }
+        let keep = base.glyphs.iter().filter(|g| left(base, g));
         // Rows written in front of what was painted over the old ones come before the glyphs drawn after that point.
         let backed = *self.backed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let shown = t.sheet.shows.len();
-        let at = |g: &Glyph| t.sheet.shows.get(g.show).map_or_else(|| t.sheet.rules[g.show - shown].ops.start, |s| s.index);
+        let shown = base.shows.len();
+        let at = |g: &Glyph| base.shows.get(g.show).map_or_else(|| base.rules[g.show - shown].ops.start, |s| s.index);
         let (early, late): (Vec<&Glyph>, Vec<&Glyph>) = keep.partition(|g| backed.flatten().is_none_or(|cut| at(g) < cut));
         let (bars, expected): (Vec<&Glyph>, Vec<&Glyph>) = early.into_iter().chain(&added).chain(late).partition(|g| g.rule.is_some());
         let (drawn, found): (Vec<&Glyph>, Vec<&Glyph>) =
@@ -3981,10 +4485,11 @@ impl Mutation for FlowMutation {
                 "The bars of the formulas did not read back exactly.",
             ));
         }
-        let styles = &t.sheet.styles;
+        // A glyph kept from the other reading names a style of that reading.
+        let style = |g: &Glyph| if added.iter().any(|a| std::ptr::eq(a, g)) { &t.sheet.styles[g.style] } else { &base.styles[g.style] };
         if expected.len() != found.len()
             || expected.iter().zip(&found).any(|(e, f)| {
-                let (p, q) = (&styles[e.style], &new.styles[f.style]);
+                let (p, q) = (style(e), &new.styles[f.style]);
                 e.bytes != f.bytes
                     || e.text != f.text
                     || p.font != q.font
@@ -4169,11 +4674,13 @@ impl FlowMutation {
             frame[1] = frame[1].min(rect[1]);
             frame[3] = frame[3].max(rect[3]);
         }
+        for row in &plan.new {
+            frame[2] = frame[2].max(row.units.last().map_or(frame[2], |(u, x)| x + u.width()));
+        }
         // A row that grows on its left reaches out of the old frame there, and a formatted one anywhere.
         if t.anchor != Anchor::Left || self.format.is_some() {
             for row in &plan.new {
                 frame[0] = frame[0].min(row.units.first().map_or(frame[0], |u| u.1));
-                frame[2] = frame[2].max(row.units.last().map_or(frame[2], |(u, x)| x + u.width()));
                 if self.format.is_some() {
                     frame[3] = frame[3].max(row.y + t.size * 0.9);
                 }
@@ -4330,6 +4837,14 @@ mod tests {
         // A word wider than the room; and breaks all tied, so the first row would be over-full.
         assert!(rows(&[9., 50., 9.], &[false; 3], 40.).is_none());
         assert!(rows(&[20., 20., 20.], &[false, true, true], 45.).is_none());
+    }
+
+    #[test]
+    fn the_halves_of_a_parted_word_are_no_evidence_for_themselves() {
+        let row = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let words = whole_words([row("a backstop and Backstop-"), row("20"), row("ping the market"), row("ping-pong")].into_iter());
+        assert!(words.contains("backstop") && words.contains("market") && !words.contains("ping"));
+        assert!(splits(&words, "Backstop-", "ping"));
     }
 
     #[test]
@@ -4494,6 +5009,24 @@ mod tests {
     }
 
     #[test]
+    fn a_word_after_a_bold_one_is_bold_although_its_font_lacks_the_letter() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../dfv-pdf/tests/fixtures/pdftex_marks.pdf");
+        let before = Document::open(std::sync::Arc::new(std::fs::read(file).unwrap())).unwrap();
+        let bold = |d: &Document, first: &str| {
+            let s = sheet(d, &pdfcraft_model::pages(d).remove(0), None).unwrap();
+            s.glyphs.iter().filter(|g| bold_face(&s.faces[g.style]) && !g.blank()).filter(|g| g.text == first).count()
+        };
+        let target = find(&before, 0, 65., 68., None).unwrap();
+        let text = target.text();
+        assert_eq!(bold(&before, "T"), 0);
+        let command = json!({"new_text": text.replacen("page.", "page. Total", 1), "allow_growth": true});
+        let edit = FlowMutation::parse(target, command.as_object().unwrap()).unwrap();
+        let mut after = before.clone();
+        edit.apply(&mut after, None).unwrap().unwrap();
+        assert_eq!(bold(&after, "T"), 1, "{text}");
+    }
+
+    #[test]
     fn a_tex_font_has_no_space_to_type_and_a_word_font_has() {
         for (name, has) in [("pdftex_fractions.pdf", false), ("word_runs.pdf", true)] {
             let file = format!("{}/../dfv-pdf/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -4520,6 +5053,9 @@ mod tests {
         assert!(!unbroken(&unit("=", false), &unit("V(p,m)", false), false), "a row may end behind a relation");
         assert!(unbroken(&unit("∑", true), &x, false) && !unbroken(&unit(")", true), &x, false));
         assert!(behind_sign(&unit("≤", false)) && behind_sign(&unit("−", false)), "a dearer place to end a row");
+        let mut times = unit("industry×", false);
+        times.glyphs.last_mut().unwrap().text.clear();
+        assert!(behind_sign(&times), "a sign without readable text, at the end of its unit");
         assert!(!behind_sign(&x) && !behind_sign(&unit("−m)", false)) && !behind_sign(&unit("-", false)));
         assert!(unbroken(&unit("(1,", false), &x, true) && !unbroken(&unit("1,", false), &x, false));
     }
@@ -4546,6 +5082,101 @@ mod tests {
         assert!(at_break(Some(&breaks), 1, 9, 12));
         assert!(at_break(Some(&breaks), 2, 12, 12), "the last row ends with the text");
         assert!(!at_break(Some(&breaks), 1, 8, 12));
+    }
+
+    fn page_of(content: &str) -> Document {
+        crate::below_tests::open(&crate::below_tests::pdf_with_image(content, 2, &[0xff, 0x00]))
+    }
+
+    #[test]
+    fn rows_that_end_apart_with_equal_spaces_are_not_justified() {
+        assert!(ragged(&[300., 285., 299.], &[3., 3., 3.1], 300., 10.));
+        assert!(!ragged(&[300., 300., 300.], &[3., 4.5, 3.8], 300., 10.), "justified rows end together");
+        assert!(!ragged(&[300., 285., 299.], &[3., 4.5, 3.8], 300., 10.), "uneven spaces are stretched ones");
+        assert!(!ragged(&[324., 300., 300.], &[3., 3., 3.], 300., 10.), "a row sticks out, none falls short");
+        assert!(!ragged(&[300., 285.], &[3., 3.], 300., 10.), "two rows say too little");
+    }
+
+    #[test]
+    fn rows_centred_on_one_line_keep_their_centre() {
+        let title = "BT /F1 12 Tf 30 250 Td (Aaaa bbbb cccc dddd eeee ffff gggg) Tj 45 -14 Td (hhhh iiii jjjj kkkk) Tj ET\n";
+        let target = find(&page_of(title), 0, 40., 48., None).unwrap();
+        assert!(matches!(target.anchor, Anchor::Centre) && target.rows() == 2);
+    }
+
+    /// Rows `[x, y, text]` whose words are spread to end at x = 300.
+    fn spread_rows(rows: &[(f64, f64, &str)]) -> String {
+        rows.iter().map(|(x, y, text)| {
+            let space = (300. - x - 6. * text.len() as f64) / text.matches(' ').count() as f64;
+            format!("BT /F1 12 Tf {space:.4} Tw {x} {y} Td ({text}) Tj ET\n")
+        }).collect()
+    }
+    const FULL: [&str; 4] = ["aaaa bbbb cccc dddd eeee ffff gggg hhhh iii", "jjjj kkkk llll mmmm nnnn oooo pppp qqq", "rrrr ssss tttt uuuu vvvv wwww xxxx yyyy", "zzzz abab acac adad aeae afaf agag ahah"];
+
+    #[test]
+    fn a_full_last_row_that_stops_in_a_sentence_stays_full() {
+        let rows = |step: f64| spread_rows(&[(20., 250., FULL[0]), (20., 236., FULL[1]), (20., 222., FULL[2]), (20., 208. - step, FULL[3])]);
+        let before = page_of(&rows(0.));
+        let target = find(&before, 0, 22., 88., None).unwrap();
+        assert!(target.justified && target.open && target.rows() == 4);
+        let command = json!({"new_text": target.text().replace("ahah", "ah"), "allow_growth": false});
+        let edit = FlowMutation::parse(target, command.as_object().unwrap()).unwrap();
+        let plan = edit.plan(&before, &edit.page(&before).unwrap()).unwrap().unwrap();
+        let (last, x) = plan.new.last().unwrap().units.last().unwrap();
+        assert!((x + last.width() - 300.).abs() < 0.1, "ends at {}", x + last.width());
+        // A formula in a row, or a program that rounds, sets it a little lower: it is still the same paragraph.
+        assert_eq!(find(&page_of(&rows(2.)), 0, 22., 48., None).unwrap().rows(), 4);
+        assert_eq!(find(&page_of(&rows(8.)), 0, 22., 48., None).unwrap().rows(), 3);
+    }
+
+    #[test]
+    fn a_hanging_item_is_justified_by_its_own_rows_and_a_list_above_a_longer_row_is_none() {
+        let other = "BT /F1 12 Tf 60 160 Td (Next item) Tj ET\n";
+        let item = spread_rows(&[(20., 250., FULL[0]), (32., 236., FULL[1]), (32., 222., "rrrr ssss tttt uuuu vvvv wwww xxxx yy")]);
+        let content = format!("{item}BT /F1 12 Tf 32 208 Td (zzzz.) Tj ET\n{other}");
+        assert!(find(&page_of(&content), 0, 22., 48., None).unwrap().justified);
+        let list = ["All men want a.", "All men want b.", "All men want c.", "All men want d."].iter().enumerate();
+        let list = list.map(|(n, t)| format!("BT /F1 12 Tf 20 {} Td ({t}) Tj ET\n", 250 - 14 * n)).collect::<String>();
+        let content = format!("{list}BT /F1 12 Tf 20 194 Td (Six men want one of these and four men want) Tj 0 -14 Td (another.) Tj ET\n");
+        assert_eq!(find(&page_of(&content), 0, 22., 48., None).unwrap().rows(), 1);
+    }
+
+    #[test]
+    fn the_closest_row_of_a_paragraph_tells_how_close_its_words_may_stand() {
+        let rows = "BT /F1 12 Tf 14 TL 20 250 Td (aaaa bbbb cccc dddd eeee) Tj -1.2 Tw T* (aaaa bbbb cccc dddd ee ff) Tj ET\n";
+        let target = find(&page_of(rows), 0, 22., 48., None).unwrap();
+        assert!((target.narrowest_space() - 4.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_entry_set_off_from_the_next_entry_is_not_joined_to_it() {
+        let entries = "BT /F1 12 Tf 20 250 Td (Aaaa bbbb cccc dddd eeee ffff) Tj 0 -28 Td (Gggg hhhh iiii jjjj kkkk llll mmmm) Tj 0 -14 Td (oooo pppp) Tj ET\n";
+        assert_eq!(find(&page_of(entries), 0, 22., 48., None).unwrap().rows(), 1);
+    }
+
+    #[test]
+    fn a_cell_drawn_with_its_neighbour_by_one_operator_is_rewritten_alone() {
+        let before = page_of("BT /F1 12 Tf 20 250 Td [(Aaaa bbbb cccc) -2000 (Dddd eeee ffff)] TJ ET\n");
+        let target = find(&before, 0, 22., 48., None).unwrap();
+        assert_eq!(target.text(), "Aaaa bbbb cccc");
+        let command = json!({"new_text": "Aaaa bbbb", "allow_growth": false});
+        let edit = FlowMutation::parse(target, command.as_object().unwrap()).unwrap();
+        let mut staged = before.clone();
+        edit.apply(&mut staged, None).unwrap().unwrap();
+        // The check compares every other glyph, the neighbour's among them.
+        edit.check(&before, &crate::below_tests::reopen(&staged)).unwrap();
+    }
+
+    #[test]
+    fn a_tightly_set_row_still_parts_its_words() {
+        let tight = page_of("BT /F1 12 Tf 20 250 Td [(aaaaaaaaaa) -150 (bbbbbbbbbb) -150 (cccccccccc)] TJ ET\n");
+        assert_eq!(find(&tight, 0, 22., 48., None).unwrap().text(), "aaaaaaaaaa bbbbbbbbbb cccccccccc");
+    }
+
+    #[test]
+    fn the_second_row_of_a_list_item_stays_with_it() {
+        let list = "BT /F1 12 Tf 20 250 Td (1. Aaaa bbbb cccc dddd) Tj 13.34 -14 Td (eeee ffff) Tj -13.34 -14 Td (2. Gggg hhhh iiii) Tj ET\n";
+        assert_eq!(find(&page_of(list), 0, 40., 48., None).unwrap().rows(), 2);
     }
 
     #[test]

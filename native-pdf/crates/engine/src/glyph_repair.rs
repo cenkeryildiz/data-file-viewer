@@ -37,6 +37,8 @@ use std::collections::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
 const MAX_FONTS: usize = 64;
@@ -463,8 +465,8 @@ fn plans(
     document: &Document,
     page: &Page,
     control: Option<&ExecutionControl>,
-) -> Result<HashMap<String, (Vec<u8>, Plan)>, ErrorBody> {
-    let mut out: HashMap<String, (Vec<u8>, Plan)> = HashMap::new();
+) -> Result<HashMap<String, (Rc<Vec<u8>>, Plan)>, ErrorBody> {
+    let mut out: HashMap<String, (Rc<Vec<u8>>, Plan)> = HashMap::new();
     let mut ambiguous = HashSet::new();
     let Some(fonts) = font_entries(document, page, control)? else {
         return Ok(out);
@@ -490,17 +492,20 @@ fn plans(
         let program = descriptor
             .get(b"FontFile2")
             .map(|v| document.resolve(v));
-        let Some(Object::Stream(program)) = program.as_deref() else {
+        let Some(Object::Stream(stream)) = program.as_deref() else {
             continue;
         };
-        let Ok(program) = program.decoded_within(MAX_PROGRAM_BYTES) else {
+        let at = match descriptor.get(b"FontFile2") {
+            Some(Object::Ref(at)) => Some(*at),
+            _ => None,
+        };
+        let Some((digest, program)) = unpacked(document, at, stream) else {
             continue;
         };
         decoded += program.len();
         if decoded > MAX_DECODED_BYTES {
             return Ok(HashMap::new());
         }
-        let digest = crate::verify::digest(&program);
         if !eligible { ambiguous.insert(digest); continue; }
         let (to_unicode, unicode_digest) = match unicode_map(document, font, &mut decoded) {
             Ok(map) => map,
@@ -590,7 +595,8 @@ struct Record {
 }
 
 struct Trace<'a> {
-    wanted: &'a HashMap<String, (Vec<u8>, Plan)>,
+    /// Digest of each font to look for, and whether it is an identity font.
+    wanted: &'a HashMap<String, bool>,
     keys: HashMap<u128, Option<String>>,
     records: Vec<Record>,
     error: Option<ErrorBody>,
@@ -639,7 +645,7 @@ impl<'a> Device<'a> for Trace<'_> {
             wanted.contains_key(&digest).then_some(digest)
         });
         let Some(digest) = digest.clone() else { return };
-        let identity = wanted.get(&digest).is_some_and(|(_, p)| p.identity);
+        let identity = wanted.get(&digest) == Some(&true);
         let shown = match outline.as_unicode() {
             Some(BfString::Char(c)) => c.to_string(),
             Some(BfString::String(s)) => s,
@@ -691,18 +697,76 @@ fn bits(quad: &[[f32; 2]; 4]) -> [u32; 8] {
 
 thread_local! {
     /// The document last read, opened once for all its pages.
-    static OPEN: RefCell<Option<Rc<(Arc<Vec<u8>>, Pdf)>>> = const { RefCell::new(None) };
+    static OPEN: RefCell<Option<Opened>> = const { RefCell::new(None) };
+    /// The pages of the document last searched.
+    static PAGES: RefCell<Option<(Arc<Vec<u8>>, Rc<Vec<Page>>)>> = const { RefCell::new(None) };
+    /// The font programs of the document last read, unpacked, with their digests.
+    static PROGRAMS: RefCell<Programs> = RefCell::new(Programs::default());
     /// `Program::inert` by the content that decides it.
     static INERT: RefCell<HashMap<InertKey, bool>> = RefCell::new(HashMap::new());
 }
+#[derive(Default)]
+struct Programs {
+    bytes: Option<Arc<Vec<u8>>>,
+    by_ref: HashMap<pdfcraft_cos::ObjRef, (String, Rc<Vec<u8>>)>,
+    size: usize,
+}
 type InertKey = (String, Option<String>, Vec<u32>, bool, bool);
 
-fn opened(document: &Document) -> Option<Rc<(Arc<Vec<u8>>, Pdf)>> {
+/// The document's pages, listed once: a search asks for them at every page.
+pub fn pages(document: &Document) -> Rc<Vec<Page>> {
+    if document.is_modified() {
+        return Rc::new(pdfcraft_model::pages(document));
+    }
+    PAGES.with_borrow_mut(|slot| {
+        let bytes = document.bytes();
+        match slot {
+            Some((known, pages)) if Arc::ptr_eq(known, bytes) => Rc::clone(pages),
+            _ => {
+                let pages = Rc::new(pdfcraft_model::pages(document));
+                *slot = Some((Arc::clone(bytes), Rc::clone(&pages)));
+                pages
+            }
+        }
+    })
+}
+
+/// A font program and its digest. Pages share fonts, so one that is an object of its own is kept.
+fn unpacked(
+    document: &Document,
+    at: Option<pdfcraft_cos::ObjRef>,
+    stream: &pdfcraft_cos::Stream,
+) -> Option<(String, Rc<Vec<u8>>)> {
+    // An edited document still has the bytes it was opened from.
+    let at = at.filter(|_| !document.is_modified());
+    PROGRAMS.with_borrow_mut(|kept| {
+        let bytes = document.bytes();
+        if kept.bytes.as_ref().is_none_or(|b| !Arc::ptr_eq(b, bytes)) {
+            *kept = Programs { bytes: Some(Arc::clone(bytes)), ..Programs::default() };
+        }
+        if let Some(known) = at.and_then(|at| kept.by_ref.get(&at)) {
+            return Some(known.clone());
+        }
+        let program = Rc::new(stream.decoded_within(MAX_PROGRAM_BYTES).ok()?);
+        let found = (crate::verify::digest(&program), program);
+        if let Some(at) = at {
+            if kept.size + found.1.len() > MAX_DECODED_BYTES {
+                kept.by_ref.clear();
+                kept.size = 0;
+            }
+            kept.size += found.1.len();
+            kept.by_ref.insert(at, found.clone());
+        }
+        Some(found)
+    })
+}
+
+fn opened(document: &Document) -> Option<Opened> {
     OPEN.with_borrow_mut(|slot| {
         let bytes = document.bytes();
         if slot.as_ref().is_none_or(|o| !Arc::ptr_eq(&o.0, bytes)) {
             *slot = None; // the old document goes before the new one is read
-            *slot = Some(Rc::new((Arc::clone(bytes), Pdf::new(Arc::clone(bytes)).ok()?)));
+            *slot = Some(Arc::new((Arc::clone(bytes), Pdf::new(Arc::clone(bytes)).ok()?)));
         }
         slot.clone()
     })
@@ -725,25 +789,36 @@ fn inert(digest: &str, data: &[u8], plan: &Plan) -> bool {
     found
 }
 
-/// Repair the layer's glyph text for fonts with unexplained codes. Any non-cancellation
-/// failure leaves the reader's text exactly as it was.
-pub fn repair(
+type Opened = Arc<(Arc<Vec<u8>>, Pdf)>;
+type Wanted = HashMap<String, (Rc<Vec<u8>>, Plan)>;
+
+/// The fonts of a page whose glyphs may need repair.
+fn suspects(
     document: &Document,
     page: &Page,
-    index: usize,
-    text: Arc<PageText>,
     control: Option<&ExecutionControl>,
-) -> Result<Arc<PageText>, ErrorBody> {
+) -> Result<Wanted, ErrorBody> {
     let mut wanted = plans(document, page, control)?;
     wanted.retain(|digest, (data, plan)| !inert(digest, data, plan));
-    if wanted.is_empty() || (text.glyphs.is_empty() && !wanted.values().any(|(_, plan)| plan.identity)) {
-        return Ok(text);
-    }
-    let Some(open) = opened(document) else {
-        return Ok(text);
-    };
+    Ok(wanted)
+}
+
+/// Where a page shows glyphs of the suspect fonts.
+struct Traced {
+    records: Vec<Record>,
+    marked_seen: bool,
+    truncated: bool,
+}
+
+/// `None` when the page cannot be interpreted. Needs no `Document`, so it can run beside the lane.
+fn trace(
+    open: &Opened,
+    index: usize,
+    wanted: &HashMap<String, bool>,
+    control: Option<&ExecutionControl>,
+) -> Result<Option<Traced>, ErrorBody> {
     let Some(selected) = open.1.pages().get(index) else {
-        return Ok(text);
+        return Ok(None);
     };
     let (width, height) = selected.render_dimensions();
     let cache = InterpreterCache::new();
@@ -755,7 +830,7 @@ pub fn repair(
         InterpreterSettings::default(),
     );
     let mut trace = Trace {
-        wanted: &wanted,
+        wanted,
         keys: HashMap::new(),
         records: Vec::new(),
         error: None,
@@ -770,9 +845,90 @@ pub fn repair(
     if let Some(error) = trace.error.take() {
         return Err(error);
     }
-    if finished.is_err() {
+    Ok(finished.is_ok().then_some(Traced {
+        records: trace.records,
+        marked_seen: trace.marked_seen,
+        truncated: trace.truncated,
+    }))
+}
+
+fn identities(wanted: &Wanted) -> HashMap<String, bool> {
+    wanted
+        .iter()
+        .map(|(digest, (_, plan))| (digest.clone(), plan.identity))
+        .collect()
+}
+
+/// The trace of a page a search has not reached yet, on a thread of its own: it takes as long as
+/// reading the page's text. Dropping it stops and joins the thread.
+pub struct Ahead {
+    page: usize,
+    wanted: Wanted,
+    stop: ExecutionControl,
+    thread: Option<JoinHandle<Option<Traced>>>,
+}
+
+impl Ahead {
+    pub fn new(document: &Document, page: &Page, index: usize) -> Option<Self> {
+        let wanted = suspects(document, page, None).ok()?;
+        if wanted.is_empty() {
+            return None;
+        }
+        let (open, identities, stop) = (opened(document)?, identities(&wanted), ExecutionControl::default());
+        let control = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("search-trace".into())
+            .spawn(move || trace(&open, index, &identities, Some(&control)).ok().flatten())
+            .ok()?;
+        Some(Self { page: index, wanted, stop, thread: Some(thread) })
+    }
+
+    fn wait(mut self, control: Option<&ExecutionControl>) -> Result<(Wanted, Option<Traced>), ErrorBody> {
+        while self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            control.map_or(Ok(()), ExecutionControl::check)?;
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        let traced = self.thread.take().and_then(|t| t.join().ok()).flatten();
+        Ok((std::mem::take(&mut self.wanted), traced))
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.stop.cancel();
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Repair the layer's glyph text for fonts with unexplained codes. Any non-cancellation
+/// failure leaves the reader's text exactly as it was. `ahead` is this page's trace, if begun.
+pub fn repair(
+    document: &Document,
+    page: &Page,
+    index: usize,
+    text: Arc<PageText>,
+    ahead: Option<Ahead>,
+    control: Option<&ExecutionControl>,
+) -> Result<Arc<PageText>, ErrorBody> {
+    let (wanted, traced) = match ahead.filter(|ahead| ahead.page == index) {
+        Some(ahead) => ahead.wait(control)?,
+        None => (suspects(document, page, control)?, None),
+    };
+    if wanted.is_empty() || (text.glyphs.is_empty() && !wanted.values().any(|(_, plan)| plan.identity)) {
         return Ok(text);
     }
+    let traced = match traced {
+        Some(traced) => Some(traced),
+        None => match opened(document) {
+            Some(open) => trace(&open, index, &identities(&wanted), control)?,
+            None => None,
+        },
+    };
+    let Some(trace) = traced else {
+        return Ok(text);
+    };
     let mut by_quad: HashMap<[u32; 8], Vec<usize>> = HashMap::new();
     for (index, glyph) in text.glyphs.iter().enumerate() {
         by_quad.entry(bits(&glyph.quad)).or_default().push(index);
@@ -876,8 +1032,31 @@ mod tests {
         let page = pdfcraft_model::pages(&doc).remove(0);
         let raw = crate::render::extract_text(&doc,&mut None,0,None).unwrap();
         assert_eq!(raw.plain_text(), "A");
-        let repaired = repair(&doc,&page,0,raw,None).unwrap();
+        let repaired = repair(&doc,&page,0,raw.clone(),None,None).unwrap();
+        let ahead = Ahead::new(&doc,&page,0).expect("a font to trace");
+        assert_eq!(repair(&doc,&page,0,raw,Some(ahead),None).unwrap().plain_text(), repaired.plain_text());
         assert_eq!(repaired.plain_text(), "AZ");
+    }
+
+    #[test]
+    fn an_edited_document_is_not_answered_from_what_was_kept_of_the_opened_one() {
+        let mut doc = Document::new_empty();
+        let page = pdfcraft_organize::insert_blank_page(&mut doc, 0, 300., 300.).unwrap();
+        let font = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"first".to_vec())));
+        // A saved file leaves out what nothing refers to.
+        doc.update_dict(page, |p| p.set(b"PieceInfo".to_vec(), Object::Ref(font))).unwrap();
+        let saved = pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap();
+        let mut doc = Document::open(Arc::new(saved)).unwrap();
+        let read = |doc: &Document| {
+            let object = doc.get(font);
+            let Object::Stream(stream) = object.as_ref() else { panic!("no stream") };
+            unpacked(doc, Some(font), stream).unwrap().1.to_vec()
+        };
+        assert_eq!((read(&doc), pages(&doc).len()), (b"first".to_vec(), 1));
+        assert!(Rc::ptr_eq(&pages(&doc), &pages(&doc)), "kept while nothing changes");
+        pdfcraft_organize::insert_blank_page(&mut doc, 1, 300., 300.).unwrap();
+        doc.set(font, Object::Stream(Stream::from_raw(Dict::new(), b"second".to_vec())));
+        assert_eq!((read(&doc), pages(&doc).len()), (b"second".to_vec(), 2));
     }
 
     #[test]

@@ -117,6 +117,19 @@ pub(super) fn layout(
     if gap <= first.size * 0.2 || !leading.is_finite() {
         return Err(unsupported());
     }
+    // Words are set without the source's kerning, so a source row may measure a little over the column it stands in.
+    let kerned = if target.align == Align::Justify {
+        0.
+    } else {
+        target.block.rows.iter().enumerate().filter_map(|(n, row)| {
+            let words = target.lines[row[0]].text.split_whitespace().map(|w| {
+                let bytes = metrics.encode(w)?;
+                Some(metrics.codes(&bytes).into_iter().map(|(code, _)| metrics.width(code) * first.size).sum::<f64>())
+            }).collect::<Option<Vec<_>>>()?;
+            let natural = words.iter().sum::<f64>() + gap * words.len().saturating_sub(1) as f64;
+            Some(natural - width + if n == 0 { target.indent } else { 0. })
+        }).fold(0., f64::max).min(first.size * 0.15)
+    };
     let mut rows: Vec<Vec<(Object, f64)>> = vec![vec![]];
     let mut used = 0.;
     // shortcut: greedy wrapping without TeX hyphenation; upgrade when optimal TeX line breaks are required.
@@ -136,7 +149,7 @@ pub(super) fn layout(
             gap
         };
         let extra = if current.is_empty() { 0. } else { fit_gap };
-        if used + extra + advance > available + 0.01 && !current.is_empty() {
+        if used + extra + advance > available + kerned + 0.01 && !current.is_empty() {
             rows.push(vec![]);
             used = 0.;
         }

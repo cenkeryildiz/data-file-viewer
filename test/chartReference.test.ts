@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
-  huePalette,
+  seriesPalette,
   padValueRange,
   padTimeRange,
   evenBreaks,
@@ -28,20 +28,19 @@ const near = (actual: number, expected: number, what: string) =>
     `${what}: ${actual} vs R ${expected}`
   );
 
-test('hue palette equals scales::hue_pal() for 1 to 60 series', () => {
+test('series colours equal build_hue_color_map for 1 to 60 series', () => {
   assert.equal(reference.palette.length, 60);
-  for (let n = 1; n <= 60; n += 1) assert.deepEqual(huePalette(n), reference.palette[n - 1], `n = ${n}`);
+  for (let n = 1; n <= 60; n += 1) assert.deepEqual(seriesPalette(n), reference.palette[n - 1], `n = ${n}`);
 });
 
-test('a lone series is R salmon, not the old navy, and the palette depends on the count', () => {
-  assert.deepEqual(huePalette(1), ['#F8766D']);
-  assert.deepEqual(huePalette(2), ['#F8766D', '#00BFC4']);
-  assert.deepEqual(huePalette(3), ['#F8766D', '#00BA38', '#619CFF']);
-  assert.notEqual(huePalette(3)[1], huePalette(4)[1]);
+test('a series keeps its colour as others are added, up to 12', () => {
+  const twelve = seriesPalette(12);
+  assert.equal(new Set(twelve).size, 12);
+  for (let n = 1; n < 12; n += 1) assert.deepEqual(seriesPalette(n), twelve.slice(0, n));
 });
 
-test('hue palette refuses a count that is not a positive integer', () => {
-  for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) assert.deepEqual(huePalette(bad), []);
+test('the palette refuses a count that is not a positive integer', () => {
+  for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) assert.deepEqual(seriesPalette(bad), []);
 });
 
 test('y axis padding matches compute_echarts_y_range, including the degenerate cases', () => {

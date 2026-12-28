@@ -334,8 +334,6 @@ body[class*="vscode-"] #properties .properties-actions button {
 body[class*="vscode-"] #properties .properties-actions button:hover { background: var(--btn2-hover); }
 body[class*="vscode-"] #properties .properties-actions button:last-child { background: var(--accent); color: var(--on-accent); }
 body[class*="vscode-"] #properties .properties-actions button:last-child:hover { background: var(--accent-dk); }
-body[class*="vscode-"] #properties .ipgrow { line-height: 1.45; }
-body[class*="vscode-"] #properties .ipgrow input { flex-shrink: 0; }
 
 /* A plain focus edge around real PDF geometry. */
 body[class*="vscode-"] .inplace { border-radius: 0; box-shadow: 0 0 0 1px var(--accent-line); }

@@ -442,6 +442,9 @@ main{flex:1 1 auto; display:flex; min-height:0; position:relative}
   background:rgb(var(--overlay-rgb) / .34); mix-blend-mode:multiply;
 }
 
+/* A highlight just made, until the page's own picture of it is up. */
+.markband{position:absolute; pointer-events:none; mix-blend-mode:multiply}
+
 /* ----------------------------- mark-up controls -----------------------------
 
    In the toolbar beside Edit Text, not in a bar that appears over the
@@ -534,8 +537,8 @@ main{flex:1 1 auto; display:flex; min-height:0; position:relative}
 .ipwas{opacity:.85}
 .iplines{font-variant-numeric:tabular-nums}
 .iplines.warn{color:var(--inverse-warn)}
-.ipgrow{display:flex; align-items:center; gap:var(--space-1); cursor:pointer}
-.ipgrow.hidden{display:none}
+.ipfit{display:flex; align-items:center; gap:var(--space-1); cursor:pointer}
+.ipfit.hidden{display:none}
 /* Wraps rather than running off a narrow window; placeBar keeps it on screen. */
 .ipbar{flex-wrap:wrap; max-width:calc(100vw - 32px)}
 .ipstatus{max-width:32em; overflow:hidden; text-overflow:ellipsis}
@@ -814,7 +817,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 #properties .fxpair {min-width:0; flex-wrap:wrap}
 #properties .fxpair figure {max-width:100%}
 #properties .fxpair img {max-width:100%; height:auto}
-#properties .ipgrow {white-space:normal; align-items:flex-start}
 .sr-only {position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0}
 
 #draft-recovery {width:min(650px,92vw); max-height:85vh; overflow:auto; color:var(--ink); background:var(--chrome); border:1px solid var(--line); border-radius:8px}

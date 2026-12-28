@@ -491,6 +491,10 @@ impl IndexCache {
         }
         found
     }
+    /// Whether a page is kept, without counting as a use of it.
+    pub fn holds(&self, owner: &str, revision: u64, page: usize) -> bool {
+        self.lru().map.contains_key(&(owner.to_owned(), revision, page))
+    }
     pub fn put(&self, owner: &str, revision: u64, page: usize, index: Arc<PageIndex>) {
         let mut lru = self.lru();
         let bytes = index.bytes();

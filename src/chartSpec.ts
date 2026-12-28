@@ -283,10 +283,20 @@ export function seriesShape(mode: ChartMode, colour: string): SeriesShape {
   };
 }
 
+/** helpers_core.R's PLOT_COLOURS, the report palette: the n-th series always gets the n-th colour. */
+const PLOT_COLOURS = [
+  '#07076c', '#9b2226', '#277c71', '#b67a15', '#7057a3', '#397ca8',
+  '#cf7353', '#65783c', '#9d5a80', '#545454', '#a59b30', '#598d89',
+];
+
+/** The colour of each of `count` series, as helpers_core.R's build_hue_color_map assigns them. */
+export function seriesPalette(count: number): string[] {
+  return Number.isInteger(count) && count >= 1 && count <= PLOT_COLOURS.length ? PLOT_COLOURS.slice(0, count) : huePalette(count);
+}
+
 /**
- * The colour of each of `count` series -- `scales::hue_pal()(count)`, which is
- * what helpers_core.R's build_hue_color_map hands every chart (a lone series is
- * "#F8766D", not a fixed navy).
+ * `scales::hue_pal()(count)`, which the R scripts fall back to when there are
+ * more series than PLOT_COLOURS has colours.
  *
  * The palette is a function of the series COUNT, not a list indexed by series:
  * two series are salmon and teal, three are salmon, green and blue. Hues are
@@ -300,7 +310,7 @@ export function seriesShape(mode: ChartMode, colour: string): SeriesShape {
  * and the two disagree by one level on some channels. Pinned against R-generated
  * colours for 1..60 series in test/chartReference.test.ts.
  */
-export function huePalette(count: number): string[] {
+function huePalette(count: number): string[] {
   if (!Number.isInteger(count) || count < 1) return [];
   const [wx, wy, wz] = [95.04285, 100, 108.89004];
   const denominator = wx + 15 * wy + 3 * wz;

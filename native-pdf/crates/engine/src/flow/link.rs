@@ -96,6 +96,8 @@ pub(crate) fn record(document: &mut Document, page: usize, gone: &[[f64; 3]], ro
             fmt: None,
             hints: vec![],
             link: None,
+            // A writer that sets the rows anew here sets them at their original size.
+            fit: t.fit.filter(|_| writer.fit.is_none()),
         });
         memo.hints = memo.hints.into_iter().chain(t.hints.union(hints).cloned()).collect::<BTreeSet<_>>().into_iter().take(MAX_HINTS).collect();
         memo.link = link;
@@ -236,7 +238,7 @@ pub(crate) struct Part {
 impl FlowMutation {
     /// A writer for a paragraph's rows as they are.
     pub(crate) fn idle(target: Paragraph) -> Self {
-        Self { target, source: String::new(), hints: Default::default(), grow: true, preview: false, format: None, offer: false, near: Default::default(), room_made: true, backed: Default::default(), split: None, letters: Default::default() }
+        Self { target, source: String::new(), hints: Default::default(), grow: true, preview: false, format: None, offer: false, near: Default::default(), room_made: true, backed: Default::default(), split: None, letters: Default::default(), fit: None }
     }
 
     /// Every row of the paragraph as it would be set; refused for what cannot cross pages.
@@ -278,7 +280,7 @@ impl FlowMutation {
         let t = &self.target;
         let page = self.page(document)?;
         self.plain(t.units.iter(), false)?;
-        let all = Plan { old: (0..t.lines.len()).collect(), new: vec![], rows: 0, fmt: None, after: 0. };
+        let all = Plan { old: (0..t.lines.len()).collect(), new: vec![], rows: 0, fmt: None, after: 0., fit: None };
         let set = self.shows(&all)?;
         if set.iter().any(|n| t.sheet.shows.get(*n).is_none_or(|s| blended(document, &page, &s.ext))) {
             return Err(unsupported());
@@ -296,7 +298,7 @@ impl FlowMutation {
     /// `rows`, where they stand, as content for `page`.
     pub(crate) fn drawn_rows(&self, document: &Document, page: &Page, rows: &[Row]) -> Result<Tail, ErrorBody> {
         let new = rows.iter().map(|r| r.at(r.y()).0).collect::<Vec<_>>();
-        self.drawn(document, page, Plan { old: vec![], rows: new.len(), new, fmt: None, after: 0. })
+        self.drawn(document, page, Plan { old: vec![], rows: new.len(), new, fmt: None, after: 0., fit: None })
     }
 
     /// The words split between rows that the next reading must know about.

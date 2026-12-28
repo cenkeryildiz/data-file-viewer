@@ -5,7 +5,7 @@
 //! /Encoding /Differences for them, and /ToUnicode lines. The original font objects stay. The glyphs
 //! come from the original face when it is installed, else from a matching installed face
 //! (`donor_program`), for the missing characters only.
-use crate::extend::{resolved, used};
+use crate::extend::resolved;
 use crate::extend_tables::GLYPHS;
 use crate::fallback::{font_dict, fonts, refused};
 use crate::local_fonts::{self, Entry};
@@ -14,9 +14,12 @@ use pdfcraft_cos::{Dict, Document, Object, Stream};
 use pdfcraft_fonts::{embedding, pdf::Metrics};
 use pdfcraft_model::Page;
 use skrifa::{FontRef, MetadataProvider};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 #[path = "subset_type1.rs"]
 mod type1;
+pub(crate) use type1::page_codes;
 #[path = "subset_cff.rs"]
 mod cff;
 #[path = "subset_cid.rs"]
@@ -432,19 +435,83 @@ fn extend_program(subset: &[u8], full: &[u8], chars: &[char], donor: bool) -> Op
 
 /// A donor face may differ from the source by at most this fraction in mean advance and in x-height
 /// over the characters both draw (6% of a 5 pt x-height is 0.3 pt, below what reads as another face).
-/// Bold/italic and serif/mono class must also agree, which keeps stem weight within one weight step.
+/// Bold/italic and serif/mono class must also agree.
 const FIT: f64 = 0.06;
+/// Ink per letter area, donor to source, that still reads as one weight. Light and Regular both count as "not bold", so
+/// the class alone would set heavy letters among thin ones.
+const SAME_WEIGHT: std::ops::RangeInclusive<f64> = 0.75..=1.33;
 /// How far a face may differ when the person is shown it and asked first.
 pub(crate) const NEAR: f64 = 0.3;
 /// Lowercase letters without ascender or descender, whose top is the x-height.
 const X_HEIGHT: &str = "acemnorsuvwxz";
-/// Donors read per edit (same family first); shortcut: later files are not looked at, raise it if a
-/// real font folder hides the right face behind sixteen unsuitable ones.
+/// Donors read per edit, taken nearest in proportions first (`nearest_first`); shortcut: a face that only its stroke
+/// weight sets apart is not looked for beyond these.
 const MAX_DONORS: usize = 16;
 
-/// Donor/source ratios of advance and x-height over the characters both outline, or `None` when the
+/// What ranks a local face as a donor: advance and top of each ASCII letter and digit, in em.
+struct Shape {
+    upem: u16,
+    glyf: bool,
+    letters: BTreeMap<char, (f64, f64)>,
+}
+
+fn top(path: &[skrifa::raw::model::pen::PathElement]) -> f64 {
+    use skrifa::raw::model::pen::PathElement as E;
+    path.iter().filter_map(|e| match *e {
+        E::MoveTo { y, .. } | E::LineTo { y, .. } | E::QuadTo { y, .. } | E::CurveTo { y, .. } => Some(f64::from(y)),
+        E::Close => None,
+    }).fold(0., f64::max)
+}
+
+/// Read once per process and file: every installed face of a class is ranked on each edit.
+fn shape(entry: &Entry) -> Option<Arc<Shape>> {
+    static CACHE: LazyLock<Mutex<HashMap<PathBuf, Option<Arc<Shape>>>>> = LazyLock::new(Mutex::default);
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.entry(entry.path.clone()).or_insert_with(|| {
+        let bytes = local_fonts::read(entry)?;
+        let font = FontRef::new(&bytes).ok()?;
+        let upem = skrifa::raw::TableProvider::head(&font).ok()?.units_per_em();
+        let letters = ('0'..='9').chain('A'..='Z').chain('a'..='z')
+            .filter_map(|c| outline::donor_glyph(&font, 1000, c).map(|(path, width)| (c, (f64::from(width) / 1000., top(&path) / 1000.))))
+            .collect();
+        Some(Arc::new(Shape { upem, glyf: skrifa::raw::TableProvider::glyf(&font).is_ok(), letters }))
+    }).clone()
+}
+
+/// Puts the donors in the order they are worth reading: the source's own family, then nearest in the advance and x-height
+/// of the letters `own` (character, advance, top, in em). `resize` ranks a face that will be brought to size by its shape.
+fn nearest_first(candidates: &mut Vec<&Entry>, own: &[(char, f64, f64)], related: &dyn Fn(&Entry) -> bool, resize: bool) {
+    let off = |entry: &Entry| -> (bool, f64) {
+        let Some(shape) = shape(entry) else { return (false, f64::INFINITY) };
+        let (mut widths, mut small, mut large) = ([0.; 2], [0.; 2], [0.; 2]);
+        for (c, width, height) in own {
+            let Some(theirs) = shape.letters.get(c) else { continue };
+            widths = [widths[0] + width, widths[1] + theirs.0];
+            if X_HEIGHT.contains(*c) {
+                small = [small[0] + height, small[1] + theirs.1];
+            } else if c.is_ascii_uppercase() {
+                large = [large[0] + height, large[1] + theirs.1];
+            }
+        }
+        let heights = if small[0] > 0. { small } else { large };
+        if widths[0] <= 0. || heights[0] <= 0. {
+            return (false, f64::INFINITY);
+        }
+        let (width, height) = (widths[1] / widths[0], heights[1] / heights[0]);
+        let off = (width - 1.).abs().max((height - 1.).abs());
+        if resize && off > FIT && (height - 1.).abs() <= outline::RESIZE { (true, (width / height - 1.).abs()) } else { (false, off) }
+    };
+    let mut ranked: Vec<((bool, bool, f64), &Entry)> = candidates.iter().map(|e| {
+        let (resized, off) = off(e);
+        ((!related(e), resized, off), *e)
+    }).collect();
+    ranked.sort_by(|a, b| (a.0.0, a.0.1).cmp(&(b.0.0, b.0.1)).then(a.0.2.total_cmp(&b.0.2)));
+    *candidates = ranked.into_iter().map(|r| r.1).collect();
+}
+
+/// Donor/source ratios of advance, x-height and stroke weight over the characters both outline, or `None` when the
 /// donor is not a plain TrueType of the same units per em or they share no measurable character.
-fn donor_fit(subset: &[u8], donor: &[u8]) -> Option<(f64, f64)> {
+fn donor_fit(subset: &[u8], donor: &[u8]) -> Option<(f64, f64, f64)> {
     let (st, dt) = (split(subset)?, split(donor)?);
     if u16at(st.get(b"head")?, 18)? != u16at(dt.get(b"head")?, 18)? {
         return None;
@@ -453,7 +520,8 @@ fn donor_fit(subset: &[u8], donor: &[u8]) -> Option<(f64, f64)> {
     let (gs, gd) = (st.get(b"glyf")?, dt.get(b"glyf")?);
     let (sf, df) = (FontRef::new(subset).ok()?, FontRef::new(donor).ok()?);
     let top = |g: &[u8]| u16at(g, 8).map(|v| f64::from(v as i16));
-    let (mut sw, mut dw, mut sx, mut dx) = (0., 0., 0., 0.);
+    let (mut sw, mut dw, mut sx, mut dx, mut si, mut di) = (0., 0., 0., 0., 0., 0.);
+    let upem = i32::from(u16at(st.get(b"head")?, 18)?);
     for (u, g) in sf.charmap().mappings() {
         let (Some(c), Some(theirs)) = (char::from_u32(u), char::from_u32(u).and_then(|c| df.charmap().map(c))) else { continue };
         let g = g.to_u32() as usize;
@@ -463,11 +531,14 @@ fn donor_fit(subset: &[u8], donor: &[u8]) -> Option<(f64, f64)> {
         }
         sw += f64::from(metric(&st, g)?.0);
         dw += f64::from(metric(&dt, theirs.to_u32() as usize)?.0);
+        if let (Some(ours), Some(theirs)) = (outline::donor_glyph(&sf, upem, c), outline::donor_glyph(&df, upem, c)) {
+            (si, di) = (si + outline::ink(&ours.0), di + outline::ink(&theirs.0));
+        }
         if X_HEIGHT.contains(c) {
             (sx, dx) = (sx + top(own)?, dx + top(other)?);
         }
     }
-    (sw > 0. && sx > 0. && dx > 0.).then(|| (dw / sw, dx / sx))
+    (sw > 0. && sx > 0. && dx > 0. && si > 0.).then(|| (dw / sw, dx / sx, di / si / (dw / sw * dx / sx)))
 }
 
 /// Glyphs for `missing` from an installed face that matches the source: the same family where one
@@ -492,46 +563,64 @@ fn donor_program(
                 && (own(e) || (e.mono == class.mono && (class.mono || e.serif == Some(class.serif))))
         })
         .collect();
-    candidates.sort_by_key(|e| !own(e));
+    let letters = donor_letters(subset);
+    let upem = split(subset).and_then(|t| u16at(t.get(b"head")?, 18));
+    candidates.retain(|e| shape(e).is_some_and(|s| s.glyf && Some(s.upem) == upem));
+    nearest_first(&mut candidates, &letters, &own, false);
     let text: String = missing.iter().collect();
-    let (mut best, mut nearest): (Option<(bool, f64, Vec<u8>)>, Option<(f64, f64, String)>) = (None, None);
+    let mut nearest: Option<(f64, f64, f64, String)> = None;
+    let mut fitted = false;
     for entry in candidates.into_iter().take(MAX_DONORS) {
         let Some(bytes) = local_fonts::read(entry) else { continue };
         let open = FontRef::new(&bytes).ok().filter(|_| embedding::validate(&bytes).is_ok() && embedding::covers(&bytes, &text));
         // fsType bit 8 forbids subsetting, which taking glyphs from the face is.
         let allowed = open.as_ref().is_some_and(|f| !skrifa::raw::TableProvider::os2(f).is_ok_and(|t| t.fs_type() & 0x0100 != 0));
-        let Some((width, height)) = allowed.then(|| donor_fit(subset, &bytes)).flatten() else { continue };
+        let Some((width, height, weight)) = allowed.then(|| donor_fit(subset, &bytes)).flatten() else { continue };
         let off = (width - 1.).abs().max((height - 1.).abs());
-        if off > limit {
+        if off > limit || !SAME_WEIGHT.contains(&weight) {
             if nearest.as_ref().is_none_or(|n| off < (n.0 - 1.).abs().max((n.1 - 1.).abs())) {
-                nearest = Some((width, height, entry.family.clone()));
+                nearest = Some((width, height, weight, entry.family.clone()));
             }
             continue;
         }
-        let rank = (!own(entry), off);
-        if best.as_ref().is_none_or(|b| rank < (b.0, b.1)) {
-            best = Some((rank.0, rank.1, bytes));
+        // The candidates come nearest first: the first that fits and can be built is taken.
+        if let Some(built) = extend_program(subset, &bytes, missing, true) {
+            return Ok(Some(built));
         }
-    }
-    // shortcut: only the best fitting face is built; if it cannot be extended (composites of
-    // composites, too many characters) the next one is not tried.
-    if let Some((_, _, bytes)) = best {
-        return Ok(extend_program(subset, &bytes, missing, true));
+        fitted = true;
     }
     match nearest {
-        Some((width, height, face)) => Err(unlike(&face, width, height, missing)),
-        None => Ok(None),
+        Some((width, height, weight, face)) if !fitted => Err(unlike(&face, [width, height, weight], missing)),
+        _ => Ok(None),
     }
 }
 
-fn unlike(face: &str, width: f64, height: f64, missing: &[char]) -> ErrorBody {
+/// The subset's ASCII letters and digits as `nearest_first` compares them.
+fn donor_letters(subset: &[u8]) -> Vec<(char, f64, f64)> {
+    let read = || -> Option<Vec<(char, f64, f64)>> {
+        let tables = split(subset)?;
+        let (loca, glyf) = (offsets(&tables)?, tables.get(b"glyf")?);
+        let upem = f64::from(u16at(tables.get(b"head")?, 18)?);
+        let font = FontRef::new(subset).ok()?;
+        Some(font.charmap().mappings().filter_map(|(u, g)| {
+            let c = char::from_u32(u).filter(char::is_ascii_alphanumeric)?;
+            let g = g.to_u32() as usize;
+            let data = glyph(&loca, glyf, g).filter(|d| d.len() >= 10)?;
+            Some((c, f64::from(metric(&tables, g)?.0) / upem, f64::from(u16at(data, 8)? as i16) / upem))
+        }).collect())
+    };
+    read().unwrap_or_default()
+}
+
+fn unlike(face: &str, [width, height, weight]: [f64; 3], missing: &[char]) -> ErrorBody {
     refused(
         "fallback_visibly_different",
-        "An installed font has the missing characters but would look different from this text (width or x-height off by more than 6%); nothing was changed.",
+        "An installed font has the missing characters but would look different from this text (its width, x-height or stroke thickness is too far off); nothing was changed.",
     )
     .detail("donor", serde_json::json!(face))
     .detail("width_ratio", serde_json::json!((width * 1000.).round() / 1000.))
     .detail("x_height_ratio", serde_json::json!((height * 1000.).round() / 1000.))
+    .detail("weight_ratio", serde_json::json!((weight * 1000.).round() / 1000.))
     .detail("missing", serde_json::json!(missing))
 }
 
@@ -728,14 +817,15 @@ impl Embedded {
         };
         let (program, widths) = built;
         let taken: Vec<i64> = differences.iter().filter_map(|o| if let Object::Int(n) = o { Some(*n) } else { None }).collect();
+        let drawn = crate::extend::drawn_codes(document, page, resource);
         let mut spare = FREE
             .into_iter()
             .chain((1u8..32).filter(|c| !matches!(c, 9 | 10 | 13)))
-            .filter(|c| !taken.contains(&i64::from(*c)) && metrics.text_of(u32::from(*c)).is_none() && !used(document, page, *c));
+            .filter(|c| !taken.contains(&i64::from(*c)) && metrics.text_of(u32::from(*c)).is_none() && !drawn(*c));
         let mut added: Vec<Added> = Vec::new();
         for (c, width) in missing.into_iter().zip(widths) {
             let known = (32u8..=255).find(|code| {
-                !added.iter().any(|a| a.code == u16::from(*code)) && (c != '€' || *code != 0xDB || !crate::fallback::mac_currency(document, &font, &metrics)) && metrics.text_of(u32::from(*code)).is_some_and(|t| t == c.to_string())
+                !added.iter().any(|a| a.code == u16::from(*code)) && (c != '€' || *code != 0xDB || encoding != b"MacRomanEncoding") && metrics.text_of(u32::from(*code)).is_some_and(|t| t == c.to_string())
             });
             let (code, fresh) = match known.map(|k| (k, false)).or_else(|| spare.next().map(|k| (k, true))) {
                 Some(found) => found,
@@ -785,13 +875,42 @@ impl Embedded {
         font.set(b"FirstChar".to_vec(), Object::Int(low));
         font.set(b"LastChar".to_vec(), Object::Int(high));
         font.set(b"Widths".to_vec(), Object::Array(widths));
-        if self.added.iter().any(|a| a.fresh) {
+        // A /Differences without a base lists every code the page may draw (`absent_from_subset` reads it so): a letter
+        // that only the program's own encoding named is listed too.
+        let listed = resolved_dict(document, &font).filter(|d| !d.contains(b"BaseEncoding")).and_then(|d| match resolved(document, &d, b"Differences") {
+            Some(Object::Array(items)) => Some(items),
+            _ => None,
+        });
+        let unlisted = |a: &Added| {
+            listed.as_ref().is_some_and(|items| {
+                let mut code = 0;
+                !items.iter().any(|o| match o {
+                    Object::Int(n) => {
+                        code = *n;
+                        false
+                    }
+                    _ => {
+                        code += 1;
+                        code - 1 == i64::from(a.code)
+                    }
+                })
+            })
+        };
+        let written: Vec<&Added> = self.added.iter().filter(|a| a.fresh || unlisted(a)).collect();
+        if !written.is_empty() {
             let mut encoding = resolved_dict(document, &font)?;
             let mut items = match resolved(document, &encoding, b"Differences") {
                 Some(Object::Array(items)) => items,
                 _ => self.builtin.iter().flat_map(|(code, name)| [Object::Int(i64::from(*code)), Object::name(name)]).collect(),
             };
-            for a in self.added.iter().filter(|a| a.fresh) {
+            // Mac OS puts the euro where a PDF draws the currency sign: saying so leaves the new code the only euro.
+            if self.added.iter().any(|a| a.c == '€' && a.fresh)
+                && base_encoding(document, &font).is_some_and(|base| base == b"MacRomanEncoding")
+                && !items.iter().any(|o| matches!(o, Object::Int(0xDB)))
+            {
+                items.extend([Object::Int(0xDB), Object::name("currency")]);
+            }
+            for a in written {
                 items.extend([Object::Int(i64::from(a.code)), Object::name(&a.name)]);
             }
             encoding.set(b"Type".to_vec(), Object::name("Encoding"));
@@ -931,7 +1050,7 @@ impl Embedded {
 }
 
 /// The installed face a font name means: its PostScript name, or Windows' `Family` / `Family,BoldItalic`.
-fn installed<'a>(entries: &'a [Entry], base_font: &str) -> Option<&'a Entry> {
+pub(crate) fn installed<'a>(entries: &'a [Entry], base_font: &str) -> Option<&'a Entry> {
     let key = embedding::face_key(base_font);
     let name = base_font.rsplit('+').next().unwrap_or(base_font);
     let (family, style) = name.split_once(',').unwrap_or((name, ""));
@@ -1046,6 +1165,26 @@ mod tests {
     use super::*;
     use crate::fallback;
     use std::sync::Arc;
+
+    /// Path order would read the narrow face first; proportions put it last.
+    #[test]
+    fn donors_are_read_nearest_in_proportions_first() {
+        let dir = Dir::new("ranked");
+        let narrow = patched(|t| {
+            let hmtx = t.get_mut(b"hmtx").unwrap();
+            for at in (0..hmtx.len() - 3).step_by(4) {
+                let advance = u16at(hmtx, at).unwrap() * 4 / 5;
+                put16(hmtx, at, advance);
+            }
+        });
+        dir.put("A-Narrow.ttf", &narrow);
+        dir.put("B-Same.ttf", INTER);
+        let entries = local_fonts::scan(std::slice::from_ref(&dir.0));
+        let own = donor_letters(&subset(&['H', 'a', 'm', 'o', 'n']));
+        let mut candidates: Vec<&Entry> = entries.iter().collect();
+        nearest_first(&mut candidates, &own, &|_| false, false);
+        assert!(candidates[0].path.ends_with("B-Same.ttf"));
+    }
 
     fn document() -> Document {
         Document::open(Arc::new(include_bytes!("../../dfv-pdf/tests/fixtures/own_font_paragraph.pdf").to_vec())).unwrap()

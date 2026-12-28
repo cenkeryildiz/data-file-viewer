@@ -7,7 +7,7 @@
 use crate::{
     drawing,
     fallback::refused,
-    form_copy::{self, FormCopy, cm_op, numbers, real},
+    form_copy::{self, FormCopy, cm_op, numbers, real, same_dict},
     transaction::{Mutation, Staged},
     verify::AllowedChanges,
 };
@@ -36,9 +36,7 @@ fn bad() -> ErrorBody {
 fn page(doc: &Document, n: usize) -> Result<Page, ErrorBody> {
     let pages = pdfcraft_model::pages(doc);
     let p = pages.get(n).ok_or_else(bad)?;
-    if pages.iter().filter(|other| other.obj == p.obj).count() != 1
-        || p.rotation(doc) != 0
-        || p.user_unit(doc) != 1.0
+    if pages.iter().filter(|other| other.obj == p.obj).count() != 1 || p.user_unit(doc) != 1.0
     {
         return Err(bad());
     }
@@ -374,6 +372,16 @@ fn walk(
                 }
                 (bb, open, wclip) = (EMPTY, false, false);
             }
+            // An inline picture is one operator: placed, moved and removed like a drawn one.
+            b"BI" if op.inline.is_some() => {
+                if painted || leaf.is_some() {
+                    return Err(bad());
+                }
+                let seen = ctm.bbox([0., 0., 1., 1.]);
+                let own = clip.map_or(Some(seen), |c| inter(seen, c)).ok_or_else(bad)?;
+                leaf = Some(Found::Mark(Shape::Image, own));
+                done = true;
+            }
             b"Do" => {
                 if painted || leaf.is_some() || op.operands.len() != 1 {
                     return Err(bad());
@@ -564,7 +572,7 @@ fn scan(
                 }
             }
             b"Q" => st = stack.pop().ok_or_else(bad)?,
-            b"Do" if usable => {
+            b"Do" | b"BI" if usable => {
                 // Drawn beside other things in its group: the one operator gets a group of its own.
                 let own = vec![Op::new("q", vec![]), op.clone(), Op::new("Q", vec![])];
                 if ortho(&st.ctm) && let Ok(found) = walk(&own, st.ctm, &xo, doc, nested, &mut budget) {
@@ -643,7 +651,8 @@ fn item(p: Placed, page: Rect, scope: Option<usize>) -> Option<Item> {
     let limit = [l[0].min(bounds[0]), l[1].min(bounds[1]), l[2].max(bounds[2]), l[3].max(bounds[3])];
     let sliver = l.iter().zip(&limit).all(|(a, b)| (a - b).abs() <= SLIVER);
     // A drawing takes its line width from around it, and a page-wide one is the background.
-    let free = scope.is_none() && !p.marked && !p.state.stated && (image || !p.state.coloured) && !p.ops.iter().any(tag_mark);
+    let stencil = p.ops.iter().filter_map(|o| o.inline.as_ref()).any(|(d, _)| [b"IM".as_slice(), b"ImageMask"].iter().any(|k| d.get(k).is_some()));
+    let free = scope.is_none() && !p.marked && !p.state.stated && (image && !stencil || !p.state.coloured) && !p.ops.iter().any(tag_mark);
     (sliver && (image || !p.state.stated && area(bounds) < 0.9 * area(page))).then(|| Item {
         scope,
         bytes: p.bytes,
@@ -927,6 +936,12 @@ impl Mutation for Edit {
         let cmd = &self.command;
         let arg = |k: &str| cmd.get(k).unwrap_or(&Value::Null);
         let action = arg("action").as_str().ok_or_else(bad)?;
+        // On a turned page "left", "flip across" and a new picture's upright would mean another side.
+        if p.rotation(doc) != 0
+            && (matches!(action, "insert" | "align") || [arg("flip_h"), arg("flip_v")].iter().any(|v| v.as_bool() == Some(true)))
+        {
+            return Err(bad());
+        }
         let mut res = dictionary(doc, &p.dict, b"Resources")?;
         let source = inv.pieces.data();
         let index = if action == "insert" {
@@ -964,7 +979,7 @@ impl Mutation for Edit {
             target.set(b"XObject".to_vec(), Object::Dict(xo));
             let draw = Op::new("Do", vec![Object::name(&name)]);
             if old.is_some() {
-                *ops.iter_mut().find(|o| o.is("Do")).ok_or_else(bad)? = draw;
+                *ops.iter_mut().find(|o| o.is("Do") || o.is("BI")).ok_or_else(bad)? = draw;
             } else {
                 let to = fit(natural, drawing::rect(doc, &p, arg("rect"))?, stretch);
                 ops = vec![
@@ -1067,7 +1082,9 @@ impl Mutation for Edit {
             let space = if destination.is_some() { Matrix::IDENTITY } else { outer };
             mark_bounds(&ops, space, &xo, doc, scope.is_some())?
         };
-        if !within(after, p.crop(doc)) || old.is_some_and(|o| !within(after, o.limit)) {
+        // A picture that already bleeds off the page may stay or be removed; nothing is pushed further out.
+        let room = hull(Some(p.crop(doc)), old.map(|_| before)).ok_or_else(bad)?;
+        if !within(after, room) || old.is_some_and(|o| !within(after, o.limit)) {
             return Err(bad());
         }
         let wrap = |mut b: Vec<u8>| {
@@ -1169,7 +1186,8 @@ impl Mutation for Edit {
         let (digest, res, region, copy, placed) = expected.as_ref().ok_or_else(bad)?;
         let inv = inventory(after, &b, None)?;
         let data = inv.pieces.data().strip_suffix(b" ").ok_or_else(bad)?;
-        if ad != bd
+        // The writer prints a page box's `0.0` as `0`: the same page.
+        if !same_dict(&ad, &bd)
             || &dictionary(after, &b.dict, b"Resources")? != res
             || &<[u8; 32]>::from(Sha256::digest(data)) != digest
         {
@@ -1383,6 +1401,52 @@ mod tests {
         let front = staged(&doc("2 0 0 2 0 0 cm q 10 0 0 10 5 5 cm /Im Do Q q 0 g 8 8 9 9 re f Q"), json!({"point":[12,188],"action":"front"}));
         let inv = items(&front);
         assert_eq!((inv.items.last().unwrap().shape, inv.items.last().unwrap().bounds), (Shape::Image, [10., 10., 30., 30.]));
+    }
+    /// Apply, save, reopen and run the edit's own check, as a session does.
+    fn saved(doc: &Document, command: Value) -> Result<Document, ErrorBody> {
+        let edit = Edit::new(0, command.as_object().unwrap());
+        let mut out = Document::open(doc.bytes().clone()).unwrap();
+        edit.apply(&mut out, None)?;
+        let bytes = pdfcraft_cos::write_incremental(&out, &Default::default()).unwrap();
+        let after = Document::open(std::sync::Arc::new(bytes)).unwrap();
+        edit.check(doc, &after)?;
+        Ok(after)
+    }
+    #[test]
+    fn real_page_boxes_and_a_bleeding_picture_are_the_same_page() {
+        let image = stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+            "abc",
+        );
+        // Office and print producers write `0.0` boxes and let a picture run a hair past them.
+        let doc = doc_objects(
+            "<< /XObject << /Im 5 0 R >> >> /CropBox [0.0 0.0 200.0 200.0]",
+            "q 201 0 0 20 0 10 cm /Im Do Q",
+            &[image],
+        );
+        let gone = saved(&doc, json!({"point":[20,180],"action":"delete"})).unwrap();
+        assert!(items(&gone).items.is_empty());
+        let moved = saved(&doc, json!({"point":[20,180],"action":"transform","rect":[10,100,110,110]})).unwrap();
+        assert!((items(&moved).items[0].bounds[1] - 90.).abs() < 0.1);
+    }
+    #[test]
+    fn an_inline_picture_is_moved_and_removed() {
+        let doc = doc_with("q 40 0 0 40 20 20 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID abc EI Q BT ET");
+        assert_eq!(items(&doc).items[0].shape, Shape::Image);
+        let moved = saved(&doc, json!({"point":[30,170],"action":"transform","rect":[100,40,140,80]})).unwrap();
+        assert_eq!(items(&moved).items[0].bounds, [100., 120., 140., 160.]);
+        assert!(items(&saved(&doc, json!({"point":[30,170],"action":"delete"})).unwrap()).items.is_empty());
+    }
+    #[test]
+    fn a_turned_page_keeps_screen_coordinates_and_refuses_sided_actions() {
+        let doc = doc_objects("<< >> /Rotate 90", "q 0 g 10 20 30 40 re f Q", &[]);
+        // Turned a quarter, user (10, 20) is shown at x 20, y 10.
+        let moved = saved(&doc, json!({"point":[40,25],"action":"transform","rect":[120,110,160,140]})).unwrap();
+        assert_eq!(items(&moved).items[0].bounds, [110., 120., 140., 160.]);
+        for command in [json!({"point":[40,25],"action":"align","anchor":[40,25],"edge":"left"}),
+            json!({"point":[40,25],"action":"transform","flip_h":true})] {
+            assert!(saved(&doc, command).is_err());
+        }
     }
     #[test]
     fn aspect_fit_centres_portrait() {

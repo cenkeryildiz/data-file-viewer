@@ -221,10 +221,7 @@ export async function packagedSmoke(groups, generator, reader, exercise) {
       for (let step = 0; step < 5; step++) {
         const d = await until('draft answer', () => F.evaluate(() => { const d = S.draft; return d && !d.pending && d.answered === d.gen && (d.refusal || (d.token && d.readyGen === d.gen)) && { gen: d.gen, code: d.refusal?.code ?? null }; }), 30000);
         if (!d.code) return null;
-        const grow = $('#ipgrowbox');
-        if (await grow.isVisible() && !(await grow.isChecked())) await grow.check();
-        else if (room && await $('#ipmovebelow').isVisible()) await $('#ipmovebelow').click();
-        else if (next && await $('#ipnextpage').isVisible()) await $('#ipnextpage').click();
+        if (next && await $('#ipnextpage').isVisible()) await $('#ipnextpage').click();
         else return d.code;
         await until('the consent reaches the draft', () => F.evaluate(g => S.draft?.gen > g, d.gen), 10000);
       }

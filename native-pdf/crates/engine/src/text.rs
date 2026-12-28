@@ -187,15 +187,10 @@ fn page_words(page: &PageText, count: usize) -> HashSet<String> {
             line.last_mut().expect("starts with one word").push_str(&page.glyphs[i].text);
         }
     }
-    let mut words = HashSet::new();
-    let mut broken = false;
-    for mut line in lines {
+    crate::flow::whole_words(lines.into_iter().map(|mut line| {
         line.retain(|w| !w.is_empty());
-        let tail = usize::from(broken);
-        broken = line.pop_if(|w| w.ends_with(crate::flow::HYPHENS)).is_some();
-        words.extend(line.iter().skip(tail).map(|w| crate::flow::bare(w)));
-    }
-    words
+        line
+    }))
 }
 
 /// The page's logical text: one entry per character, in the reader's reading order, each with its

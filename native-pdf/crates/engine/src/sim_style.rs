@@ -294,6 +294,7 @@ impl Walk {
 }
 
 /// One show operator of a page with the state it draws in.
+#[derive(Clone)]
 pub struct Show {
     pub index: usize,
     /// Text space to page space at the point where the show starts; `None` after text that could not be read.

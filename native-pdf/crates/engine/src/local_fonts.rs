@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 const MAX_FILE: u64 = 16 << 20;
 const MAX_FILES: usize = 4096;
+/// Inside an application the larger files are the East Asian faces, which no Latin text takes and every scan would read.
+const MAX_APP_FILE: u64 = 4 << 20;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -33,6 +35,10 @@ pub fn dirs() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {
         out.push("/System/Library/Fonts/Supplemental".into());
+        // The faces Office brings along stay inside its apps; the first one installed holds the set.
+        out.extend(["Word", "Excel", "PowerPoint"].into_iter()
+            .map(|app| PathBuf::from(format!("/Applications/Microsoft {app}.app/Contents/Resources/DFonts")))
+            .find(|dir| dir.is_dir()));
         out.push("/Library/Fonts".into());
         out.extend(home.map(|h| h.join("Library/Fonts")));
     } else if cfg!(windows) {
@@ -113,7 +119,8 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<Entry> {
     for dir in dirs {
         walk(dir, 0, &mut seen, &mut out);
     }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
+    // Faces inside an application come last: whoever takes the first of several keeps the system's.
+    out.sort_by(|a, b| (a.path.starts_with("/Applications"), &a.path).cmp(&(b.path.starts_with("/Applications"), &b.path)));
     out
 }
 
@@ -134,7 +141,8 @@ fn walk(dir: &Path, depth: usize, seen: &mut usize, out: &mut Vec<Entry>) {
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"));
-        if !font || meta.len() > MAX_FILE || *seen >= MAX_FILES {
+        let limit = if path.starts_with("/Applications") { MAX_APP_FILE } else { MAX_FILE };
+        if !font || meta.len() > limit || *seen >= MAX_FILES {
             continue;
         }
         *seen += 1;

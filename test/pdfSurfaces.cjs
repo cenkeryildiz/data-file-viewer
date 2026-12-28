@@ -303,7 +303,7 @@ function section(source, start, end) {
     await marks.addStyleTag({content:fs.readFileSync(path.join(layer,'interface.css'),'utf8')});
     await marks.evaluate(()=>{
       window.$=selector=>document.querySelector(selector);
-      window.S={doc:{doc:'mark-doc',pages:[{geo:'mark-geo'}],palette:[[1,.86,.24],[.55,.86,.45],[.45,.74,.98],[.98,.62,.78],[.76,.62,.95]]},editOn:false};
+      window.S={doc:{doc:'mark-doc',pages:[{index:0,width:100,height:100,geo:'mark-geo'}],palette:[[1,.86,.24],[.55,.86,.45],[.45,.74,.98],[.98,.62,.78],[.76,.62,.95]]},editOn:false};
       window.SEL={page:0,range:[0,1],chars:[]};SEL.chars.geo='mark-geo';
       window.rgb=c=>'rgb('+c.map(x=>Math.round(x*255)).join(',')+')';
       window.hasEditor=false;window.editorOpen=()=>hasEditor;window.requestEditorTransition=async()=>false;
@@ -311,13 +311,15 @@ function section(source, start, end) {
       window.markCalls=[];window.refuse=false;
       window.mutate=async(op,body)=>{markCalls.push({op,body});return refuse?null:{};};
       window.selectionRects=()=>[[10,10,40,20]];window.clearSelection=()=>{SEL.range=null;};
-      window.selectionText=()=> 'Selected text';
+      window.selectionText=()=> 'Selected text';window.VIEW={shells:[]};
+      const layer=document.createElement('div');layer.className='tlayer';layer.dataset.page='0';layer.style.display='none';document.body.append(layer);
       document.body.append(document.getElementById('markgroup'));
     });
     const source=read('viewer.js');
     await marks.addScriptTag({content:'const TEXT_COLORS=[]; '+section(source,'const MARKUP =','/* A selection has settled')+
       section(source,'function finishSelection()','async function copySelection()')+
       section(source,"document.addEventListener('copy'",'/* Text colours offered')+
+      section(source,'function drawBands(','function clearSelection()')+
       section(source,'async function applyMark(','/* ----------------------------- text editing')});
     await marks.evaluate(()=>buildMarkGroup());
     await marks.locator('#markup-menu-toggle').click();
@@ -370,6 +372,17 @@ function section(source, start, end) {
     assert.equal(await marks.locator('#markup-note path').evaluate(el=>el.style.fill),'rgb(255, 136, 0)','The note button shows the last highlight colour');
     await marks.evaluate(()=>{SEL.range=[0,1];syncMarkGroup();});
     await marks.locator('#markup-toggle').click();
+    // The colour is up before the engine answers, a second drag waits its turn, and nothing is left after a refusal.
+    const fast=await marks.evaluate(async()=>{
+      const real=window.mutate,open=[],bands=()=>document.querySelectorAll('.markband').length,seen=[];
+      window.mutate=(op,body)=>new Promise(ok=>open.push({body,ok}));
+      const settle=()=>new Promise(ok=>setTimeout(ok,20));
+      SEL.page=0;SEL.range=[0,1];finishSelection();SEL.range=[0,1];finishSelection();await settle();seen.push(open.length,bands());
+      open[0].ok({});await settle();seen.push(open.length,bands());
+      open[1].ok(null);await settle();seen.push(open.length,bands(),MARKUP.busy,MARKUP.active);
+      window.mutate=real;setActiveMarkup('Highlight');SEL.range=[0,1];return seen;
+    });
+    assert.deepEqual(fast,[1,2,2,1,2,0,0,null]);
     await marks.evaluate(()=>{refuse=true;finishSelection();});
     await marks.waitForFunction(()=>markCalls.length===4 && !MARKUP.busy);
     assert.equal(await marks.evaluate(()=>MARKUP.active),null,'Refused/uncertain annotations disarm repeat mode');

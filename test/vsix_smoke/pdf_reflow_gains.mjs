@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { packagedSmoke, near, norm } from './pdf_packaged_editor.mjs';
 
-const groups = ['RE-1', 'RE-2', 'RE-2B', 'RE-3', 'RE-4', 'RE-5', 'RE-6', 'RE-7'];
+const groups = ['RE-1', 'RE-2', 'RE-2B', 'RE-3', 'RE-4', 'RE-5', 'RE-5S', 'RE-6', 'RE-7'];
 const text = p => norm(p.lines.map(line => line[2]).join(' '));
 const groupRows = p => {
   const rows = new Map();
@@ -77,13 +77,6 @@ await packagedSmoke(groups, 'fixtures/make_reflow_fixtures.py', 'pdf_reflow_read
   const draft = async (key, change) => {
     assert.equal(await openAt(key), 'inplace');
     const typed = await typeIn(change);
-    if (typed.refusal?.code === 'growth_needs_permission') {
-      await $('#ipgrowbox').check();
-      await until('growth decision', async () => {
-        const decision = await answered();
-        return decision && decision !== 'growth_needs_permission';
-      });
-    }
     return { source: typed.orig, wanted: change(typed.orig), decision: await answered() };
   };
   let output = 0;
@@ -197,6 +190,23 @@ await packagedSmoke(groups, 'fixtures/make_reflow_fixtures.py', 'pdf_reflow_read
     const undo = await exportTo('undo-book.pdf');
     assert.deepEqual(read(undo), before, 'undo must restore both pages, including every rendered pixel');
     await isOriginal(original.original, 'undo must restore original PDF bytes');
+  });
+  // With "Adjust text" on, the same text goes on unasked, and the file gets no page more.
+  await exercise('RE-5S', 're5_book', async (before, original) => {
+    const adjust = on => h.frame.evaluate(v => { FIT.text = v; }, on);
+    await adjust(true);
+    try {
+      const step = await draft('aaaa', t => t + ' pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz');
+      assert.equal(step.decision, 'ready');
+      assert.ok(await $('#ipnextpage').isHidden());
+      assert.match(await h.frame.evaluate(() => document.querySelector('.ipstatus').textContent), /also changes page 2/);
+      const pages = await apply();
+      assert.equal(pages.length, before.length);
+      const fixed = s => /^(head|intro|next one|next two|page [12] of 2)$/.test(s);
+      assert.equal(norm(pages.flatMap(p => p.lines).filter(r => !fixed(r[2])).map(r => r[2]).join(' ')), norm(step.wanted));
+      await edited(() => $('#undo').click());
+      await isOriginal(original.original, 'undo must restore original PDF bytes');
+    } finally { await adjust(false); }
   });
   for (const file of ['re6_clip', 're6_form']) {
     await exercise('RE-6', file, async ([before]) => {

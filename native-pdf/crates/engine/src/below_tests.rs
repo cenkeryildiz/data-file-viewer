@@ -223,6 +223,18 @@ fn a_plain_box_grows_down_and_keeps_its_other_edges() {
     }
 }
 
+/// The column of a heading is only its widest row: a slightly wider word goes into the free room beside it, a much
+/// longer text still wraps.
+#[test]
+fn a_short_text_keeps_its_breaks_in_the_free_room_beside_it() {
+    let before = open(&pdf(&format!("BT /F1 12 Tf 40 250 Td (aaaa bbbbb cccc dddd) Tj 0 -14 Td (eeee ffff gggg) Tj ET\n{FOOTER}")));
+    let texts = |d: &Document| rows(d).into_iter().map(|r| r.0.trim().to_owned()).take(3).collect::<Vec<_>>();
+    let (after, _) = edit(&before, "aaaa bbbbbb cccc dddd eeee ffff gggg", true, true).unwrap();
+    assert_eq!(texts(&after)[..2], ["aaaa bbbbbb cccc dddd", "eeee ffff gggg"]);
+    let (after, _) = edit(&before, "aaaa bbbbb hhhhhhhh iiiiiiii cccc dddd eeee ffff gggg", true, true).unwrap();
+    assert!(texts(&after)[0].len() < 24, "{:?}", texts(&after));
+}
+
 /// The clip ends well before the column the page would give the text, which says nothing about the text in it.
 #[test]
 fn text_in_a_narrow_polygon_clip_is_edited_up_to_its_edge() {
@@ -369,10 +381,8 @@ fn objects_that_cross_the_column_or_the_end_of_the_paragraph_are_named_and_refus
     for (extra, what) in [
         // A line standing across the boundary.
         ("0.5 w 200 100 m 200 220 l S\n", "graphics"),
-        // A picture that reaches into the second column.
-        ("q 360 0 0 20 20 150 cm /Im Do Q\n", "picture"),
-        // Tilted text below.
-        ("BT 0 1 -1 0 150 110 Tm /F1 12 Tf (side) Tj ET\n", "rotated text"),
+        // Tilted text across it.
+        ("BT 0 1 -1 0 150 190 Tm /F1 12 Tf (side) Tj ET\n", "rotated text"),
     ] {
         let before = open(&page(extra));
         let error = edit(&before, LONGER, true, true).unwrap_err();
@@ -381,13 +391,71 @@ fn objects_that_cross_the_column_or_the_end_of_the_paragraph_are_named_and_refus
         // Without consent the same page is refused the old way, with the verdict that moving could not help.
         assert_eq!(edit(&before, LONGER, true, false).unwrap_err().details["can_move_below"], json!(false));
     }
+    // Tilted text wholly below goes down with the rest.
+    let before = open(&page("BT 0 1 -1 0 150 110 Tm /F1 12 Tf (side) Tj ET\n"));
+    let (after, staged) = edit(&before, LONGER, true, true).unwrap();
+    assert!((row(&rows(&before), "side").1 - row(&rows(&after), "side").1 - moved_by(&staged)).abs() < 0.05);
 }
 
 #[test]
-fn a_page_without_a_footer_shows_no_margin_and_refuses() {
+fn a_page_without_a_footer_keeps_the_margin_its_text_shows() {
     let before = open(&pdf(&format!("{PARAGRAPH}{BELOW}")));
-    let error = edit(&before, LONGER, true, true).unwrap_err();
-    assert_eq!(error.details["below_blocked"]["reason"], json!("below_no_margin"));
+    let (after, staged) = edit(&before, LONGER, true, true).unwrap();
+    let height = moved_by(&staged);
+    assert!(height > 0.);
+    assert_eq!(rows(&after).len(), rows(&before).len() + (height / 14.).round() as usize);
+    // Text that already runs to the page's edge leaves no margin to move into.
+    let low = open(&pdf(&format!("{PARAGRAPH}{BELOW}BT /F1 10 Tf 14 TL 20 82 Td (a) Tj T* (b) Tj T* (c) Tj T* (d) Tj T* (e) Tj T* (f) Tj ET\n")));
+    let error = edit(&low, LONGER, true, true).unwrap_err();
+    assert_eq!(error.details["below_blocked"]["reason"], json!("below_bottom_margin"));
+}
+
+#[test]
+fn a_line_that_the_moved_paragraph_would_take_in_is_never_dropped() {
+    let entry = "BT /F1 12 Tf 20 250 Td (aaaa bbbb cccc dddd eeee ffff gg) Tj 12 -14 Td (hanging words here) Tj -12 -14 Td (next entry follows it) Tj ET\n";
+    let before = open(&pdf(&format!("{entry}{FOOTER}")));
+    match edit(&before, &format!("{} pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz", shown(&before, 0, "aaaa bbbb cccc dddd eeee ffff gg")), true, true) {
+        Ok((after, _)) => assert!(rows(&after).iter().any(|r| r.0.contains("hanging")) && rows(&after).iter().any(|r| r.0.contains("next entry")), "{:?}", rows(&after)),
+        Err(error) => assert_eq!(error.details["below_blocked"]["reason"], json!("below_unsupported"), "{error:?}"),
+    }
+}
+
+#[test]
+fn a_subscript_of_the_last_row_is_no_obstacle_to_moving_what_is_below() {
+    // "aaaa bbbb" ends 54 wide at y 208; its subscript sits 3 lower, under the paragraph's box.
+    let bytes = pdf(&format!("{PARAGRAPH}{BELOW}{FOOTER}BT /F1 8 Tf 74 205 Td (2) Tj ET\n"));
+    let before = open(&bytes);
+    let (after, staged) = edit(&before, &LONGER.replace("aaaa bbbb pppp", "aaaa bbbb2 pppp"), true, true).unwrap();
+    assert!(moved_by(&staged) > 0.);
+    assert!(rows(&after).iter().any(|r| r.0.starts_with("below one")));
+}
+
+#[test]
+fn the_lower_row_of_a_matrix_beside_the_text_does_not_move_without_the_upper_one() {
+    // The text stands between a matrix and nothing; the lower numbers of the matrix lie a little under its line.
+    let content = "BT /F1 12 Tf 60 250 Td (aaaa bbbb cccc) Tj ET\nBT /F1 12 Tf 30 256 Td (1 2) Tj 0 -14 Td (3 4) Tj ET\n\
+        BT /F1 12 Tf 20 226 Td (below the line) Tj ET\n";
+    let mut document = open(&pdf(content));
+    let band = Band { x: [60., 146.], top: 260.8, bottom: 247., size: 12. };
+    let error = shift(&mut document, 0, &band, 14., None).err().expect("refused");
+    assert_eq!(error.reason, "below_object_unclear");
+}
+
+#[test]
+fn an_added_row_never_lands_against_what_is_below_it() {
+    // LONGER adds rows at y 194 and 180 under the paragraph's last one at 208.
+    let with = |extra: &str| open(&pdf(&format!("{PARAGRAPH}{extra}{FOOTER}")));
+    let fits = |d: &Document| edit(d, LONGER, true, false);
+    // A rule just under the old last row would be jumped over: it moves down with consent, or the edit is refused.
+    let ruled = with("0.5 w 20 204 m 200 204 l S\n");
+    assert_eq!(fits(&ruled).unwrap_err().details["can_move_below"], json!(true));
+    assert!(moved_by(&edit(&ruled, LONGER, true, true).unwrap().1) > 0.);
+    // Text set closer than a row under the new last row, also beside its short end.
+    let close = with("BT /F1 12 Tf 150 172 Td (quote) Tj ET\n");
+    assert_eq!(fits(&close).unwrap_err().reason, "paragraph_obstacle");
+    // The next paragraph one row below the new last row is a normal gap.
+    let next = with("BT /F1 12 Tf 20 166 Td (next words follow here) Tj ET\n");
+    assert!(fits(&next).unwrap().1.unwrap().fields.get("moved_below").is_none());
 }
 
 #[test]
@@ -606,7 +674,8 @@ fn something_below_the_paragraph_is_refused_by_name() {
     let before = open(&two_pages(&format!("{HEAD}{INTRO}{}{below}", LOW.replace("20 120 Td", "20 160 Td")), &format!("{HEAD}{NEXT_BODY}{NEXT_FOOT}")));
     let error = carry(&before, LONGER, true).unwrap_err();
     assert_eq!(error.details.get("can_continue_next_page"), Some(&json!(false)), "{error:?}");
-    assert_eq!(error.details["next_page_blocked"]["reason"], json!("next_page_below_unsupported"), "{error:?}");
+    // 4:3 is a slide's shape: what stands on it stays on it.
+    assert_eq!(error.details["next_page_blocked"]["reason"], json!("next_page_slides"), "{error:?}");
 }
 
 #[test]
@@ -773,47 +842,7 @@ fn tagged_book(second: &str) -> Vec<u8> {
         format!("{}{}{}", other(HEAD), mark(0, second), other(NEXT_FOOT)),
         format!("{}{}{}", other(HEAD), mark(0, NEXT_BODY), other(NEXT_FOOT)),
     ];
-    let mut d = open(&book(contents));
-    let pages = pdfcraft_model::pages(&d).iter().map(|p| p.obj).collect::<Vec<_>>();
-    let name = |n: &str| Object::name(n);
-    let (root, group) = (d.add(Object::Dict(Dict::new())), d.add(Object::Dict(Dict::new())));
-    let elements = [(0, 0), (0, 1), (1, 0), (2, 0)].map(|(page, id): (usize, i64)| {
-        let mut e = Dict::new();
-        e.set(b"Type".to_vec(), name("StructElem"));
-        e.set(b"S".to_vec(), name("P"));
-        e.set(b"P".to_vec(), Object::Ref(group));
-        e.set(b"Pg".to_vec(), Object::Ref(pages[page]));
-        e.set(b"K".to_vec(), Object::Int(id));
-        Object::Ref(d.add(Object::Dict(e)))
-    });
-    let mut g = Dict::new();
-    g.set(b"Type".to_vec(), name("StructElem"));
-    g.set(b"S".to_vec(), name("Document"));
-    g.set(b"P".to_vec(), Object::Ref(root));
-    g.set(b"K".to_vec(), Object::Array(elements.to_vec()));
-    d.set(group, Object::Dict(g));
-    let nums = vec![
-        Object::Int(0),
-        Object::Array(elements[..2].to_vec()),
-        Object::Int(1),
-        Object::Array(elements[2..3].to_vec()),
-        Object::Int(2),
-        Object::Array(elements[3..].to_vec()),
-    ];
-    let mut parents = Dict::new();
-    parents.set(b"Nums".to_vec(), Object::Array(nums));
-    let mut r = Dict::new();
-    r.set(b"Type".to_vec(), name("StructTreeRoot"));
-    r.set(b"K".to_vec(), Object::Ref(group));
-    r.set(b"ParentTree".to_vec(), Object::Dict(parents));
-    r.set(b"ParentTreeNextKey".to_vec(), Object::Int(3));
-    d.set(root, Object::Dict(r));
-    for (n, page) in (0i64..).zip(&pages) {
-        d.update_dict(*page, |p| p.set(b"StructParents".to_vec(), Object::Int(n))).unwrap();
-    }
-    let catalog = d.root().unwrap();
-    d.update_dict(catalog, |c| c.set(b"StructTreeRoot".to_vec(), Object::Ref(root))).unwrap();
-    pdfcraft_cos::write_incremental(&d, &pdfcraft_cos::SaveOptions::default()).unwrap()
+    add_tags(&book(contents), &[(0, 0), (0, 1), (1, 0), (2, 0)])
 }
 /// What each paragraph element reads as, in the tags' order: its text, and the pages it stands on in order.
 fn read_tags(bytes: &[u8]) -> Vec<(String, Vec<usize>)> {
@@ -967,4 +996,467 @@ fn a_labelled_item_cut_to_one_row_still_leaves_its_label_out() {
         document = edit_at(&document, 0, &row(&document), text, false).unwrap_or_else(|e| panic!("{text}: {e:?}")).0;
         assert_eq!(shown(&document, 0, &row(&document)), text, "{:?}", rows(&document));
     }
+}
+
+// What stands below the paragraph goes on to the next page as it is: upright pages with a footer.
+/// A 300x400 document with one page per content; `links` are (page, rectangle) link annotations.
+fn leaves(pages: &[String], links: &[(usize, [f64; 4])]) -> Vec<u8> {
+    leaves_with("", pages, links)
+}
+/// The same with more entries in the catalog.
+fn leaves_with(catalog: &str, pages: &[String], links: &[(usize, [f64; 4])]) -> Vec<u8> {
+    let widths = "500 ".repeat(256);
+    let n = pages.len();
+    let font = 3 + 2 * n;
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+        format!("<< /Type /Pages /Kids [{}] /Count {n} >>", (0..n).map(|i| format!("{} 0 R", 3 + 2 * i)).collect::<Vec<_>>().join(" ")),
+    ];
+    for (i, content) in pages.iter().enumerate() {
+        let annots = links.iter().enumerate().filter(|(_, l)| l.0 == i).map(|(k, _)| format!("{} 0 R", font + 2 + k)).collect::<Vec<_>>().join(" ");
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [{annots}] /Resources << /Font << /F1 {font} 0 R >> /XObject << /Im {} 0 R >> >> /Contents {} 0 R >>",
+            font + 1,
+            4 + 2 * i
+        ));
+        objects.push(format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()));
+    }
+    objects.push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 0 /LastChar 255 /Widths [{widths}] >>"));
+    objects.push("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n@\nendstream".to_owned());
+    for (_, r) in links {
+        objects.push(format!("<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] /A << /S /URI /URI (http://example.com) >> >>", r[0], r[1], r[2], r[3]));
+    }
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = vec![];
+    for (n, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", n + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+const FOOT: &str = "BT /F1 10 Tf 140 30 Td (7) Tj ET\n";
+/// Rows of full-width text at 14 points, the first at `top`.
+fn block(top: f64, rows: usize, word: &str) -> String {
+    (0..rows).map(|n| format!("BT /F1 12 Tf 20 {} Td ({word}{n} bbbb cccc dddd eeee ffff gggg hhhh) Tj ET\n", top - 14. * n as f64)).collect()
+}
+/// The edited paragraph at the top, then whatever `below` holds.
+fn upper(below: &str) -> String {
+    format!("BT /F1 12 Tf 14 TL 20 370 Td (aaaa bbbb cccc dddd eeee ffff gggg hhhh) Tj T* (aaaa bbbb cccc dddd eeee ffff gggg hhhh) Tj T* (aaaa end.) Tj ET\n{below}{FOOT}")
+}
+const MORE: &str = "aaaa bbbb cccc dddd eeee ffff gggg hhhh aaaa bbbb cccc dddd eeee ffff gggg hhhh aaaa zzzz yyyy xxxx wwww vvvv uuuu tttt ssss rrrr qqqq pppp oooo nnnn mmmm llll kkkk jjjj iiii aaaa bbbb cccc dddd eeee ffff gggg hhhh";
+/// The letters of the pages, in reading order, without the footer.
+fn story(document: &Document, pages: usize) -> String {
+    (0..pages).map(|i| flat(&page_rows(document, i), |t| t.trim() != "7")).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn what_stands_below_on_a_full_page_goes_on_to_the_next_page_in_reading_order() {
+    // Two paragraphs below, down to the footer; the next page has room.
+    let below = format!("{}{}", block(318., 4, "mid"), block(248., 14, "low"));
+    let before = open(&leaves(&[upper(&below), format!("{}{FOOT}", block(370., 4, "next"))], &[(0, [20., 75., 90., 88.])]));
+    let error = carry(&before, MORE, false).unwrap_err();
+    assert_eq!(error.details["can_continue_next_page"], json!(true), "{error:?}");
+    let (after, _) = carry(&before, MORE, true).unwrap();
+    let rest = |d: &Document| story(d, 2).split_once("mid0").unwrap().1.to_owned();
+    assert_eq!(rest(&after), rest(&before));
+    assert_eq!(story(&after, 2).split_once(" mid0").unwrap().0, MORE);
+    let (one, two) = (page_rows(&after, 0), page_rows(&after, 1));
+    assert!(one.iter().all(|r| r.0.trim() == "7" || r.1 >= 54.), "{one:?}");
+    assert!(near(two[0].1, 370.) && two[0].0.starts_with("low"), "{two:?}");
+    // The link went with its row.
+    let link = |d: &Document, i: usize| {
+        let page = pdfcraft_model::pages(d).swap_remove(i);
+        entries(d, &page).unwrap().len()
+    };
+    assert_eq!((link(&after, 0), link(&after, 1)), (0, 1));
+}
+
+#[test]
+fn a_picture_and_a_rule_are_carried_whole() {
+    let below = format!("{}{}q 200 0 0 70 20 72 cm /Im Do Q\n0.5 w 20 64 m 220 64 l S\n", block(318., 7, "mid"), block(204., 3, "row"));
+    let before = open(&leaves(&[upper(&below), format!("{}{FOOT}", block(370., 4, "next"))], &[]));
+    let (after, _) = carry(&before, MORE, true).unwrap();
+    let count = |d: &Document, i: usize| scan_for_tests(d, &pdfcraft_model::pages(d)[i]).len();
+    assert_eq!(count(&before, 0) + count(&before, 1), count(&after, 0) + count(&after, 1));
+    assert_eq!((count(&after, 0), count(&after, 1)), (0, 2));
+}
+
+#[test]
+fn a_full_next_page_passes_its_lowest_content_to_the_third() {
+    let below = format!("{}{}", block(318., 4, "mid"), block(248., 14, "low"));
+    let pages = [upper(&below), format!("{}{}{FOOT}", block(370., 10, "two"), block(210., 11, "end")), format!("{}{FOOT}", block(370., 3, "three"))];
+    let before = open(&leaves(&pages, &[]));
+    let (after, staged) = carry(&before, MORE, true).unwrap();
+    assert!(staged.unwrap().fields["continued_pages"].as_array().unwrap().len() == 3);
+    let tail = |d: &Document| story(d, 3).split("aaaa").last().unwrap().split_once("mid0").unwrap().1.to_owned();
+    assert_eq!(tail(&after), tail(&before));
+}
+
+#[test]
+fn a_full_page_with_nowhere_to_put_its_lowest_content_changes_nothing() {
+    let below = format!("{}{}", block(318., 4, "mid"), block(248., 14, "low"));
+    // No next page, and a page numbering that could not be kept right with one added.
+    let labels = leaves_with("/PageLabels << /Kids [] >>", &[upper(&below)], &[]);
+    let before = open(&labels);
+    let error = carry(&before, MORE, true).unwrap_err();
+    assert_eq!(error.details["next_page_blocked"]["reason"], json!("next_page_missing"), "{error:?}");
+    // The rows of a table are not cut apart: it goes on whole or not at all.
+    let cells = (0..19).map(|n| format!("BT /F1 12 Tf 20 {y} Td (cell) Tj 150 0 Td (value) Tj ET\n", y = 318 - 14 * n)).collect::<String>();
+    let before = open(&leaves(&[upper(&cells), format!("{}{FOOT}", block(370., 3, "next"))], &[]));
+    let (after, _) = carry(&before, MORE, true).unwrap();
+    let cells = |i: usize| page_rows(&after, i).iter().filter(|r| r.0.starts_with("cell")).count();
+    assert_eq!((cells(0), cells(1)), (0, 19));
+    // A page number in the carried place is not taken along.
+    let low = format!("{}{}", block(318., 4, "mid"), block(248., 14, "low"));
+    let numbered = upper(&low).replace("140 30 Td (7)", "140 52 Td (7)");
+    let before = open(&leaves(&[numbered, format!("{}{FOOT}", block(370., 3, "next"))], &[]));
+    let bytes = pdfcraft_cos::write_incremental(&before, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    if let Ok((after, _)) = carry(&before, MORE, true) {
+        assert!(page_rows(&after, 0).iter().any(|r| r.0.trim() == "7"));
+    }
+    assert_eq!(bytes, pdfcraft_cos::write_incremental(&before, &pdfcraft_cos::SaveOptions::default()).unwrap());
+}
+
+#[test]
+fn a_row_of_text_with_a_lone_number_in_it_is_not_taken_for_a_page_number() {
+    // The lowest row is drawn in pieces, one of them a digit, down where a page number would stand.
+    let below = format!("{}{}BT /F1 12 Tf 20 40 Td (tail ) Tj /F1 11 Tf (3) Tj /F1 12 Tf ( more more more) Tj ET\n", block(318., 4, "mid"), block(248., 13, "low"));
+    let page = upper(&below).replace("140 30 Td (7)", "140 10 Td (7)");
+    let next = format!("{}{FOOT}", block(370., 4, "next")).replace("140 30 Td (7)", "140 10 Td (7)");
+    let before = open(&leaves(&[page, next], &[]));
+    let (after, _) = carry(&before, MORE, true).unwrap();
+    assert!(page_rows(&after, 0).iter().all(|r| !r.0.contains("tail") && !r.0.contains("more")), "{:?}", page_rows(&after, 0));
+}
+
+#[test]
+fn undo_takes_a_carried_block_back_to_the_original_bytes() {
+    let below = format!("{}{}", block(318., 4, "mid"), block(248., 14, "low"));
+    let (_fixture, mut h) = session(leaves(&[upper(&below), format!("{}{FOOT}", block(370., 4, "next"))], &[]));
+    let start = digest(&h.bytes());
+    let state = h.state();
+    let document = open(&h.bytes());
+    let mut command = carry_command(&document, MORE, true);
+    command["kind"] = json!("text.reflow");
+    command["geo"] = state["pages"][0]["geo"].clone();
+    h.edit(state["revision"].as_u64().unwrap(), command).unwrap();
+    assert_ne!(digest(&h.bytes()), start);
+    h.history("undo");
+    assert_eq!(digest(&h.bytes()), start);
+}
+
+/// `bytes` with one paragraph element for each marked content `(page, id)`, the ids of a page counting from zero.
+fn add_tags(bytes: &[u8], marks: &[(usize, i64)]) -> Vec<u8> {
+    let mut d = open(bytes);
+    let pages = pdfcraft_model::pages(&d).iter().map(|p| p.obj).collect::<Vec<_>>();
+    let name = |n: &str| Object::name(n);
+    let (root, group) = (d.add(Object::Dict(Dict::new())), d.add(Object::Dict(Dict::new())));
+    let elements = marks.iter().map(|&(page, id)| {
+        let mut e = Dict::new();
+        e.set(b"Type".to_vec(), name("StructElem"));
+        e.set(b"S".to_vec(), name("P"));
+        e.set(b"P".to_vec(), Object::Ref(group));
+        e.set(b"Pg".to_vec(), Object::Ref(pages[page]));
+        e.set(b"K".to_vec(), Object::Int(id));
+        Object::Ref(d.add(Object::Dict(e)))
+    }).collect::<Vec<_>>();
+    let mut g = Dict::new();
+    g.set(b"Type".to_vec(), name("StructElem"));
+    g.set(b"S".to_vec(), name("Document"));
+    g.set(b"P".to_vec(), Object::Ref(root));
+    g.set(b"K".to_vec(), Object::Array(elements.to_vec()));
+    d.set(group, Object::Dict(g));
+    let nums = (0..pages.len())
+        .flat_map(|at| [Object::Int(at as i64), Object::Array(marks.iter().zip(&elements).filter(|(m, _)| m.0 == at).map(|(_, e)| e.clone()).collect())])
+        .collect();
+    let mut parents = Dict::new();
+    parents.set(b"Nums".to_vec(), Object::Array(nums));
+    let mut r = Dict::new();
+    r.set(b"Type".to_vec(), name("StructTreeRoot"));
+    r.set(b"K".to_vec(), Object::Ref(group));
+    r.set(b"ParentTree".to_vec(), Object::Dict(parents));
+    r.set(b"ParentTreeNextKey".to_vec(), Object::Int(pages.len() as i64));
+    d.set(root, Object::Dict(r));
+    for (n, page) in (0i64..).zip(&pages) {
+        d.update_dict(*page, |p| p.set(b"StructParents".to_vec(), Object::Int(n))).unwrap();
+    }
+    let catalog = d.root().unwrap();
+    d.update_dict(catalog, |c| c.set(b"StructTreeRoot".to_vec(), Object::Ref(root))).unwrap();
+    pdfcraft_cos::write_incremental(&d, &pdfcraft_cos::SaveOptions::default()).unwrap()
+}
+
+#[test]
+fn a_tagged_block_keeps_its_element_on_the_page_it_is_carried_to() {
+    let mark = |id: usize, c: &str| format!("/P <</MCID {id}>> BDC {c} EMC\n");
+    let (para, _) = upper("").split_once("ET\n").map(|(a, b)| (format!("{a}ET\n"), b.to_owned())).unwrap();
+    let first = format!("{}{}{}/Artifact BMC {FOOT} EMC\n", mark(0, &para), mark(1, &block(318., 4, "mid")), mark(2, &block(248., 14, "low")));
+    let second = format!("{}/Artifact BMC {FOOT} EMC\n", mark(0, &block(370., 4, "next")));
+    let (_fixture, mut h) = session(add_tags(&leaves(&[first, second], &[]), &[(0, 0), (0, 1), (0, 2), (1, 0)]));
+    let before = read_tags(&h.bytes());
+    let document = open(&h.bytes());
+    let mut command = carry_command(&document, MORE, true);
+    command["kind"] = json!("text.reflow");
+    command["geo"] = h.state()["pages"][0]["geo"].clone();
+    let revision = h.state()["revision"].as_u64().unwrap();
+    h.edit(revision, command).unwrap();
+    let after = read_tags(&h.bytes());
+    assert_eq!(after[0], (squeezed(MORE), vec![0]), "{after:?}");
+    assert_eq!(after[1], before[1]);
+    // The low block is cut between rows: one element, read over both pages in the same order.
+    assert_eq!((&after[2].0, &after[2].1), (&before[2].0, &vec![0, 1]));
+    assert_eq!(after[3], before[3]);
+}
+
+/// `PARAGRAPH` above two rows, a picture of 100 points and its caption, down to a footer: `free` points stay open.
+fn crowded(free: f64) -> Vec<u8> {
+    let up = 34. - free;
+    pdf(&format!("{PARAGRAPH}BT /F1 12 Tf 20 186 Td (below one) Tj 0 -14 Td (below two) Tj ET\nq 160 0 0 80 40 {} cm /Im Do Q\nBT /F1 12 Tf 20 {} Td (caption) Tj ET\n{FOOTER}", 94. - up, 80. - up))
+}
+fn fit(document: &Document, text: &str, words: bool, pictures: bool) -> Result<(Document, Option<crate::transaction::Staged>), ErrorBody> {
+    let mut command = command(document, text, true, true);
+    command["allow_fit_text"] = json!(words);
+    command["allow_fit_pictures"] = json!(pictures);
+    let mutation = Moving::parse(document, command.as_object().unwrap(), None, false)?;
+    let mut out = document.clone();
+    let staged = mutation.apply(&mut out, None)?;
+    same_twice(document, &mutation, &out);
+    let after = reopen(&out);
+    mutation.check(document, &after)?;
+    Ok((after, staged))
+}
+/// Type size of the row that begins with `text`.
+fn size_of(document: &Document, text: &str) -> f64 {
+    crate::text_edit::source_lines(document, 0).unwrap().iter().find(|l| l.text.starts_with(text)).unwrap().size
+}
+fn picture(document: &Document) -> [f64; 4] {
+    shapes(document).into_iter().find(|b| b[3] - b[1] > 50.).unwrap()
+}
+
+#[test]
+fn text_and_pictures_shrink_only_when_their_own_switch_is_on() {
+    let before = open(&crowded(14.));
+    // One row more lacks 1.4 points; rows set 3% closer save 1.7.
+    let text = format!("{SHORT} pppp qqqq rrrr ssss tttt");
+    assert_eq!(fit(&before, &text, false, false).unwrap_err().reason, "paragraph_obstacle");
+    let (after, staged) = fit(&before, &text, false, true).unwrap();
+    let part = staged.unwrap().fields["fitted"]["pictures"].as_f64().unwrap();
+    let (a, b) = (picture(&before), picture(&after));
+    assert!(part < 1. && part >= 0.9 && near((b[3] - b[1]) / (a[3] - a[1]), part) && near((b[2] - b[0]) / (a[2] - a[0]), part), "{part} {a:?} {b:?}");
+    assert!(near(size_of(&after, "aaaa"), 12.));
+    // The caption keeps its distance to the picture.
+    let gap = |d: &Document| picture(d)[1] - row(&rows(d), "caption").1;
+    assert!((gap(&before) - gap(&after)).abs() < 0.1);
+    let (after, staged) = fit(&before, &text, true, false).unwrap();
+    assert!(staged.unwrap().fields["fitted"].get("pictures").is_none());
+    let (a, b) = (picture(&before), picture(&after));
+    assert!(near(a[3] - a[1], b[3] - b[1]) && near(a[2] - a[0], b[2] - b[0]));
+}
+
+#[test]
+fn repeated_edits_never_go_below_the_limits_and_a_shorter_text_is_set_as_it_was() {
+    let mut document = open(&crowded(0.));
+    let original = (size_of(&document, "aaaa"), picture(&document), rows(&document));
+    let mut text = SHORT.to_owned();
+    for n in 0..8 {
+        text = format!("{text} w{n}w");
+        if let Ok((after, _)) = fit(&document, &text, true, true) {
+            document = after;
+        }
+        assert!(size_of(&document, "aaaa") >= 0.95 * original.0 - 0.01);
+        let (a, b) = (original.1, picture(&document));
+        assert!(b[3] - b[1] >= 0.9 * (a[3] - a[1]) - 0.05);
+    }
+    let (after, _) = fit(&document, SHORT, true, true).unwrap();
+    assert!(near(size_of(&after, "aaaa"), original.0));
+    let now = rows(&after);
+    for (a, b) in original.2.iter().filter(|r| r.0.starts_with("aaaa")).zip(now.iter().filter(|r| r.0.starts_with("aaaa"))) {
+        assert!(a.0 == b.0 && (a.1 - b.1).abs() < 0.05 && (a.2 - b.2).abs() < 0.05, "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn a_heading_keeps_its_size() {
+    let body = "BT /F1 10 Tf 12 TL 20 200 Td (body text of the page here) Tj T* (body text of the page here) Tj ET\n";
+    let before = open(&pdf(&format!("BT /F1 16 Tf 20 220 Td (aaaa bbbb cccc) Tj ET\n{body}")));
+    if let Ok((after, _)) = fit(&before, "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk", true, true) {
+        assert!(near(size_of(&after, "aaaa"), 16.));
+    }
+}
+
+/// The page's content as one string.
+fn content(document: &Document) -> String {
+    let p = pdfcraft_model::pages(document).remove(0);
+    String::from_utf8_lossy(&crate::below::content_for_tests(document, &p)).into_owned()
+}
+/// A rounded outline, or side rules, from `top` down to `low`, around the paragraph's column.
+fn rounded(low: f64, top: f64) -> String {
+    format!("0.5 w 20 {low} m 246 {low} l 250 {low} 252 {} 252 {} c 252 {} l 252 {top} 250 {top} 246 {top} c 20 {top} l 16 {top} 14 {top} 14 {} c 14 {} l 14 {low} 16 {low} 20 {low} c h S\n",
+        low + 2., low + 6., top - 6., top - 6., low + 6.)
+}
+#[test]
+fn a_rounded_box_and_side_rules_get_longer_with_the_text_in_them() {
+    let sides = "0.5 w 13 90 m 13 270 l S 254 90 m 254 270 l S\n";
+    for frame in [rounded(90., 270.), format!("{}{}", rounded(90., 270.), rounded(91., 269.)), sides.to_string()] {
+        let before = open(&pdf(&format!("{frame}{PARAGRAPH}{BELOW}{FOOTER}")));
+        let (after, _) = edit(&before, LONGER, true, true).unwrap();
+        let drop = |d: &Document| rows(d).iter().find(|r| r.0.contains("below one")).unwrap().1;
+        let height = drop(&before) - drop(&after);
+        assert!(height > 1.);
+        let extent = |d: &Document| scan_for_tests(d, &pdfcraft_model::pages(d).remove(0)).iter().filter(|b| b[3] > 260. && b[1] < 100.).map(|b| [b[1], b[3]]).collect::<Vec<_>>();
+        let (old, new) = (extent(&before), extent(&after));
+        assert!(!old.is_empty() && old.len() == new.len());
+        for (a, b) in old.iter().zip(&new) {
+            assert!((a[0] - height - b[0]).abs() < 0.05 && (a[1] - b[1]).abs() < 0.05, "{a:?} {b:?} {height}");
+        }
+    }
+}
+#[test]
+fn an_outline_with_a_slanted_side_is_never_stretched() {
+    let slanted = "0.5 w 10 80 m 256 80 l 262 272 l 14 272 l h S\n";
+    let before = open(&pdf(&format!("{slanted}{PARAGRAPH}{BELOW}{FOOTER}")));
+    let refused = edit(&before, LONGER, true, true).err().unwrap();
+    assert_eq!(refused.details["below_blocked"]["reason"], "below_object_unclear");
+}
+#[test]
+fn a_clipped_picture_moves_with_its_clip() {
+    let clipped = "BT /F1 12 Tf 20 186 Td (below one) Tj ET\nq 20 120 40 30 re W n q 60 0 0 50 10 110 cm /Im Do Q Q\n";
+    let before = open(&pdf(&format!("{PARAGRAPH}{clipped}{FOOTER}")));
+    let (after, _) = edit(&before, LONGER, true, true).unwrap();
+    let text = content(&after);
+    let (group, clip) = (text.find(" cm").unwrap(), text.find("30 re W n").unwrap());
+    assert!(group < clip, "the shift must stand before the clip");
+}
+#[test]
+fn a_rule_wider_than_the_column_moves_with_everything_below_it() {
+    let wide = "BT /F1 12 Tf 20 186 Td (below one) Tj ET\n0.5 w 20 150 m 380 150 l S\nBT /F1 12 Tf 20 130 Td (left) Tj 240 0 Td (right) Tj ET\n\
+        BT /F1 12 Tf 260 250 Td (beside) Tj ET\n";
+    let before = open(&pdf(&format!("{PARAGRAPH}{wide}{FOOTER}")));
+    let (after, _) = edit(&before, LONGER, true, true).unwrap();
+    let y = |d: &Document, t: &str| rows(d).iter().find(|r| r.0.contains(t)).unwrap().1;
+    let by = y(&before, "below one") - y(&after, "below one");
+    assert!(by > 1. && (y(&before, "right") - y(&after, "right") - by).abs() < 0.05);
+    assert!((y(&before, "beside") - y(&after, "beside")).abs() < 0.05);
+}
+
+fn page_labels(document: &Document) -> Vec<i64> {
+    let root = document.dict(&Object::Ref(document.root().unwrap())).unwrap();
+    let nums = document.dict(root.get(b"PageLabels").unwrap()).unwrap().get(b"Nums").unwrap().as_array().unwrap().clone();
+    nums.iter().step_by(2).map(|n| n.as_f64().unwrap() as i64).collect()
+}
+#[test]
+fn a_page_is_added_when_the_next_one_is_missing_or_full() {
+    let below = format!("{}{}", block(318., 4, "mid"), block(248., 14, "low"));
+    let rest = |d: &Document, n: usize| story(d, n).split_once("mid0").unwrap().1.to_owned();
+    // None follows.
+    let before = open(&leaves(&[upper(&below)], &[]));
+    let error = carry(&before, MORE, false).unwrap_err();
+    assert_eq!(error.details["can_continue_next_page"], json!(true), "{error:?}");
+    assert!(error.details["continue_pages"].as_array().unwrap().iter().any(|p| p["page"] == json!(1) && p["added"] == json!(true)), "{error:?}");
+    let (after, staged) = carry(&before, MORE, true).unwrap();
+    let allowed = staged.unwrap().allowed;
+    assert_eq!((allowed.page_count, allowed.layout), (Some(2), true));
+    assert_eq!(rest(&after, 2), rest(&before, 1));
+    assert!(near(page_rows(&after, 1)[0].1, 370.));
+    // The next one begins with a title, as a new part does: it stays as it is, one page further on.
+    let title = format!("BT /F1 24 Tf 20 360 Td (Title) Tj ET\n{}{FOOT}", block(320., 3, "next"));
+    let before = open(&leaves_with("/PageLabels << /Nums [0 << /S /r >> 1 << /S /D >>] >>", &[upper(&below), title], &[]));
+    let (after, _) = carry(&before, MORE, true).unwrap();
+    assert_eq!(pdfcraft_model::pages(&after).len(), 3);
+    assert_eq!(page_rows(&after, 2), page_rows(&before, 1));
+    assert_eq!((page_labels(&before), page_labels(&after)), (vec![0, 1], vec![0, 2]));
+}
+#[test]
+fn adjusted_text_goes_on_to_the_next_page_unasked_but_never_adds_one() {
+    let run = |before: &Document, text: &str| -> Result<Document, ErrorBody> {
+        let mut command = carry_command(before, text, false);
+        command["allow_move_below"] = json!(true);
+        command["allow_fit_text"] = json!(true);
+        let mutation = Moving::parse(before, command.as_object().unwrap(), None, false)?;
+        let mut out = before.clone();
+        mutation.apply(&mut out, None)?;
+        let after = reopen(&out);
+        mutation.check(before, &after)?;
+        Ok(after)
+    };
+    let before = open(&full_book(NEXT_BODY));
+    let after = run(&before, LONGER).unwrap();
+    assert_eq!(pdfcraft_model::pages(&after).len(), 2);
+    assert_ne!(page_rows(&after, 1), page_rows(&before, 1));
+    // Edited again over both pages: still unasked.
+    let again = run(&after, &format!("{LONGER} kkkk")).unwrap();
+    assert_eq!(pdfcraft_model::pages(&again).len(), 2);
+    // Without a next page nothing is added or offered.
+    let below = format!("{}{}", block(318., 4, "mid"), block(248., 14, "low"));
+    let error = run(&open(&leaves(&[upper(&below)], &[])), MORE).unwrap_err();
+    assert_eq!(error.details["can_continue_next_page"], json!(false), "{error:?}");
+}
+#[test]
+fn undo_takes_an_added_page_away_again() {
+    let below = format!("{}{}", block(318., 4, "mid"), block(248., 14, "low"));
+    let (_fixture, mut h) = session(leaves(&[upper(&below)], &[]));
+    let start = digest(&h.bytes());
+    let state = h.state();
+    let mut command = carry_command(&open(&h.bytes()), MORE, true);
+    command["kind"] = json!("text.reflow");
+    command["geo"] = state["pages"][0]["geo"].clone();
+    h.edit(state["revision"].as_u64().unwrap(), command).unwrap();
+    assert_eq!(h.state()["pages"].as_array().unwrap().len(), 2);
+    h.history("undo");
+    assert_eq!(digest(&h.bytes()), start);
+    assert_eq!(h.state()["pages"].as_array().unwrap().len(), 1);
+}
+/// A paragraph low on the page with one row below it.
+fn low_page(paragraph: &str) -> String {
+    format!("{}{paragraph}{}{FOOT}", block(370., 18, "top"), block(62., 1, "last"))
+}
+#[test]
+fn a_paragraph_goes_on_to_the_next_page_together_with_what_stands_below_it() {
+    let paragraph = "BT /F1 12 Tf 14 TL 20 104 Td (aaaa bbbb cccc dddd eeee ffff gggg hhhh) Tj T* (aaaa end.) Tj ET\n";
+    let before = open(&leaves(&[low_page(paragraph), format!("{}{FOOT}", block(370., 4, "next"))], &[]));
+    let (after, _) = carry(&before, MORE, true).unwrap();
+    let told = story(&after, 2);
+    let at = |t: &str| told.find(t).unwrap_or_else(|| panic!("{t}: {told}"));
+    assert!(told.contains(MORE), "{told}");
+    assert!(at("top17") < at("aaaa bbbb cccc dddd eeee ffff gggg hhhh aaaa zzzz") || at(MORE) < at("last0"));
+    assert!(at(MORE) < at("last0") && at("last0") < at("next0"));
+}
+#[test]
+fn a_link_on_a_carried_row_goes_with_its_word() {
+    let paragraph = "BT /F1 12 Tf 14 TL 20 84 Td (aaaa bbbb cccc dddd eeee ffff gggg hhhh) Tj T* (aaaa link.) Tj ET\n";
+    let page = format!("{}{paragraph}{FOOT}", block(370., 18, "top"));
+    let before = open(&leaves(&[page, format!("{}{FOOT}", block(370., 4, "next"))], &[(0, [50., 67., 80., 80.])]));
+    let (after, _) = carry(&before, &format!("{MORE} link."), true).unwrap();
+    let count = |i: usize| entries(&after, &pdfcraft_model::pages(&after)[i]).unwrap().len();
+    assert_eq!((count(0), count(1)), (0, 1));
+    let other = pdfcraft_model::pages(&after).swap_remove(1);
+    let link = dict_for(&after, &entries(&after, &other).unwrap()[0]).unwrap();
+    let r = numbers(&after, &link, b"Rect").unwrap();
+    let row = page_rows(&after, 1).into_iter().find(|r| r.0.contains("link.")).unwrap();
+    assert!(r[1] < row.1 && row.1 < r[3], "{r:?} {row:?}");
+}
+#[test]
+fn an_underlined_word_is_carried_with_its_line() {
+    let paragraph = "BT /F1 12 Tf 14 TL 20 84 Td (aaaa bbbb cccc dddd eeee ffff gggg hhhh) Tj T* (aaaa link.) Tj ET\n50 68 30 0.6 re f\n";
+    let page = format!("{}{paragraph}{FOOT}", block(370., 18, "top"));
+    let before = open(&leaves(&[page, format!("{}{FOOT}", block(370., 4, "next"))], &[]));
+    let (after, _) = carry(&before, &format!("{MORE} link."), true).unwrap();
+    let bars = |i: usize| scan_for_tests(&after, &pdfcraft_model::pages(&after)[i]).len();
+    assert_eq!((bars(0), bars(1)), (0, 1));
+}
+
+#[test]
+fn an_underline_that_begins_inside_a_word_is_not_left_behind_by_rows_set_closer() {
+    // It reaches from the middle of the last row's first word to that of the second.
+    let bar = "32 206.8 30 0.5 re f\n";
+    let text = format!("{SHORT} pppp qqqq rrrr ssss tttt");
+    assert!(fit(&open(&crowded(14.)), &text, true, false).is_ok());
+    let up = 20.;
+    let marked = pdf(&format!("{PARAGRAPH}{bar}BT /F1 12 Tf 20 186 Td (below one) Tj 0 -14 Td (below two) Tj ET\nq 160 0 0 80 40 {} cm /Im Do Q\nBT /F1 12 Tf 20 {} Td (caption) Tj ET\n{FOOTER}", 94. - up, 80. - up));
+    let error = fit(&open(&marked), &text, true, false).unwrap_err();
+    assert_eq!(error.reason, "paragraph_obstacle", "{error:?}");
 }

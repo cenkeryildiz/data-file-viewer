@@ -1,7 +1,7 @@
 //! One paragraph over two to four existing pages, set again as one: its rows fill each page down to its bottom
 //! margin and go on at the next one's top, and what stands under them moves down, or back up, by the height they
 //! gained or gave back. A page that is full passes its own last paragraph on by the same rules. Any page that
-//! refuses refuses the whole edit; no page is added.
+//! refuses refuses the whole edit, unless a page added after the paragraph's last one can take the rest.
 //!
 //! shortcut: plain rows with no link, note or graphic on them, one column, pages of one size; a paragraph made a
 //! list, restyled, resized or moved across pages is refused. Upgrade by carrying those objects with their rows.
@@ -13,8 +13,9 @@ use std::collections::BTreeMap;
 use crate::text_edit::{source_lines, unchanged_line};
 
 /// The paragraph may stand on this many pages, the first included.
-const PAGES: usize = 4;
+pub(super) const PAGES: usize = 4;
 
+#[derive(Clone)]
 pub(super) struct Change {
     rows: usize,
     height: f64,
@@ -22,14 +23,20 @@ pub(super) struct Change {
 }
 pub(super) struct Work<'a> {
     pub doc: Document,
-    origin: usize,
-    control: Option<&'a ExecutionControl>,
+    pub(super) origin: usize,
+    pub(super) control: Option<&'a ExecutionControl>,
     pub objects: BTreeSet<u32>,
     pub changed: BTreeMap<usize, Change>,
     /// Pages whose column record changed, changed otherwise or not.
-    touched: BTreeSet<usize>,
+    pub(super) touched: BTreeSet<usize>,
+    /// Rows and height of what went on to a next page as it stood (`below::carry`).
+    pub(super) carried: (usize, f64),
     /// How far what stands under the paragraph moved, by page.
     lowered: BTreeMap<usize, f64>,
+    /// A page added for this edit, empty at first.
+    pub(super) fresh: Option<usize>,
+    /// Everything below the paragraph goes on, not only what no longer fits.
+    pub(super) all: bool,
     /// Drawn again even when nothing differs, for the editor's first preview.
     force: Option<usize>,
 }
@@ -45,13 +52,13 @@ fn owner_of(document: &Document, olds: &[Old]) -> Result<tagging::Owner, ErrorBo
 fn full(height: f64) -> ErrorBody {
     refused("next_page_full", "The next page has no room to move its text down for the carried rows; nothing was changed.").detail("needed_height", json!(height))
 }
-fn page_at(document: &Document, index: usize) -> Result<Page, ErrorBody> {
+pub(super) fn page_at(document: &Document, index: usize) -> Result<Page, ErrorBody> {
     pdfcraft_model::pages(document).into_iter().nth(index).ok_or_else(|| refused("next_page_missing", "There is no next page to continue on; nothing was changed."))
 }
 
 impl<'a> Work<'a> {
-    pub(super) fn new(document: &Document, origin: usize, control: Option<&'a ExecutionControl>) -> Self {
-        Self { doc: document.clone(), origin, control, objects: BTreeSet::new(), changed: BTreeMap::new(), touched: BTreeSet::new(), lowered: BTreeMap::new(), force: None }
+    pub(super) fn on(document: &Document, origin: usize, fresh: Option<usize>, control: Option<&'a ExecutionControl>) -> Self {
+        Self { fresh, all: false, doc: document.clone(), origin, control, objects: BTreeSet::new(), changed: BTreeMap::new(), touched: BTreeSet::new(), lowered: BTreeMap::new(), carried: (0, 0.), force: None }
     }
 
     pub(super) fn mark(&mut self, index: usize, rows: usize, height: f64, ink: [f64; 4]) {
@@ -75,17 +82,21 @@ impl<'a> Work<'a> {
             .iter()
             .filter_map(|(index, c)| {
                 let at = crate::overlay::displayed_box(pages.get(*index)?, document, c.ink).unwrap_or(c.ink);
-                Some(json!({"page": index, "rows": c.rows, "height": c.height, "box": at}))
+                Some(json!({"page": index, "rows": c.rows, "height": c.height, "box": at, "added": self.fresh == Some(*index)}))
             })
             .collect()
     }
 
     /// What stands below `bottom` on page `index` moves down by `height` (up when negative). A full page first
-    /// carries its last paragraph on.
+    /// carries its last paragraph on, or where that cannot be done its lowest content as it stands.
     pub(super) fn room(&mut self, index: usize, x: [f64; 2], size: f64, bottom: f64, height: f64) -> Result<(), ErrorBody> {
         let page = page_at(&self.doc, index)?;
+        // Nothing stands on an added page yet.
+        if self.fresh == Some(index) && drawn_boxes(&self.doc, &page, self.control)?.is_empty() {
+            return Ok(());
+        }
         let band = Band { x, top: page.crop(&self.doc)[3], bottom, size };
-        match lowered_page(&self.doc, index, &band, height, self.control, None, None) {
+        match lowered_page(&self.doc, index, &band, height, self.control, None, None, None) {
             Ok((shifted, done)) => {
                 self.doc = shifted;
                 self.objects.extend(done.objects);
@@ -95,7 +106,17 @@ impl<'a> Work<'a> {
                 Ok(())
             }
             Err(e) if e.reason == "below_nothing" => Ok(()),
-            Err(e) if e.reason == "below_bottom_margin" && height > 0. => self.cascade(index, &band, height),
+            Err(e) if e.reason == "below_bottom_margin" && height > 0. => {
+                // The cascade may leave the work half done.
+                let (doc, objects, touched, lowered, carried) = (self.doc.clone(), self.objects.clone(), self.touched.clone(), self.lowered.clone(), self.carried);
+                let changed = self.changed.clone();
+                self.cascade(index, &band, height).or_else(|first| {
+                    (self.doc, self.objects, self.touched, self.lowered, self.carried) = (doc, objects, touched, lowered, carried);
+                    self.changed = changed;
+                    // The cascade's reason is the better one when neither way works.
+                    self.carry(index, &band, height).map_err(|_| first)
+                })
+            }
             Err(e) => Err(e),
         }
     }
@@ -137,7 +158,7 @@ impl<'a> Work<'a> {
         let owner = owner_of(&self.doc, &olds)?;
         self.remove(index, &olds[0].part)?;
         olds[0].removed = true;
-        match lowered_page(&self.doc, index, band, height, self.control, None, None) {
+        match lowered_page(&self.doc, index, band, height, self.control, None, None, None) {
             Ok((shifted, done)) => {
                 self.doc = shifted;
                 self.objects.extend(done.objects);
@@ -223,7 +244,7 @@ impl<'a> Work<'a> {
             hull(&mut b, r[2], r[3]);
             b
         });
-        let carried = next::Carried { index, rows: rows.len(), height: 0., tail, pages: vec![], rest: None };
+        let carried = next::SetAgain { index, rows: rows.len(), height: 0., tail, pages: vec![], rest: None };
         carried.check(&before, &self.doc)?;
         self.objects.insert(page.obj.num);
         self.touched.insert(index);
@@ -261,12 +282,12 @@ impl<'a> Work<'a> {
                     (begin, old.part.rows.last().ok_or_else(bad)?[1] - 0.25 * size)
                 }
                 None => {
-                    let top1 = next::arrive(&self.doc, &here, index, &Band { x, top: crop[3], bottom: start, size }, &column, top, self.control)?;
+                    let top1 = next::arrive(&self.doc, &here, index, &Band { x, top: crop[3], bottom: start, size }, &column, top, self.fresh, self.control)?;
                     (top1 - rows.get(at).map_or(ascent, LinkRow::ascent), top1)
                 }
             };
             let band = Band { x, top: page.crop(&self.doc)[3], bottom: begin, size };
-            let floor = layout(&scan(&self.doc, &page, self.control)?, &band, &[], None)?.floor(size);
+            let floor = if self.fresh == Some(index) { column.floor(size) } else { layout(&scan(&self.doc, &page, self.control)?, &band, &[], None)?.floor(size) };
             let fit = (0..rows.len() - at).take_while(|n| begin - *n as f64 * lead >= floor - 1e-6).count();
             if fit == 0 && at < rows.len() {
                 return Err(refused("next_page_no_room", "Not even one row of the paragraph fits above this page's bottom margin; nothing was changed."));
@@ -337,6 +358,9 @@ pub(super) struct Expected {
     pages: BTreeSet<usize>,
 }
 impl Expected {
+    pub(super) fn page(doc: Document, index: usize) -> Self {
+        Self { doc, pages: BTreeSet::from([index]) }
+    }
     pub(super) fn check(&self, after: &Document) -> Result<(), ErrorBody> {
         let flaw = || failure("next_page_readback", "A page of the paragraph did not read back as it was set.");
         for index in &self.pages {
@@ -360,10 +384,37 @@ pub(super) fn edit(m: &Moving, document: &mut Document, control: Option<&Executi
     let [x, y] = ["x", "y"].map(|k| m.command.get(k).and_then(Value::as_f64));
     let clicked = crate::flow::find(document, index, x?, y?, control).ok()?;
     let parts = crate::flow::resolve(document, clicked, control)?;
-    Some(run(m, document, index, parts, control))
+    let last = parts.last()?.measures().3;
+    let done = run(m, document, index, parts, None, control);
+    // The pages that follow cannot take the rest: one is added after the paragraph's last.
+    let Err(why) = &done else { return Some(done) };
+    if !why.reason.starts_with("next_page_") || matches!(&*why.reason, "next_page_consent" | "next_page_format_unsupported" | "next_page_slides") || !fresh::fits(document, last) {
+        return Some(done);
+    }
+    let retry = || {
+        let (mut with, objects) = fresh::add(document, last).ok()?;
+        let clicked = crate::flow::find(&with, index, x?, y?, control).ok()?;
+        let parts = crate::flow::resolve(&with, clicked, control)?;
+        match run(m, &mut with, index, parts, Some(last + 1), control) {
+            Ok(Some(mut staged)) => {
+                fresh::allow(&mut staged, &with, objects);
+                Some(Ok((with, staged)))
+            }
+            Err(e) if e.reason == "next_page_consent" => Some(Err(e)),
+            _ => None,
+        }
+    };
+    Some(match retry() {
+        Some(Ok((with, staged))) => {
+            *document = with;
+            Ok(Some(staged))
+        }
+        Some(Err(consent)) => Err(consent),
+        None => done,
+    })
 }
 
-fn run(m: &Moving, document: &mut Document, clicked: usize, parts: Vec<FlowMutation>, control: Option<&ExecutionControl>) -> Result<Option<Staged>, ErrorBody> {
+fn run(m: &Moving, document: &mut Document, clicked: usize, parts: Vec<FlowMutation>, fresh: Option<usize>, control: Option<&ExecutionControl>) -> Result<Option<Staged>, ErrorBody> {
     if ["format", "width", "move"].iter().any(|k| m.command.get(*k).is_some_and(|v| !v.is_null())) {
         return Err(refused("next_page_format_unsupported", "A paragraph that goes on across pages keeps its format, width and place; nothing was changed."));
     }
@@ -378,7 +429,7 @@ fn run(m: &Moving, document: &mut Document, clicked: usize, parts: Vec<FlowMutat
     let old_rects = olds.iter().filter(|o| o.part.page == clicked).flat_map(|o| o.part.rects.clone()).collect::<Vec<_>>();
     let total = rows.len();
     let owner = owner_of(document, &olds)?;
-    let mut work = Work::new(document, head, control);
+    let mut work = Work::on(document, head, fresh, control);
     work.force = m.preview.then_some(clicked);
     work.set(olds, &writer, &owner, rows, start, None)?;
     if work.changed.is_empty() {
@@ -389,7 +440,7 @@ fn run(m: &Moving, document: &mut Document, clicked: usize, parts: Vec<FlowMutat
     }
     let pages = work.report(&work.doc);
     let others = pages.iter().filter(|p| p["page"].as_u64() != Some(clicked as u64)).cloned().collect::<Vec<_>>();
-    if !others.is_empty() && !m.allow_next {
+    if !others.is_empty() && !m.allow.next {
         let sum = |key: &str| others.iter().filter_map(|p| p[key].as_f64()).sum::<f64>();
         return Err(refused("next_page_consent", "This paragraph continues across pages and the change reaches other pages; allow it to continue. Nothing was changed.")
             .detail("can_continue_next_page", json!(true))
@@ -398,7 +449,7 @@ fn run(m: &Moving, document: &mut Document, clicked: usize, parts: Vec<FlowMutat
             .detail("continue_pages", json!(pages)));
     }
     // Text under the paragraph on this page moves only with the same consent as for any other paragraph.
-    if others.is_empty() && !m.allow && !m.allow_next && let Some(height) = work.lowered.get(&clicked) {
+    if others.is_empty() && !m.allow.below && !m.allow.next && let Some(height) = work.lowered.get(&clicked) {
         return Err(refused("paragraph_obstacle", "The change moves the text below this paragraph; allow it to move. Nothing was changed.")
             .detail("can_move_below", json!(true))
             .detail("needed_height", json!(height)));

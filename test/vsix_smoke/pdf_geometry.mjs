@@ -82,14 +82,6 @@ await packagedSmoke(['ROTATE', 'CLIP'], 'fixtures/make_geometry_fixtures.py', 'p
         const opened = await openAt(clickWord(before, 'revenue'));
         assert.ok(!opened.refused, `the editor did not open: ${JSON.stringify(opened.refused)}`);
         let refusal = (await typeIn(t => t.replace('grew', 'grew and then a much longer tail'))).refusal;
-        if (refusal?.code === 'growth_needs_permission') {
-          await $('#ipgrowbox').check();
-          refusal = await until('answer with growth allowed', () => h.frame.evaluate(() => {
-            const d = S.draft;
-            return d && !d.pending && d.answered === d.gen && d.refusal?.code !== 'growth_needs_permission'
-              && (d.refusal ? { code: d.refusal.code } : d.token && d.readyGen === d.gen && { code: null });
-          }));
-        }
         if (!refusal?.code) {
           const done = await commit();
           assert.equal(done.kind, 'refused', 'text crossing the clip was accepted');

@@ -795,7 +795,7 @@ mod tests {
         let before = open(&pdf(content));
         let cell = find(&before, 0, frame, None).unwrap().unwrap();
         let (band, height) = cell.room(&Band { x: [frame[0], frame[2]], top: frame[3], bottom: frame[1], size: 12. }, 30.).unwrap();
-        let after = crate::below::lowered_page(&before, 0, &band, height, None, Some(&cell), None).unwrap().0;
+        let after = crate::below::lowered_page(&before, 0, &band, height, None, Some(&cell), None, None).unwrap().0;
         (before, after, cell, height)
     }
 
@@ -882,7 +882,7 @@ mod tests {
         let frame = [26., 128., 44., 139.];
         let cell = find(&before, 0, frame, None).unwrap().unwrap();
         let (band, height) = cell.room(&Band { x: [26., 44.], top: 139., bottom: 128., size: 12. }, 30.).unwrap();
-        let after = crate::below::lowered_page(&before, 0, &band, height, None, Some(&cell), None).unwrap().0;
+        let after = crate::below::lowered_page(&before, 0, &band, height, None, Some(&cell), None, None).unwrap().0;
         let table = after.dict(&Object::Ref(ObjRef::new(6, 0))).unwrap();
         let bounds = attribute(&after, &table, b"BBox");
         assert_eq!(super::super::rect_of(&after, bounds.as_ref()), Some([20., 110. - height, 220., 150.]));

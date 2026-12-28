@@ -16,7 +16,7 @@ import {
   axisDateLabel,
   pointDateLabel,
   seriesShape,
-  huePalette,
+  seriesPalette,
   type ChartMode,
   type SeriesFrequency,
 } from './chartSpec';
@@ -81,9 +81,8 @@ type ChartMessage =
   | { command: 'chartError'; message: string };
 type RangeMessage = Extract<ChartMessage, { command: 'chartRange' }>;
 
-// Series colours are scales::hue_pal()(n), exactly as the R scripts assign them
-// (build_hue_color_map): see huePalette() in chartSpec.ts. The palette depends
-// on how many series there are, so it is computed per render, not listed here.
+// Series colours are the R scripts' own (build_hue_color_map): see
+// seriesPalette() in chartSpec.ts.
 
 // Stated, not read from --vscode-* variables: the chart page is white whatever
 // the editor theme is, because a chart is a figure -- it gets screenshotted,
@@ -114,7 +113,8 @@ type RangeMessage = Extract<ChartMessage, { command: 'chartRange' }>;
 //     per-script setting that has no equivalent here, and guessing it would
 //     relabel a 0..1 ratio as "50.00%").
 //   * Moving-average, trend, average, zero, event and crisis overlays are R
-//     script options and are not drawn.
+//     script options and are not drawn. Neither are R's optional subtitle and
+//     caption (both off by default): the viewer has no text to put in them.
 //   * A drag under MIN_DRAG_PX is a click (R uses 4px); see below.
 const INK = '#1f1f1f';
 const AXIS_LINE = '#000000';
@@ -436,7 +436,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   // Bucket means are not stored values, so a reduced view never offers exact hover.
   let detailShown = !zoomable && positions.reduce((n, xs) => n + xs.length, 0) <= DETAIL_POINT_LIMIT;
 
-  const palette = huePalette(message.yColumns.length);
+  const palette = seriesPalette(message.yColumns.length);
   const band = (id: string, name: string, points: unknown[], forMode: ChartMode, colour: string) => {
     const shape = seriesShape(forMode, colour) as { lineStyle?: object; itemStyle?: object };
     return {

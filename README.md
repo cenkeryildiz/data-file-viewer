@@ -18,7 +18,7 @@ The table interface is based on
   (opt-in), and rotate, reorder or delete pages. Changes are saved to a new,
   verified copy; the original PDF is never modified.
 
-This is version **1.0.0**.
+This is version **1.0.3**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-1.0.0-darwin-arm64.vsix
+code --install-extension data-file-viewer-1.0.3-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -446,10 +446,21 @@ fill. Text boxes and callouts currently support ASCII text.
   the page. Its lines are wrapped again in the document's own font, with a
   preview before you apply. Formulas inside the text move as one piece, and
   links and underlines go with their words. Drag its handles to move it or
-  change its width. If it needs more rows, **Make room below** previews moving
-  what is underneath, down to the bottom margin, and can extend a plain box or a
-  table row. When the page is full, **Continue on the next page** carries the
-  last lines onto existing pages, up to four in all; tags follow the text. Apply
+  change its width. If it needs more rows, what is underneath moves down to
+  make room, as far as the bottom margin, and a box around the text or a table row grows;
+  the preview shows it before you apply. Two switches, both off at first, help
+  when that is not enough: **Adjust text** sets the paragraph slightly closer
+  and smaller (at least 95% of its size), and **Adjust pictures** makes the
+  pictures below slightly smaller (at least 90%). Several edits never go below
+  these limits, and a shorter text gets the original sizes back. When the page is
+  full, **Adjust text** also lets the text go on to the next page by itself, and
+  never adds a page. With it off, **Continue on the next page** asks first. Either way it carries the
+  last lines, or whole paragraphs, pictures and rules below them, onto the next
+  pages, up to four in all; links, underlines, formulas and tags follow the text.
+  If the next page is missing or cannot take them and **Adjust text** is off,
+  the button offers to add a page of the same size, without a header or page number. Look at the preview on the next
+  page too: an unusual header there can be mistaken for text. Many full pages are
+  still refused, for example slides and pages in columns. Apply
   commits the edit and any movement in one undo step.
 - **Missing letters:** PDFs usually embed only the letters they use. When you
   type one the font lacks, such as `ğ` or `€`, the editor adds its shape from
@@ -535,9 +546,12 @@ formula request.
 
 - **Redact**, in the **Edit** tab, removes the selected text for good and draws a
   black box. With nothing selected, drag a box over anything else that should go:
-  the text, images and drawings inside it are removed. The edit is refused when
-  the editor cannot verify the removal, including for some drawings and on pages
-  with vertical text, shadings or patterns. Bookmarks, the title and other pages
+  the text, images and drawings inside it are removed. On a scanned page
+  only the covered part of the picture is blacked out; check the result there,
+  because the hidden text of a scan rarely lies exactly on the picture. A comment
+  or drawn note that touches the box goes with it. The edit is refused when the
+  editor cannot verify the removal, for example when a drawing, gradient or pattern
+  reaches under the text, or on pages with vertical text. Bookmarks, the title and other pages
   are not searched for the same words.
 - **Clear document details**, in **Organize**, removes the title, author, keywords
   and other details stored in the file.
@@ -633,7 +647,7 @@ cargo test --manifest-path native/Cargo.toml --offline --locked --release --work
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.0-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.3-darwin-arm64.vsix
 ```
 
 The source of the PDF engine is in

@@ -1920,6 +1920,8 @@ impl TextMutation {
             } else {
                 new
             };
+            // Blanks left of a deleted word draw no line, so nothing could be read back for them.
+            let full = if full.trim().is_empty() { String::new() } else { full };
             if full.len() > MAX_TEXT {
                 return Err(limit());
             }
@@ -2714,6 +2716,28 @@ impl TextMutation {
     }
 }
 
+/// A paragraph of one row whose whole text was deleted: the line writer removes it and checks that, and the preview
+/// is told what a paragraph preview shows.
+pub(crate) struct Emptied {
+    pub(crate) line: Box<dyn Mutation>,
+    pub(crate) shown: Value,
+}
+impl Mutation for Emptied {
+    fn label(&self) -> &str {
+        self.line.label()
+    }
+    fn apply(&self, document: &mut Document, control: Option<&ExecutionControl>) -> Result<Option<Staged>, ErrorBody> {
+        Ok(self.line.apply(document, control)?.map(|mut staged| {
+            staged.fields.insert("flow".into(), self.shown.clone());
+            staged.fields.insert("block_id".into(), Value::Null);
+            staged
+        }))
+    }
+    fn check(&self, before: &Document, after: &Document) -> Result<(), ErrorBody> {
+        self.line.check(before, after)
+    }
+}
+
 pub(crate) fn unchanged_line(before: &TextLine, after: &TextLine) -> bool {
     before.text == after.text
         && before.font == after.font
@@ -2997,7 +3021,9 @@ impl Mutation for TextMutation {
             )],
         };
         let delta = moves.iter().map(|m| m.2).sum::<f64>();
+        // A removed line leaves a gap, not a shift: the check still wants every other run exactly where it was.
         if !self.allow_shift
+            && !(self.expected_text().is_empty() && matches!(self.action, Action::Replace { .. } | Action::Word { .. }))
             && let Some((old, _, delta)) = moves.iter().find(|(old, line, delta)| {
                 if matches!(self.action, Action::Word { .. }) {
                     return self.crowds(&lines, &after, *delta, &mates);
@@ -4421,6 +4447,15 @@ mod marker_tests {
         assert_eq!(error.reason, "text_edit_pixels");
         assert!(error.details["changed_pixels"].as_u64().unwrap() > 0);
         assert!(error.details["changed_box"][1].as_f64().unwrap() < 120.);
+    }
+
+    #[test]
+    fn a_line_emptied_to_blanks_goes_and_the_cell_beside_it_stays() {
+        let (before, layer) = lined("BT /Body 12 Tf 20 100 Td (gone) Tj ET BT /Body 12 Tf 150 100 Td (kept) Tj ET", 300., false);
+        let command = json!({"kind": "text.replace", "page": 0, "x": 30., "y": 196., "expect_old": "gone", "new_text": " "});
+        let edit = TextMutation::parse(&before, command.as_object().unwrap(), &layer, None).unwrap();
+        let after = written(&before, &edit);
+        assert_eq!(source_lines(&after, 0).unwrap().iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["kept"]);
     }
 
     #[test]

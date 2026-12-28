@@ -345,10 +345,26 @@ impl SearchJobs {
         let geo = geo_of(page);
         let found: Result<(Vec<Value>, bool), ErrorBody> = (|| {
             let mut layer = |control| -> Result<_, ErrorBody> {
-                let extracted = crate::render::extract_text(document, renderer, page, control)?;
-                match pdfcraft_model::pages(document).get(page) {
+                let pages = crate::glyph_repair::pages(document);
+                let extracted = if scope == "text" && page < pages.len() {
+                    let ahead = (page + 1..pages.len().min(page + crate::render::SEARCH_WINDOW))
+                        .filter(|&next| !CACHE.holds(&owner, revision, next));
+                    let wanted: Vec<usize> = std::iter::once(page).chain(ahead).collect();
+                    crate::render::search_text(document, renderer, &wanted, control)?
+                } else {
+                    crate::render::extract_text(document, renderer, page, control)?
+                };
+                let next = page + 1;
+                let ahead = crate::render::search_trace(renderer).and_then(|slot| {
+                    let begun = slot.take();
+                    if scope == "text" && !CACHE.holds(&owner, revision, next) {
+                        *slot = pages.get(next).and_then(|p| crate::glyph_repair::Ahead::new(document, p, next));
+                    }
+                    begun
+                });
+                match pages.get(page) {
                     Some(selected) => {
-                        crate::glyph_repair::repair(document, selected, page, extracted, control)
+                        crate::glyph_repair::repair(document, selected, page, extracted, ahead, control)
                     }
                     None => Ok(extracted),
                 }
@@ -668,6 +684,52 @@ mod tests {
             start(&jobs);
         }
         assert_eq!(jobs.lock().unwrap().ended.len(), TOMBSTONES);
+    }
+    #[test]
+    fn pages_read_ahead_answer_in_page_order() {
+        let pages = 2 * crate::render::SEARCH_WINDOW + 1;
+        let kids: String = (0..pages).map(|p| format!("{} 0 R ", 4 + 2 * p)).collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {pages} /MediaBox [0 0 300 200] >>"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        for p in 0..pages {
+            // Uneven pages, so that workers finish out of order.
+            let body = format!("BT /F 12 Tf 10 10 Td (example {p}) Tj ET\n").repeat(1 + 300 * (p % 3 == 1) as usize);
+            objects.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << /F 3 0 R >> >> >>", 5 + 2 * p));
+            objects.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()));
+        }
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut at = Vec::new();
+        for object in objects {
+            at.push(pdf.len());
+            pdf += &format!("{} 0 obj\n{object}\nendobj\n", at.len());
+        }
+        let table = pdf.len();
+        pdf += &format!("xref\n0 {}\n0000000000 65535 f \n", at.len() + 1);
+        for offset in &at {
+            pdf += &format!("{offset:010} 00000 n \n");
+        }
+        pdf += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n", at.len() + 1);
+        let document = Document::open(Arc::new(pdf.into_bytes())).unwrap();
+        let jobs = SearchJobs::default();
+        let start = |query: &str| {
+            jobs.start("ahead", "doc", "doc.0", 0, pages, &params(json!({"query":query}))).unwrap()["search_id"].clone()
+        };
+        let id = start("example");
+        let mut renderer = None;
+        while jobs.pending() {
+            jobs.step(&document, &mut renderer, &|p| format!("doc.0.{p}.0"), None).unwrap();
+        }
+        let found = jobs.read(0, &params(json!({"search_id":id,"limit":200}))).unwrap();
+        let mut order: Vec<u64> = found["matches"].as_array().unwrap().iter().map(|m| m["page"].as_u64().unwrap()).collect();
+        order.dedup();
+        assert_eq!(order, (0..pages as u64).collect::<Vec<_>>());
+        for m in found["matches"].as_array().unwrap() {
+            assert!(m["snippet"]["text"].as_str().unwrap().contains(&format!("example {}", m["page"])), "{m}");
+        }
+        jobs.release();
     }
     #[test]
     fn native_step_failure_is_explicit_and_cancelled_step_does_not_advance() {

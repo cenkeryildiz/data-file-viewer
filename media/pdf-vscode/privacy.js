@@ -26,21 +26,31 @@
     busy = true; sync();
     try {
       const result = await request(op, { doc: S.doc.doc, layout: S.doc.layout, expected_revision: S.revision, ...body });
-      await afterEdit(result); refreshUndo(); toast(done, 'ok');
+      await afterEdit(result); refreshUndo(); toast(typeof done === 'function' ? done(result) : done, 'ok');
     } catch (error) {
       // Refused means nothing was changed; without an answer the page is read again and nothing is sent twice.
       if (!error?.refused || error.status === 409) { try { await resync(); } catch { /* the next read reports it */ } }
       toast(error?.refused ? error.body?.detail ?? error.message : 'The result could not be confirmed. Check the page and Undo before trying again.', 'err');
     } finally { busy = false; sync(); }
   }
-  const cover = (page, rects) => send('privacy.redact', { regions: rects.map(rect => ({ page, rect })) }, 'Redacted. Export to save it; Undo brings it back.');
+  const cover = regions => send('privacy.redact', { regions }, result => (result.privacy_report?.images_cleared ? 'Redacted. Part of a picture was blacked out: check that everything private is covered. ' : 'Redacted. ') + 'Export to save it; Undo brings it back.');
+
+  // Line boxes overlap the lines above and below; their middle is enough to take every selected letter, and only those.
+  // The engine takes a letter once a point of it is covered, so tight lines are trimmed further, to a third at most.
+  function middle([x0, y0, x1, y1], chars, [a, b]) {
+    const h = y1 - y0, mid = (y0 + y1) / 2; let top = y0 + h * 0.15, bottom = y1 - h * 0.15;
+    chars.forEach((c, i) => {
+      if ((i >= a && i <= b) || c.x1 <= x0 || c.x0 >= x1 || (c.y0 < mid && c.y1 > mid)) return;
+      if (c.y1 <= mid) top = Math.max(top, Math.min(c.y1 - 0.5, y0 + h / 3)); else bottom = Math.min(bottom, Math.max(c.y0 + 0.5, y1 - h / 3));
+    });
+    return [x0, top, x1, bottom];
+  }
 
   redact.onclick = () => {
     if (armed) return arm(false);
     if (SEL.page === null || !SEL.range) { formulaMode(false); setActiveMarkup(null); arm(true); toast('Drag a box over what should go.', 'ok'); return; }
-    // Line boxes touch the lines above and below; their middle is enough to take every selected letter, and only those.
-    const page = SEL.page, rects = selectionRects(SEL.chars, SEL.range).map(([x0, y0, x1, y1]) => [x0, y0 + (y1 - y0) * 0.15, x1, y1 - (y1 - y0) * 0.15]);
-    clearSelection(); void cover(page, rects);
+    const page = SEL.page, lines = selectionRects(SEL.chars, SEL.range), chars = SEL.chars, range = SEL.range;
+    clearSelection(); void cover(lines.map(line => ({ page, rect: middle(line, chars, range), line })));
   };
   details.onclick = () => void send('privacy.metadata', { fields: Object.fromEntries(['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer'].map(key => [key, ''])) }, 'Document details cleared. Export to save it.');
 
@@ -63,7 +73,7 @@
     ev.stopImmediatePropagation(); ev.preventDefault();
     const { from } = box, to = pagePoint(ev, from.index); arm(false);
     const rect = to && [Math.min(from.x, to.x), Math.min(from.y, to.y), Math.max(from.x, to.x), Math.max(from.y, to.y)];
-    if (rect && rect[2] - rect[0] > 2 && rect[3] - rect[1] > 2) void cover(from.index, [rect]);
+    if (rect && rect[2] - rect[0] > 2 && rect[3] - rect[1] > 2) void cover([{ page: from.index, rect }]);
   }, true);
   document.addEventListener('pointercancel', ev => { if (box?.id === ev.pointerId) { swallow = false; arm(false); } }, true);
   document.addEventListener('click', ev => { if (swallow) { swallow = false; ev.stopImmediatePropagation(); ev.preventDefault(); } }, true);

@@ -17,6 +17,7 @@ fn unsupported() -> ErrorBody {
     )
 }
 
+#[derive(Clone)]
 enum Item {
     Code(usize),
     Adjust(Object),
@@ -26,6 +27,7 @@ const OPAQUE: char = '\u{ffff}';
 /// One line's characters with their codes, in drawing order, and where each one is drawn.
 /// An entry with no bytes owns no code: a space read from a kerning gap, or the later letters of a
 /// ligature code (`fi`).
+#[derive(Clone)]
 pub struct Parts {
     total_advance: f64,
     items: Vec<Item>,

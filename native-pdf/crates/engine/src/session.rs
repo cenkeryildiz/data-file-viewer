@@ -360,6 +360,22 @@ impl Session {
     ) -> Result<(Box<dyn crate::transaction::Mutation>, Value, [f64; 4]), ErrorBody> {
         let document = self.rev.document();
         let set = |key: &str| command.get(key).is_some_and(|v| !v.is_null());
+        let at = |key: &str| command.get(key).and_then(Value::as_f64);
+        // All text deleted: a paragraph of one row goes as that line would.
+        if command.get("new_text").and_then(Value::as_str).is_some_and(|t| t.trim().is_empty())
+            && !["move", "width", "format"].into_iter().any(set)
+            && let Some((x, y)) = at("x").zip(at("y"))
+            && let Ok(old) = crate::reflow::describe(document, page, x, y, control)
+            && old["lines"] == 1
+        {
+            let layer = crate::render::extract_text(document, &mut self.renderer, page, control)?;
+            let plain = json!({"kind": "text.replace", "page": page, "x": x, "y": y, "new_text": "", "expect_old": old["text"]});
+            let line = crate::form_scope::text_mutation(document, plain.as_object().unwrap_or(command), &layer, control)?;
+            let shown = json!({"valid": true, "box": old["box"], "lines": 0, "block": false,
+                "layout": {"width": old["column_width"], "align": old["align"], "size": old["size"], "lines": 0, "display_align": null}});
+            let old_box = std::array::from_fn(|i| old["box"][i].as_f64().unwrap_or(0.));
+            return Ok((Box::new(crate::text_edit::Emptied { line, shown }), old, old_box));
+        }
         if set("move") {
             let at = |key: &str| command.get(key).and_then(Value::as_f64);
             let found = at("x").zip(at("y")).ok_or_else(|| ErrorBody::new(INVALID_ARGUMENT, "Give a point or a valid block id."))
@@ -504,7 +520,7 @@ impl Session {
         let extracted = crate::render::extract_text(document, &mut self.renderer, page, control)?;
         // Edits and source overlays keep the reader's raw glyph text; only reading repairs it.
         let extracted = if matches!(method, "get_page_lines" | "search_page") {
-            crate::glyph_repair::repair(document, selected, page, extracted, control)?
+            crate::glyph_repair::repair(document, selected, page, extracted, None, control)?
         } else {
             extracted
         };
@@ -813,7 +829,8 @@ impl Sessions {
                 .active
                 .get_mut(&ids[index])
                 .expect("active session key");
-            if session.searches.pending() {
+            let stepped = session.searches.pending();
+            if stepped {
                 let versions = session.rev.versions().clone();
                 let geo = |page: usize| versions.geo_token(page);
                 let _ = session.searches.step(
@@ -823,6 +840,14 @@ impl Sessions {
                     Some(control),
                 );
                 self.background_cursor = (index + 1) % ids.len();
+            }
+            // Finished, failed or cancelled: the search's workers have no one left to read for.
+            if !session.searches.pending()
+                && let Some(renderer) = &mut session.renderer
+            {
+                renderer.end_search();
+            }
+            if stepped {
                 break;
             }
         }
@@ -932,6 +957,7 @@ impl Sessions {
                 selected,
                 page,
                 layer,
+                None,
                 control,
             )?;
             let found =
@@ -1660,7 +1686,7 @@ impl Sessions {
                     *v = other["box"][i].as_f64().ok_or_else(|| ErrorBody::new(INTERNAL, "A continued page has no bounds."))? + if i < 2 { -3. } else { 3. };
                 }
                 let shot = crate::render::preparation_preview(&document, index, area, params.get("dpi").and_then(Value::as_u64).unwrap_or(144), control)?;
-                previews.push(json!({"page": index, "preview": shot}));
+                previews.push(json!({"page": index, "preview": shot, "added": other["added"] == json!(true)}));
             }
             let mut layout = read["layout"].clone();
             layout["box"] = read["box"].clone();
@@ -1729,7 +1755,7 @@ impl Sessions {
                 control: control.cloned(),
             });
             Ok(
-                json!({"ok":true,"token":token,"revision":session.rev.revision(),"geo":geo,"block":block,"mode":"text","generation":editor.map(|(_,g)|g),"reason":snapshot.fields.get("reason"),"info":if moved.is_some() { "Preview includes content moved below the paragraph." } else { "Prepared in the source paragraph's verified native layout." },"moved_below":moved,"lines":read["lines"],"was":old["lines"],"layout":layout,"fonts":[],"warnings":[],"fallback":fallback,"preview":preview,"previews":previews,"prepared":{"count":session.prepared_ui.len(),"bytes":session.prepared_ui.iter().map(|p|p.bytes).sum::<usize>(),"max_count":crate::transaction::MAX_PREPARED,"max_bytes":crate::preparation::MAX_BYTES}}),
+                json!({"ok":true,"token":token,"revision":session.rev.revision(),"geo":geo,"block":block,"mode":"text","generation":editor.map(|(_,g)|g),"reason":snapshot.fields.get("reason"),"info":if moved.is_some() { "Preview includes content moved below the paragraph." } else { "Prepared in the source paragraph's verified native layout." },"moved_below":moved,"fitted":snapshot.fields.get("fitted"),"lines":read["lines"],"was":old["lines"],"layout":layout,"fonts":[],"warnings":[],"fallback":fallback,"preview":preview,"previews":previews,"prepared":{"count":session.prepared_ui.len(),"bytes":session.prepared_ui.iter().map(|p|p.bytes).sum::<usize>(),"max_count":crate::transaction::MAX_PREPARED,"max_bytes":crate::preparation::MAX_BYTES}}),
             )
         })();
         if built.is_err() {

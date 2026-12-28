@@ -103,6 +103,7 @@ const { xlsxFile } = require('../../out-test/test/stress/generators/_write');
     await frame.waitForFunction(() => document.querySelector('td[data-r="3"][data-c="1"]')?.style.boxShadow.includes('inset'));
     assert.equal(await frame.locator('.row-num').first().textContent(), '1');
     assert.equal(await frame.locator('#query-schema').count(), 0);
+    await frame.waitForFunction(() => document.querySelector('.cm-content').textContent.includes('Table 2'));
     assert.match(await editor.innerText(), /Table 2"\s+LIMIT 100;$/);
     await frame.locator('#query-restore').click();
     assert.equal(await editor.innerText(), 'SELECT 42 AS saved_draft;');

@@ -426,17 +426,12 @@ async function main() {
       };
       const tbl = await openDoc('p10_table.pdf'), t0 = read(tbl.dst);
       let grown;
-      await run('P10 table cell grows: growth consent, then Make room below', async () => {
+      await run('P10 table cell grows and the rows below move without asking', async () => {
         await openCell(); await typeLong();
         // the typed source is checkpointed for recovery (0.3.2-0.3.3 refused every paragraph checkpoint)
         await until('draft checkpoint confirmed', () => F.evaluate(() => document.getElementById('draft-recovery-status')?.textContent === 'Draft recovery updated'), 20000);
-        assert.ok(await $('#ipgrowbox').isVisible(), `growth consent offered for ${await F.evaluate(() => S.draft.refusal?.code)}`);
-        await $('#ipgrowbox').check();
-        await until('Make room below offered', () => $('#ipmovebelow').isVisible(), 20000);
-        assert.ok(await $('#ipsave').isDisabled(), 'Apply stays disabled until the move is previewed');
-        assert.equal(await rev(), 0);
-        await $('#ipmovebelow').click();
         await until('move preview', () => F.evaluate(() => S.draft?.result?.moved_below?.height > 0 && S.draft.readyGen === S.draft.gen), 20000);
+        assert.equal(await rev(), 0, 'the preview changes nothing');
         await until('Apply enabled', async () => !(await $('#ipsave').isDisabled()), 20000);
         await edited(() => $('#ipsave').click());
         await until('editor closed', async () => !(await $('#editor').count()), 20000);
@@ -460,19 +455,15 @@ async function main() {
       await closeDoc();
 
       const merged = await openDoc('p10_merged.pdf');
-      // P12-3 reads merged cells: their row grows too, but only with both consents.
-      await run('P10 merged cell asks for room below, with nothing changed before consent', async () => {
+      // P12-3 reads merged cells: their row grows too.
+      await run('P10 merged cell previews the room below, with nothing changed before Apply', async () => {
         await openCell(); await typeLong();
-        if (await $('#ipgrowbox').isVisible()) await $('#ipgrowbox').check();
-        const code = await until('refusal by name', () => F.evaluate(() => { const c = S.draft?.refusal?.code; return c && c !== 'growth_needs_permission' ? c : null; }), 20000);
-        assert.equal(code, 'table_growth_unsupported');
-        assert.ok(await $('#ipsave').isDisabled(), 'Apply must be disabled');
-        await until('Make room below is offered', () => $('#ipmovebelow').isVisible(), 20000); // ticking the box prepares once more
+        await until('move preview', () => F.evaluate(() => S.draft?.result?.moved_below?.height > 0 && S.draft.readyGen === S.draft.gen), 20000);
         assert.equal(await rev(), 0, 'no edit was recorded');
         assert.equal(await sha(merged.dst), merged.hash);
         const out = read(await exportTo('p10_merged_out.pdf', 'Export anyway')), m0 = read(merged.dst);
         assert.deepEqual(out.lines, m0.lines, 'exported text differs from the source'); assert.deepEqual(out.paths, m0.paths, 'rules differ');
-        return `${code}; export equals the source`;
+        return 'export equals the source';
       });
       await closeDoc();
     }

@@ -219,7 +219,6 @@ await packagedSmoke(['PAGES', 'TABLES', 'FORMS'], 'fixtures/make_p11_p13_fixture
         const why = await h.frame.evaluate(() => window.__why.at(-1));
         assert.ok(code === 'form_bounds' || why?.below_blocked?.reason === 'form_bounds', `${code} ${JSON.stringify(why)}`);
         assert.ok(await $('#ipsave').isDisabled());
-        assert.ok(!(await $('#ipmovebelow').isVisible()));
         assert.equal(await rev(), 0);
         await discard();
         await isOriginal(doc.original, 'a refusal changed the document');

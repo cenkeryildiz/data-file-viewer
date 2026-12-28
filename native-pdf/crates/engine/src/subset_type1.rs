@@ -112,7 +112,7 @@ pub(super) fn used_codes(document: &Document, page: &Page, resource: &str) -> Op
 }
 
 /// The codes the page's own content draws with this resource; what its forms draw is not read.
-pub(super) fn page_codes(document: &Document, page: &Page, resource: &str) -> Option<[bool; 256]> {
+pub(crate) fn page_codes(document: &Document, page: &Page, resource: &str) -> Option<[bool; 256]> {
     let pieces = crate::text_edit::pieces(document, page, None).ok()?;
     let parsed = pieces.parse();
     let mut font = None;

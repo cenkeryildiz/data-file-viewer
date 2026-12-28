@@ -1,4 +1,5 @@
-//! Bounded raster requests through the pinned pdfcraft-render single-worker pool.
+//! Bounded raster requests through the pinned pdfcraft-render single-worker pool; a running
+//! search also has a small pool of its own for page text.
 //! Cancellation retires and waits for that worker before another native call proceeds.
 //! Long native operators may delay retirement; this is cooperative, not a hard kill.
 use dfv_pdf_protocol::errors::{
@@ -11,7 +12,7 @@ use pdfcraft_render::{
     device_pixels,
 };
 use serde_json::{Map, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +28,10 @@ pub const MAX_PNG_BYTES: usize = 64 << 20;
 /// parser/font/image caches are outside this per-session budget.
 pub const MAX_CACHE_BYTES: usize = 32 << 20;
 pub const MAX_CACHE_ENTRIES: usize = 16;
+/// Text workers of a running search: extraction is its slowest stage, and pages are independent.
+const SEARCH_WORKERS: usize = 2;
+/// Pages a search has in hand: the one it is matching and those read ahead of it.
+pub const SEARCH_WINDOW: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CacheKey {
@@ -136,7 +141,14 @@ impl Write for Encoded<'_> {
     }
 }
 
-/// Owns one upstream raster worker. No replacement worker is permitted, and retirement
+/// The pool of a running search and the pages it read before their turn.
+struct Reader {
+    pool: RenderPool,
+    held: HashMap<usize, RenderedPage>,
+    trace: Option<crate::glyph_repair::Ahead>,
+}
+
+/// Owns one upstream raster worker, plus a search's while it runs. No replacement worker is permitted, and retirement
 /// finishes before session close/cancellation returns, so abandoned work cannot overlap
 /// a later native operation. The upstream parser and image decoders are not hard-killable.
 pub struct Renderer {
@@ -144,41 +156,59 @@ pub struct Renderer {
     cache: PngCache,
     /// The same bytes in the system's renderer; `Some(None)` once it declined them.
     system: Option<Option<dfv_pdf_quartz::Document>>,
+    search: Option<Reader>,
+}
+
+fn pool(document: &Document, threads: usize) -> Result<RenderPool, ErrorBody> {
+    let mut pool = RenderPool::new(
+        Arc::clone(document.bytes()),
+        threads,
+        RenderConfig {
+            reject_oversize: true,
+            ..RenderConfig::default()
+        },
+    )
+    .without_replacements();
+    // Protocol controls own read deadlines. Disable the pool watchdog, whose normal
+    // policy can publish a timeout while a native operator is still retiring.
+    pool.set_stuck_after(Duration::MAX);
+    if pool.is_inline() {
+        return Err(
+            ErrorBody::new(UNAVAILABLE, "The raster worker could not be started.")
+                .reason("render_worker_unavailable"),
+        );
+    }
+    Ok(pool)
+}
+
+fn retire(pool: RenderPool) {
+    let retired = pool.retire();
+    while !retired.exited() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 impl Renderer {
     fn new(document: &Document) -> Result<Self, ErrorBody> {
-        let mut pool = RenderPool::new(
-            Arc::clone(document.bytes()),
-            1,
-            RenderConfig {
-                reject_oversize: true,
-                ..RenderConfig::default()
-            },
-        )
-        .without_replacements();
-        // Protocol controls own read deadlines. Disable the pool watchdog, whose normal
-        // policy can publish a timeout while a native operator is still retiring.
-        pool.set_stuck_after(Duration::MAX);
-        if pool.is_inline() {
-            return Err(
-                ErrorBody::new(UNAVAILABLE, "The raster worker could not be started.")
-                    .reason("render_worker_unavailable"),
-            );
-        }
         Ok(Self {
-            pool: Some(pool),
+            pool: Some(pool(document, 1)?),
             cache: PngCache::default(),
             system: None,
+            search: None,
         })
     }
 
+    /// The search is over: its workers and unread pages go.
+    pub fn end_search(&mut self) {
+        if let Some(reader) = self.search.take() {
+            retire(reader.pool);
+        }
+    }
+
     fn retire(&mut self) {
+        self.end_search();
         if let Some(pool) = self.pool.take() {
-            let retired = pool.retire();
-            while !retired.exited() {
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            retire(pool);
         }
     }
 }
@@ -345,16 +375,19 @@ pub fn extract_text(
     page: usize,
     control: Option<&ExecutionControl>,
 ) -> Result<Arc<PageText>, ErrorBody> {
-    let result = execute_request(
-        document,
-        renderer,
-        RenderRequest {
-            page,
-            kind: RequestKind::Text,
-            ..RenderRequest::default()
-        },
-        control,
-    )?;
+    let result = execute_request(document, renderer, text_request(page), control)?;
+    page_text(result)
+}
+
+fn text_request(page: usize) -> RenderRequest {
+    RenderRequest {
+        page,
+        kind: RequestKind::Text,
+        ..RenderRequest::default()
+    }
+}
+
+fn page_text(result: RenderedPage) -> Result<Arc<PageText>, ErrorBody> {
     if result.error.is_some() || !result.warnings.is_empty() {
         return Err(ErrorBody::new(
             INTERNAL,
@@ -366,6 +399,61 @@ pub fn extract_text(
         ErrorBody::new(INTERNAL, "The native renderer returned no text layer.")
             .reason("text_extraction_failed")
     })
+}
+
+/// The text of `pages[0]` for a search; the later pages are read meanwhile and held until a call
+/// asks for them first.
+pub fn search_text(
+    document: &Document,
+    renderer: &mut Option<Renderer>,
+    pages: &[usize],
+    control: Option<&ExecutionControl>,
+) -> Result<Arc<PageText>, ErrorBody> {
+    checkpoint(control)?;
+    let owned = match renderer {
+        Some(owned) => owned,
+        None => renderer.insert(Renderer::new(document)?),
+    };
+    let reader = match &mut owned.search {
+        Some(reader) => reader,
+        none => none.insert(Reader {
+            pool: pool(document, SEARCH_WORKERS)?,
+            held: HashMap::new(),
+            trace: None,
+        }),
+    };
+    let Some(&wanted) = pages.first() else {
+        return Err(ErrorBody::new(INTERNAL, "No page to read."));
+    };
+    reader.held.retain(|page, _| pages.contains(page));
+    reader.pool.set_queue(
+        pages
+            .iter()
+            .filter(|page| !reader.held.contains_key(page))
+            .map(|&page| text_request(page))
+            .collect(),
+    );
+    let began = std::time::Instant::now();
+    let result = loop {
+        // Every request preempts the step, so the workers carry on: they only read the opened bytes,
+        // and the resumed step finds their pages. A search that ended is retired by the session.
+        checkpoint(control)?;
+        if let Some(result) = reader.held.remove(&wanted) {
+            break result;
+        }
+        if let Some(result) = reader.pool.try_recv() {
+            reader.held.insert(result.request.page, result);
+        } else {
+            std::thread::sleep((began.elapsed() / 8).clamp(Duration::from_micros(50), Duration::from_millis(2)));
+        }
+    };
+    checkpoint(control)?;
+    page_text(result)
+}
+
+/// Where a running search keeps the glyph trace it has begun ahead; it ends with the workers.
+pub fn search_trace(renderer: &mut Option<Renderer>) -> Option<&mut Option<crate::glyph_repair::Ahead>> {
+    renderer.as_mut()?.search.as_mut().map(|reader| &mut reader.trace)
 }
 
 /// The page as the system's own viewer draws it, or `None` to use the pinned renderer.

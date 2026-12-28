@@ -306,6 +306,11 @@ fn builtin_gate(document: &Document, font: &Dict, metrics: &Metrics, encoded: &[
         }
         let glyph = names[usize::from(code)].as_deref().filter(|n| *n != ".notdef");
         let assumed = metrics.text_of(u32::from(code));
+        // A letter the program names at no code is not another letter but a missing one: `absent_from_subset` says so
+        // next, and the font can then be widened. A blank is not asked there, so it stays refused here.
+        if glyph.is_none() && subtype == Some(b"Type1") && assumed.as_deref().is_some_and(|t| !t.trim().is_empty()) && kept_glyphs(document, font).is_some() {
+            continue;
+        }
         if glyph.and_then(pdfcraft_fonts::pdf::glyph_text).as_deref() != assumed.as_deref() {
             return Err(refused(
                 "source_encoding_builtin",
@@ -946,6 +951,9 @@ mod tests {
         face.set(b"ToUnicode".to_vec(), Object::Ref(map));
         face.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
         all.set(b"Own".to_vec(), Object::Dict(face.clone()));
+        let mut bare = face.clone();
+        bare.remove(b"ToUnicode");
+        all.set(b"Bare".to_vec(), Object::Dict(bare));
         face.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
         all.set(b"Named".to_vec(), Object::Dict(face));
         resources.set(b"Font".to_vec(), Object::Dict(all));
@@ -954,6 +962,8 @@ mod tests {
         prove(&doc, &p, "Own", "a7").unwrap();
         assert_eq!(prove(&doc, &p, "Own", "a79").unwrap_err().details["missing"], serde_json::json!(["9"]));
         assert!(!draws_space(&doc, &p, "Own").unwrap());
+        // With no text map either, a letter the program names nowhere is missing, not of unknown meaning.
+        assert_eq!(prove(&doc, &p, "Bare", "a79").unwrap_err().details["missing"], serde_json::json!(["9"]));
         // A named encoding, not the program's own, says what the codes draw.
         prove(&doc, &p, "Named", "a7").unwrap();
         assert_eq!(prove(&doc, &p, "Named", "a79").unwrap_err().details["missing"], serde_json::json!(["9"]));
@@ -1285,18 +1295,14 @@ mod tests {
     #[test]
     fn staged_paragraph_fallback_preserves_source_and_outside_region() {
         use crate::transaction::Mutation;
-        let before = document();
-        let command = serde_json::json!({"page":0,"x":70.,"y":56.,"new_text":"İstanbul Iğdır exact native fallback source.","width":230.,"allow_growth":true});
-        assert!(
-            crate::reflow::ParagraphMutation::parse(&before, command.as_object().unwrap(), None)
-                .is_err()
-        );
-        let mutation = crate::reflow::ParagraphMutation::parse_with_fallback(
-            &before,
-            command.as_object().unwrap(),
-            None,
-        )
-        .unwrap();
+        let before = crate::below_tests::open(&crate::below_tests::pdf(
+            "BT /F1 12 Tf 14 TL 20 250 Td (exact native fallback source of) Tj T* (two rows here) Tj ET",
+        ));
+        let command = serde_json::json!({"page":0,"x":70.,"y":46.,"new_text":"İstanbul Iğdır exact native fallback source of two rows here","allow_growth":true});
+        // As on a computer without fonts of its own, where only the bundled one is left.
+        let parse = |offer| crate::reflow::ParagraphMutation::parse_inner(&before, command.as_object().unwrap(), None, offer, || &[]);
+        assert!(parse(false).is_err());
+        let mutation = parse(true).unwrap();
         let mut candidate = before.clone();
         let staged = mutation.apply(&mut candidate, None).unwrap().unwrap();
         let bytes =

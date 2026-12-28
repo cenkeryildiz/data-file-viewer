@@ -199,7 +199,7 @@ const assert = require('node:assert/strict');
       detail.hover = { images: document.querySelectorAll('img').length, text: document.body.textContent.includes('<img src=x onerror=window.__pwned=1>'), pwned: window.__pwned === 1, single: hostile.getOption().series[0].lineStyle.color, legend: hostile.getOption().legend[0] };
       return detail;
     });
-    assert.deepEqual(r.series.map(s => s.colour), ['#F8766D', '#00BFC4']);
+    assert.deepEqual(r.series.map(s => s.colour), ['#07076c', '#9b2226']);
     assert.deepEqual(r.series.map(s => [s.width, s.symbol, s.connect]), [[1.4, true, true], [1.4, true, true]]);
     assert.equal(r.y.min, r.y.want.min); assert.equal(r.y.max, r.y.want.max);
     assert.deepEqual(r.y.ticks, r.y.wantTicks);
@@ -216,7 +216,7 @@ const assert = require('node:assert/strict');
     assert.deepEqual(r.hover.images, 0);
     assert.equal(r.hover.text, true);
     assert.equal(r.hover.pwned, false);
-    assert.equal(r.hover.single, '#F8766D', 'a lone series takes the first hue_pal colour, not navy');
+    assert.equal(r.hover.single, '#07076c', 'a lone series takes the first report colour');
     assert.equal(r.hover.legend, undefined, 'a lone series has no legend');
 
     // The corner readout sits where the data is not: a rising ramp fills bottom-left to top-right, so no point may lie under it.

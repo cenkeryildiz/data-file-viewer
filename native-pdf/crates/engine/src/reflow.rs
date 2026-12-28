@@ -1071,7 +1071,7 @@ fn by_rows(
     });
     match (block, crate::flow::find(document, index, x, y, control)) {
         (_, Err(error)) if error.reason == "paragraph_dot_leader" => Err(error),
-        (Ok(s), Ok(rows)) if rows.rows() < s.block.rows.len() && !rows.parted && !rows.styled() && !rows.linked() => Ok(Err(s)),
+        (Ok(s), Ok(rows)) if rows.rows() < s.block.rows.len() && !two_in_one(&s) && !rows.parted && !rows.styled() && !rows.linked() => Ok(Err(s)),
         (block, Ok(mut rows)) => {
             // Only when both read the same words: a list number one of them leaves out would be lost.
             rows.block = !rows.written() && block.is_ok_and(|s| s.block.rows.len() == rows.rows() && squash(&s.block.text) == squash(&rows.text()));
@@ -1080,6 +1080,12 @@ fn by_rows(
         (Ok(s), Err(_)) => check(control).map(|()| Err(s)),
         (Err(error), Err(_)) => check(control).and(Err(error)),
     }
+}
+/// One face is set at one leading, which would close the gap between two paragraphs read as one.
+fn two_in_one(s: &Selection) -> bool {
+    let steps = s.block.rows.windows(2).map(|w| s.lines[w[0][0]].baseline()[1] - s.lines[w[1][0]].baseline()[1]);
+    let (least, most) = steps.fold((f64::MAX, 0_f64), |(a, b), s| (a.min(s), b.max(s)));
+    !s.mixed && s.record.is_none() && most > least * 1.4
 }
 /// A paragraph's words without the spaces and hyphens its line breaks add.
 fn squash(text: &str) -> String {
@@ -1107,10 +1113,11 @@ impl Rewrite {
             .and_then(Value::as_u64)
             .and_then(|n| usize::try_from(n).ok());
         let format = command.get("format").is_some_and(|f| !f.is_null());
+        let mut justified = None;
         if let (Some(index), Some(x), Some(y)) = (index, at("x"), at("y"))
             && let Ok(rows) = by_rows(document, index, x, y, control)?
         {
-            let block = rows.block;
+            let (block, even) = (rows.block, rows.justified_width());
             let edit = crate::flow::FlowMutation::parse(rows, command).map(|m| m.offering(offer_fallback));
             // The block writer cannot set a format: the rows writer's answer, refusal included, stands.
             if format {
@@ -1121,6 +1128,7 @@ impl Rewrite {
             if !block || edit.as_ref().is_ok_and(|m| m.typeable(document) && !m.needs_growth(document)) {
                 return edit.map(|m| Self::Rows(Box::new(m)));
             }
+            justified = edit.ok().zip(even);
         }
         if format {
             return Err(refused(
@@ -1133,6 +1141,13 @@ impl Rewrite {
         } else {
             ParagraphMutation::parse(document, command, control)
         };
+        // The block writer would leave the right edge of justified rows uneven where it does not read them as justified, and
+        // past the column where it takes the space behind each row for a part of it.
+        if let Some((rows, width)) = justified
+            && block.as_ref().is_ok_and(|m| m.target.align != Align::Justify || (m.width - width).abs() > 1.)
+        {
+            return Ok(Self::Rows(Box::new(rows)));
+        }
         // Rows it can only fill until they are too stretched may spread well over the whole paragraph.
         if let (Ok(m), Some(index), Some(x), Some(y)) = (&block, index, at("x"), at("y"))
             && m.target.record.is_none()
@@ -1149,6 +1164,17 @@ impl Rewrite {
         if block.as_ref().is_err_and(|e| e.reason == "missing_glyph" || offer_fallback && e.reason == "fallback_visibly_different")
             && let (Some(index), Some(x), Some(y)) = (index, at("x"), at("y"))
             && let Ok(rows) = crate::flow::find(document, index, x, y, control)
+            && let Ok(edit) = crate::flow::FlowMutation::parse(rows, command).map(|m| m.offering(offer_fallback))
+            && (edit.needs_growth(document) || edit.below_need(document).is_ok())
+        {
+            return Ok(Self::Rows(Box::new(edit)));
+        }
+        // Drawings the block writer has no way to rewrite (forms, shaped or custom layouts) the rows writer may.
+        if let (Ok(m), Some(index), Some(x), Some(y)) = (&block, index, at("x"), at("y"))
+            && m.target.record.is_none()
+            && m.apply(&mut document.clone(), control).is_err_and(|e| e.reason == "paragraph_source_unsupported")
+            && let Ok(rows) = crate::flow::find(document, index, x, y, control)
+            && squash(&rows.text()) == squash(&m.target.block.text)
             && let Ok(edit) = crate::flow::FlowMutation::parse(rows, command).map(|m| m.offering(offer_fallback))
             && (edit.needs_growth(document) || edit.below_need(document).is_ok())
         {
@@ -1178,6 +1204,24 @@ impl Rewrite {
             Self::Block(m) => m.old_box(document),
             Self::Rows(m) => m.target.old_box(document),
         }
+    }
+    /// The row writer for the same edit, which can set the paragraph smaller and closer; `None` where it reads other
+    /// rows or words than this writer does, or the edit asks for a format or width of its own.
+    pub(crate) fn fitting(&self, document: &Document, command: &Map<String, Value>, control: Option<&ExecutionControl>, offer_fallback: bool) -> Option<crate::flow::FlowMutation> {
+        if ["format", "width"].iter().any(|k| command.get(*k).is_some_and(|v| !v.is_null())) {
+            return None;
+        }
+        let at = |key: &str| command.get(key).and_then(Value::as_f64);
+        let index = usize::try_from(command.get("page")?.as_u64()?).ok()?;
+        let rows = crate::flow::find(document, index, at("x")?, at("y")?, control).ok()?;
+        let (count, text) = match self {
+            Self::Block(m) => (m.target.block.rows.len(), squash(&m.target.block.text)),
+            Self::Rows(m) => (m.target.rows(), squash(&m.target.text())),
+        };
+        if rows.linked() || rows.is_tail() || rows.rows() != count || squash(&rows.text()) != text {
+            return None;
+        }
+        crate::flow::FlowMutation::parse(rows, command).ok().map(|m| m.offering(offer_fallback))
     }
     /// The rows' boxes in page space; `None` when a list marker is drawn apart from them.
     pub(crate) fn row_boxes(&self) -> Option<Vec<[f64; 4]>> {
@@ -1271,7 +1315,7 @@ pub struct ParagraphMutation {
     grow: bool,
     id: String,
     fallback: Option<fallback::Plan>,
-    extension: Option<crate::subset_extend::Embedded>,
+    extension: Option<crate::extend::Extension>,
     force_rewrite: bool,
     /// Drawn by a form, edited on the page-space view of its drawing: the record the writer saves belongs to the
     /// view and is dropped, so the written paragraph is found again by its baseline and text.
@@ -1352,16 +1396,11 @@ impl ParagraphMutation {
                 }
             }
         }
-        // One face is set at one leading, which would close the gap between two paragraphs read as one.
-        if !target.mixed && target.record.is_none() {
-            let steps = target.block.rows.windows(2).map(|w| target.lines[w[0][0]].baseline()[1] - target.lines[w[1][0]].baseline()[1]);
-            let (least, most) = steps.fold((f64::MAX, 0_f64), |(a, b), s| (a.min(s), b.max(s)));
-            if most > least * 1.4 {
-                return Err(refused(
-                    "paragraph_layout_unsupported",
-                    "Two paragraphs stand close together here, so their lines are edited one by one.",
-                ));
-            }
+        if two_in_one(&target) {
+            return Err(refused(
+                "paragraph_layout_unsupported",
+                "Two paragraphs stand close together here, so their lines are edited one by one.",
+            ));
         }
         let mut extension = None;
         let fallback = if target.mixed {
@@ -1400,7 +1439,7 @@ impl ParagraphMutation {
                     // A matching installed face that would look different is a typed refusal, but the
                     // whole-paragraph offer below stays available when the caller asked for it.
                     let mut different = None;
-                    match crate::subset_extend::Embedded::plan(document, &p, &first.font, &required, font_entries()) {
+                    match crate::extend::Extension::plan_with(document, &p, &first.font, &required, font_entries()) {
                         Err(e) if e.reason == "fallback_visibly_different" => different = Some(e),
                         planned => extension = planned?,
                     }
@@ -2383,6 +2422,16 @@ mod tests {
                     .contains("BT /F1 12 Tf 40 40 Td (footer text) Tj ET")
             );
         }
+    }
+
+    #[test]
+    fn an_unchanged_row_that_kerning_narrowed_does_not_wrap() {
+        let body = "BT /F1 12 Tf 40 250 Td [(aaaa) -333 (a) 100 (a) -333 (aaaa) -333 (aaaa) -333 (aaaa)] TJ \
+            0 -14 Td [(bbbb) -333 (bbbb)] TJ ET";
+        let out = refill_with(&paragraph_page(body, None), "aaaa aa aaaa aaaa aaaa bbbb cccc").unwrap();
+        let rows = page_rows(&out);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].2.split_whitespace().count(), 5, "{rows:?}");
     }
 
     #[test]

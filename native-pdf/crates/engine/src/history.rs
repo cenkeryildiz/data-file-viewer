@@ -8,7 +8,7 @@ use dfv_pdf_protocol::errors::{
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub const DEFAULT_MAX_BYTES: u64 = 512 << 20;
 pub const MAX_STATES: usize = 100_000;
@@ -29,6 +29,9 @@ pub struct StoredState {
     backup_parent: Option<String>,
     backup_ops: Vec<Value>,
     storage: Storage,
+    /// The backup checksum and page count, kept once the bytes have been checked: a stored state never changes, and
+    /// checking every one again after each edit made each edit slower than the last.
+    checked: OnceLock<(String, usize)>,
 }
 impl StoredState {
     fn charged(&self) -> u64 {
@@ -77,6 +80,7 @@ impl History {
             backup_parent: None,
             backup_ops: Vec::new(),
             storage: Storage::Baseline(bytes),
+            checked: OnceLock::new(),
         };
         Self {
             initial: id.clone(),
@@ -172,6 +176,7 @@ impl History {
             backup_parent: Some(self.current.clone()),
             backup_ops: Vec::new(),
             storage,
+            checked: OnceLock::new(),
         };
         Ok(Pending { state })
     }
@@ -365,12 +370,16 @@ impl History {
         ids.sort();
         for id in ids {
             let s = &self.states[id];
-            let bytes = self.reconstruct(id)?;
-            let pages = pdfcraft_model::pages(
-                &pdfcraft_cos::Document::open(Arc::clone(&bytes))
-                    .map_err(|_| corrupt("A stored history state cannot reopen."))?,
-            )
-            .len();
+            if s.checked.get().is_none() {
+                let bytes = self.reconstruct(id)?;
+                let pages = pdfcraft_model::pages(
+                    &pdfcraft_cos::Document::open(Arc::clone(&bytes))
+                        .map_err(|_| corrupt("A stored history state cannot reopen."))?,
+                )
+                .len();
+                let _ = s.checked.set((crate::backup::hash(&bytes), pages));
+            }
+            let (hash, pages) = s.checked.get().ok_or_else(|| corrupt("A stored history state was not checked."))?;
             let (kind, base, data) = match &s.storage {
                 Storage::Baseline(b) => ("baseline", None, Arc::clone(b)),
                 Storage::Full(b) => ("snapshot", None, Arc::clone(b)),
@@ -379,7 +388,7 @@ impl History {
                 }
             };
             let name = format!("{}.{}", id, if base.is_some() { "seg" } else { "pdf" });
-            states.push(json!({"state_id":id,"length":s.length,"digest":crate::backup::hash(&bytes),"pages":pages,"kind":kind,"artifact":name,"base":base,"parent":s.backup_parent,"ops":s.backup_ops,"native_ops":s.ops}));
+            states.push(json!({"state_id":id,"length":s.length,"digest":hash,"pages":pages,"kind":kind,"artifact":name,"base":base,"parent":s.backup_parent,"ops":s.backup_ops,"native_ops":s.ops}));
             artifacts.insert(name, data);
         }
         Ok(crate::backup::Snapshot {
@@ -467,6 +476,7 @@ impl History {
                 backup_parent: parent,
                 backup_ops: own_ops,
                 storage,
+                checked: OnceLock::new(),
             };
             bytes = bytes
                 .checked_add(state.charged())

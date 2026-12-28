@@ -1,7 +1,7 @@
 //! New letters for embedded Type 1 and bare CFF programs whose original cannot supply them: the outlines of an
 //! installed face that measures the same are added as new charstrings. The charstrings, encoding and metrics the
 //! program already has keep their bytes (`same_face` proves it), and nothing but the new glyphs comes from the donor.
-use super::{Added, Embedded, Entry, FIT, MAX_DONORS, MAX_NEW, ProgramKind, X_HEIGHT, cff, may_subset, name_of, program_of, resolved, type1};
+use super::{Added, Embedded, Entry, FIT, MAX_DONORS, MAX_NEW, ProgramKind, X_HEIGHT, cff, may_subset, name_of, nearest_first, program_of, resolved, type1};
 use crate::extend::used;
 use crate::fallback::{family, font_dict, math_name, plain_name, prove, want};
 use crate::local_fonts;
@@ -22,13 +22,50 @@ pub(super) type Drawn = (Vec<PathElement>, f32);
 /// A program's glyphs by name, the glyph names of its own encoding, and its units per em.
 pub(super) type Program = (BTreeMap<String, Drawn>, Vec<(u8, String)>, i32);
 
-fn donor_glyph(font: &FontRef, upem: i32, c: char) -> Option<Drawn> {
+pub(super) fn donor_glyph(font: &FontRef, upem: i32, c: char) -> Option<Drawn> {
     let gid = font.charmap().map(c)?;
     let size = Size::new(upem as f32);
     let mut path = Vec::new();
     font.outline_glyphs().get(gid)?.draw(DrawSettings::unhinted(size, LocationRef::default()), &mut path).ok()?;
     let width = font.glyph_metrics(size, LocationRef::default()).advance_width(gid)?;
     (width > 0. && path.len() <= 4096).then_some((path, width.round()))
+}
+
+/// The inked area of an outline, curves taken as eight chords: at one size it grows with the thickness of the strokes.
+pub(super) fn ink(path: &[PathElement]) -> f64 {
+    let (mut area, mut start, mut at) = (0., (0f32, 0f32), (0f32, 0f32));
+    let mut line = |a: &mut (f32, f32), b: (f32, f32)| {
+        area += f64::from(a.0) * f64::from(b.1) - f64::from(b.0) * f64::from(a.1);
+        *a = b;
+    };
+    for e in path {
+        match *e {
+            PathElement::MoveTo { x, y } => {
+                line(&mut at, start);
+                (start, at) = ((x, y), (x, y));
+            }
+            PathElement::LineTo { x, y } => line(&mut at, (x, y)),
+            PathElement::QuadTo { cx0, cy0, x, y } => {
+                let p = at;
+                for t in (1..=8).map(|n| n as f32 / 8.) {
+                    let u = 1. - t;
+                    let of = |a: f32, b: f32, c: f32| u * u * a + 2. * u * t * b + t * t * c;
+                    line(&mut at, (of(p.0, cx0, x), of(p.1, cy0, y)));
+                }
+            }
+            PathElement::CurveTo { cx0, cy0, cx1, cy1, x, y } => {
+                let p = at;
+                for t in (1..=8).map(|n| n as f32 / 8.) {
+                    let u = 1. - t;
+                    let of = |a: f32, b: f32, c: f32, d: f32| u * u * u * a + 3. * u * u * t * b + 3. * u * t * t * c + t * t * t * d;
+                    line(&mut at, (of(p.0, cx0, cx1, x), of(p.1, cy0, cy1, y)));
+                }
+            }
+            PathElement::Close => line(&mut at, start),
+        }
+    }
+    line(&mut at, start);
+    area.abs() / 2.
 }
 
 // ---- charstrings -------------------------------------------------------------------------
@@ -363,7 +400,7 @@ fn twins(name: &str) -> Vec<String> {
 }
 
 /// A donor's letters are made at most this much larger or smaller: beyond it their stems look too heavy or too light.
-const RESIZE: f64 = 0.15;
+pub(super) const RESIZE: f64 = 0.15;
 fn sized((path, width): Drawn, by: f32) -> Drawn {
     if by == 1. {
         return (path, width);
@@ -380,29 +417,27 @@ fn sized((path, width): Drawn, by: f32) -> Drawn {
     (path.collect(), (width * by).round())
 }
 
-/// Donor/source ratios of advance and x-height (cap height when no such letter is held) over what both draw.
-fn fit(own: &BTreeMap<String, Drawn>, upem: i32, donor: &FontRef) -> Option<(f64, f64)> {
-    let top = |path: &[PathElement]| {
-        path.iter().filter_map(|e| match *e {
-            PathElement::MoveTo { y, .. } | PathElement::LineTo { y, .. } | PathElement::QuadTo { y, .. } | PathElement::CurveTo { y, .. } => Some(f64::from(y)),
-            PathElement::Close => None,
-        }).fold(0., f64::max)
-    };
-    let (mut widths, mut small, mut large) = ([0.; 2], [0.; 2], [0.; 2]);
+/// Donor/source ratios of advance, x-height (cap height when no such letter is held) and stroke weight over what both draw.
+fn fit(own: &BTreeMap<String, Drawn>, upem: i32, donor: &FontRef) -> Option<(f64, f64, f64)> {
+    let (mut widths, mut small, mut large, mut inks) = ([0.; 2], [0.; 2], [0.; 2], [0.; 2]);
     for (name, ours) in own {
         let Some(c) = read_fonts::ps::agl::name_to_char(name).filter(char::is_ascii_alphanumeric) else { continue };
         let Some(theirs) = donor_glyph(donor, upem, c) else { continue };
         for (n, drawn) in [ours, &theirs].into_iter().enumerate() {
             widths[n] += f64::from(drawn.1);
+            inks[n] += ink(&drawn.0);
             if X_HEIGHT.contains(c) {
-                small[n] += top(&drawn.0);
+                small[n] += super::top(&drawn.0);
             } else if c.is_ascii_uppercase() {
-                large[n] += top(&drawn.0);
+                large[n] += super::top(&drawn.0);
             }
         }
     }
     let height = if small[0] > 0. { small } else { large };
-    (widths[0] > 0. && height[0] > 0.).then(|| (widths[1] / widths[0], height[1] / height[0]))
+    (widths[0] > 0. && height[0] > 0. && inks[0] > 0.).then(|| {
+        let (width, height) = (widths[1] / widths[0], height[1] / height[0]);
+        (width, height, inks[1] / inks[0] / (width * height))
+    })
 }
 
 /// Outlines of `missing` from the face that fits best: a redrawing of the same design, the same family, then the class.
@@ -419,21 +454,21 @@ fn donated(
     let name = type1::face(base_font);
     let own_family = family(base_font);
     let related = |e: &Entry| family(&e.postscript) == own_family;
-    let mut nearest: Option<(f64, f64, String)> = None;
+    let mut nearest: Option<(f64, f64, f64, String)> = None;
     let mut best: Option<((bool, bool, f64), Vec<Drawn>)> = None;
     let mut measure = |bytes: Vec<u8>, face: &str, other: bool| {
         let Some(font) = FontRef::new(&bytes).ok().filter(|f| local_fonts::editable(f) && may_subset(&bytes)) else { return false };
         let Some(drawn) = missing.iter().map(|c| donor_glyph(&font, upem, *c)).collect::<Option<Vec<_>>>() else { return false };
-        let Some((width, height)) = fit(own, upem, &font) else { return false };
+        let Some((width, height, weight)) = fit(own, upem, &font) else { return false };
         let mut off = (width - 1.).abs().max((height - 1.).abs());
         // A face of the same proportions that draws its letters larger or smaller is brought to the size of the source's.
         let resized = off > FIT && (height - 1.).abs() <= RESIZE;
         if resized {
             off = (width / height - 1.).abs();
         }
-        if off > limit {
+        if off > limit || !super::SAME_WEIGHT.contains(&weight) {
             if nearest.as_ref().is_none_or(|n| off < (n.0 - 1.).abs().max((n.1 - 1.).abs())) {
-                nearest = Some((width, height, face.to_owned()));
+                nearest = Some((width, height, weight, face.to_owned()));
             }
             return false;
         }
@@ -459,16 +494,21 @@ fn donated(
                     && (related(e) || (e.mono == class.mono && (class.mono || e.serif == Some(class.serif))))
             })
             .collect();
-        candidates.sort_by_key(|e| !related(e));
+        let letters = own.iter().filter_map(|(name, (path, width))| {
+            let c = read_fonts::ps::agl::name_to_char(name).filter(char::is_ascii_alphanumeric)?;
+            Some((c, f64::from(*width) / f64::from(upem), super::top(path) / f64::from(upem)))
+        }).collect::<Vec<_>>();
+        nearest_first(&mut candidates, &letters, &related, true);
         for entry in candidates.into_iter().take(MAX_DONORS) {
-            if let Some(bytes) = local_fonts::read(entry) {
-                measure(bytes, &entry.family, !related(entry));
+            // Nearest first: the first that fits is taken.
+            if local_fonts::read(entry).is_some_and(|bytes| measure(bytes, &entry.family, !related(entry))) {
+                break;
             }
         }
     }
     match (best, nearest) {
         (Some((_, drawn)), _) => Ok(Some(drawn)),
-        (None, Some((width, height, face))) => Err(super::unlike(&face, width, height, missing)),
+        (None, Some((width, height, weight, face))) => Err(super::unlike(&face, [width, height, weight], missing)),
         (None, None) => Ok(None),
     }
 }
@@ -553,7 +593,8 @@ pub(super) fn plan(
     if missing.is_empty() || missing.len() > MAX_NEW {
         return Ok(None);
     }
-    let currency = crate::fallback::mac_currency(document, &font, &metrics);
+    // Code 0xDB of the Mac table is not a euro in a PDF.
+    let currency = super::base_encoding(document, &font).is_some_and(|base| base == b"MacRomanEncoding");
     let mut taken: Vec<u8> = Vec::new();
     // Codes the encoding leaves free: the ones no encoding names first, then any other this font and page do not use.
     let free = crate::extend::FREE.into_iter().chain(128..=255).chain((1..32).filter(|c| !matches!(c, 9 | 10 | 13)));
@@ -575,7 +616,13 @@ pub(super) fn plan(
                 let written = metrics.encode(&c.to_string()).filter(|b| b.len() == 1).map(|b| b[0]);
                 let mapped = written.into_iter().chain((1..=255).filter(|code| metrics.text_of((*code).into()).is_some_and(|t| t.chars().eq([c]))));
                 let mapped = mapped.into_iter().find(|code| !names.contains_key(code) && !taken.contains(code) && !drawn_here(*code));
-                let Some(code) = mapped.or_else(|| free.find(|code| !taken.contains(code))) else { return Ok(None) };
+                // Last, a code the base encoding names for a letter this program has no glyph for and the page does not draw.
+                let idle = || {
+                    (33..=255).find(|code| {
+                        !taken.contains(code) && !drawn_here(*code) && (c != '€' || *code != 0xDB || !currency) && names.get(code).is_none_or(|n| !own.contains_key(n))
+                    })
+                };
+                let Some(code) = mapped.or_else(|| free.find(|code| !taken.contains(code))).or_else(idle) else { return Ok(None) };
                 let held = own.keys().find(|n| read_fonts::ps::agl::name_to_char(n) == Some(c));
                 (code, held.cloned().unwrap_or_else(|| name_of(c)), true)
             }
@@ -598,7 +645,12 @@ pub(super) fn plan(
     let charset = match resolved(document, desc, b"CharSet") {
         Some(Object::String(s)) => {
             let mut set = s.bytes;
-            drawn.iter().for_each(|(name, _)| set.extend([b"/", name.as_bytes()].concat()));
+            // Also a glyph the program held but its /CharSet left out, which is now written.
+            for a in &added {
+                if !set.split(|b| *b == b'/').any(|n| n == a.name.as_bytes()) {
+                    set.extend([b"/", a.name.as_bytes()].concat());
+                }
+            }
             Some(set)
         }
         _ => None,
@@ -613,7 +665,9 @@ pub(super) fn plan(
     let same = if old_type1 { type1::same_face(&old, &program) } else { cff::same_face(&old, &program) };
     let kept = same.is_some()
         && read(&program).is_some_and(|(now, codes, _)| {
-            codes == builtin
+            // The program may name codes of letters it left out: one of them now draws its letter, where the page drew nothing with it.
+            builtin.iter().all(|old| codes.contains(old))
+                && codes.iter().all(|new| builtin.contains(new) || drawn.iter().any(|d| d.0 == new.1) && !drawn_here(new.0))
                 && now.len() == own.len() + drawn.len()
                 && added.iter().all(|a| now.get(&a.name).is_some_and(|(path, width)| (f64::from(*width) * 1000. / f64::from(upem) - a.width).abs() < 0.5 && (a.c.is_whitespace() || !path.is_empty())))
         });
@@ -671,6 +725,22 @@ mod tests {
         let full = donor_glyph(&font, 1000, 'x').unwrap();
         assert!((got[0].1 / full.1 - 0.9).abs() < 0.01, "{} {}", got[0].1, full.1);
         assert_eq!(donated(&own(0.85), 1000, "Zeta-Regular", class, &['x'], &entries, FIT).unwrap_err().reason, "fallback_visibly_different");
+        // The same letters in strokes a third as heavy: no match, however near the face may be.
+        let thin = own(1.).into_iter().map(|(n, (path, width))| {
+            let inner = sized((path.clone(), width), 0.8).0;
+            // The outline and, inside it, a smaller one turned round, which leaves a hollow letter.
+            let mut hollow = path;
+            let points = inner.iter().filter_map(|e| match *e {
+                PathElement::MoveTo { x, y } | PathElement::LineTo { x, y } | PathElement::QuadTo { x, y, .. } | PathElement::CurveTo { x, y, .. } => Some((x, y)),
+                PathElement::Close => None,
+            }).collect::<Vec<_>>();
+            for (i, (x, y)) in points.into_iter().rev().enumerate() {
+                hollow.push(if i == 0 { PathElement::MoveTo { x, y } } else { PathElement::LineTo { x, y } });
+            }
+            (n, (hollow, width))
+        }).collect::<BTreeMap<_, _>>();
+        let error = donated(&thin, 1000, "Zeta-Regular", class, &['x'], &entries, super::super::NEAR).unwrap_err();
+        assert!(error.reason == "fallback_visibly_different" && error.details["weight_ratio"].as_f64().unwrap() > 1.33);
     }
 
     /// A Type 1 program of three glyphs written here, so no font file of the machine is needed.

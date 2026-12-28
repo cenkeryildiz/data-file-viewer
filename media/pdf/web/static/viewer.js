@@ -1820,18 +1820,24 @@ function drawSelection() {
   document.querySelectorAll(".selband").forEach((el) => el.remove());
   syncMarkGroup();
   if (SEL.page === null || !SEL.range) return;
-  const layer = document.querySelector(`.tlayer[data-page="${SEL.page}"]`);
-  const page = S.doc.pages.find((p) => p.index === SEL.page);
-  if (!layer || !page) return;
-  for (const [x0, y0, x1, y1] of selectionRects(SEL.chars, SEL.range)) {
+  drawBands(SEL.page, selectionRects(SEL.chars, SEL.range), "selband");
+}
+
+function drawBands(index, rects, name, color) {
+  const layer = document.querySelector(`.tlayer[data-page="${index}"]`);
+  const page = S.doc.pages.find((p) => p.index === index);
+  if (!layer || !page) return [];
+  return rects.map(([x0, y0, x1, y1]) => {
     const el = document.createElement("div");
-    el.className = "selband";
+    el.className = name;
+    if (color) el.style.background = rgb(color);
     el.style.left = `${(x0 / page.width) * 100}%`;
     el.style.top = `${(y0 / page.height) * 100}%`;
     el.style.width = `${((x1 - x0) / page.width) * 100}%`;
     el.style.height = `${((y1 - y0) / page.height) * 100}%`;
     layer.appendChild(el);
-  }
+    return el;
+  });
 }
 
 function clearSelection() {
@@ -2063,7 +2069,7 @@ document.addEventListener("click", (ev) => {
  * takes a colour you read AGAINST rather than through, which Config_PDF.py
  * chooses (UNDERLINE_COLOR, STRIKEOUT_COLOR), so there is nothing to pick.
  */
-const MARKUP = { active: null, choice: {kind:"Highlight", color:null}, noteColor: null, busy: false, doc: null };
+const MARKUP = { active: null, choice: {kind:"Highlight", color:null}, noteColor: null, busy: 0 /* marks not written yet */, last: null, doc: null };
 function setActiveMarkup(kind) {
   MARKUP.active = kind ? {kind, color:kind === "Highlight" ? MARKUP.choice.color : null} : null;
   syncMarkGroup();
@@ -2261,7 +2267,6 @@ function syncMarkGroup() {
 function finishSelection() {
   syncMarkGroup();
   if (MARKUP.active && SEL.range && SEL.page !== null) {
-    if (MARKUP.busy) { toast('Wait for the current mark, then select again.', 'warn'); return; }
     void applyMark(MARKUP.active.kind, MARKUP.active.color);
   } else {
     annotateStyleButtons();
@@ -2363,7 +2368,7 @@ const rgb = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join(",")})`;
  * in what colour. See annot.mark and pdf_annots.covering_mark.
  */
 async function applyMark(kind, color) {
-  if (MARKUP.busy || SEL.page === null || !SEL.range || !SEL.chars) return;
+  if (SEL.page === null || !SEL.range || !SEL.chars) return;
   const rects = selectionRects(SEL.chars, SEL.range);
   // null means "whatever Config_PDF.py says this kind of mark should be" --
   // which is not the highlight palette for a line drawn under or through text,
@@ -2371,15 +2376,41 @@ async function applyMark(kind, color) {
   // underline cannot be seen at all.
   const body = { page: SEL.page, kind, rects, color: color || null, geo: SEL.chars?.geo };
   if (!rects.length) return;
-  MARKUP.busy = true;
-  clearSelection();
   // A completed selection is consumed before any await: neither a second event
   // nor a toolbar click may toggle the just-created mark back off.
-  try {
-    const result = await mutate("annot.mark", body, (r) => r.reason);
-    if (!result) setActiveMarkup(null); // Never repeat an uncertain/refused mutation.
-    return result;
-  } finally { MARKUP.busy = false; syncMarkGroup(); }
+  clearSelection();
+  const bands = kind === "Highlight" ? drawBands(body.page, rects, "markband", color || S.doc.palette?.[0]) : [];
+  // One mark at a time, in the order they were made: a drag never waits for the last one to be written.
+  MARKUP.busy++;
+  syncMarkGroup();
+  const before = MARKUP.last;
+  const run = MARKUP.last = (async () => {
+    await before;
+    try {
+      const result = await mutate("annot.mark", body, (r) => r.reason);
+      if (!result) setActiveMarkup(null); // Never repeat an uncertain/refused mutation.
+      return result;
+    } finally {
+      MARKUP.busy--;
+      syncMarkGroup();
+      dropBands(bands, body.page);
+    }
+  })();
+  return run;
+}
+
+/* Take the bands of a finished mark away in the frame in which the page's own
+ * picture of it is up, so the colour neither blinks nor lies about a refusal. */
+function dropBands(bands, page) {
+  if (!bands.length) return;
+  const end = performance.now() + 5000;
+  const look = () => {
+    const wrap = VIEW.shells[page];
+    const waiting = wrap?.isConnected && [wrap, ...wrap.querySelectorAll(".tile")].some((h) => h.loading);
+    if (waiting && performance.now() < end) return requestAnimationFrame(look);
+    bands.forEach((el) => el.remove());
+  };
+  look();
 }
 
 /* ----------------------------- text editing ----------------------------- */
@@ -2565,9 +2596,9 @@ async function openInPlace(pageIndex, x, y, probe) {
     <span class="iplines"></span>
     <span class="ipstatus"></span>
     <button class="ebtn ghost hidden" id="ipgoto" type="button">Show</button>
-    <label class="ipgrow hidden"><input type="checkbox" id="ipgrowbox"> allow it to grow taller</label>
-    <button class="ebtn hidden" id="ipmovebelow" type="button" title="Preview moving items below this paragraph">Make room below</button>
-    <button class="ebtn hidden" id="ipnextpage" type="button" title="Preview moving the last lines of this paragraph to the top of the next page">Continue on the next page</button>
+    <label class="ipfit" title="When there is no room, set this paragraph slightly closer and smaller (at least 95%); what still does not fit goes on to the next page. No page is added."><input type="checkbox" id="ipfittext"> Adjust text</label>
+    <label class="ipfit" title="When there is no room, make the pictures below slightly smaller (at least 90%)"><input type="checkbox" id="ipfitpictures"> Adjust pictures</label>
+    <button class="ebtn hidden" id="ipnextpage" type="button" title="Preview moving what no longer fits, the end of this paragraph or what is below it, to the top of the next page">Continue on the next page</button>
     <button class="ebtn ghost hidden" id="ipline" type="button" title="Leave the rest of the paragraph where it is">Edit this line only</button>
     ${probe.marker ? `<button class="ebtn ghost" id="edemark">Remove the ${escapeHtml(probe.marker.kind)}</button>` : ""}
     <span class="ipspacer"></span>
@@ -2610,17 +2641,15 @@ async function openInPlace(pageIndex, x, y, probe) {
   area.addEventListener("compositionend", () => { ed.composing = false; draftChanged(ed); });
   wireSource(ed, source, bar);
   const handles = !latex && para.column_width > 0;
-  bar.querySelector("#ipgrowbox").addEventListener("change", (ev) => {
-    ed.grow = ev.target.checked;
-    ed.moveBelowText = null;
-    ed.nextPageText = null;
-    draftChanged(ed, 0);
-  });
-  bar.querySelector("#ipmovebelow").onclick = () => {
-    if (ed.answered !== ed.gen || !ed.refusal?.canMoveBelow) return;
-    ed.moveBelowText = ed.text();
-    draftChanged(ed, 0);
-  };
+  for (const [id, key] of [["#ipfittext", "text"], ["#ipfitpictures", "pictures"]]) {
+    const box = bar.querySelector(id);
+    box.checked = FIT[key];
+    box.addEventListener("change", () => {
+      FIT[key] = box.checked;
+      try { localStorage.setItem(FIT_KEY, JSON.stringify(FIT)); } catch {}
+      draftChanged(ed, 0);
+    });
+  }
   bar.querySelector("#ipnextpage").onclick = () => {
     if (ed.answered !== ed.gen || !ed.refusal?.canContinue) return;
     ed.nextPageText = ed.text();
@@ -2753,7 +2782,11 @@ function drawContinued(v, token, result) {
   if ((v.continued || "") === token) return;
   v.continued = token;
   document.querySelectorAll?.(".ippreview.ipmore").forEach((el) => el.remove());
-  for (const { page, preview } of token ? result.previews : []) {
+  // A page the edit adds is not on screen before it is applied; those after it still have their old numbers.
+  const added = token ? result.previews.find((p) => p.added)?.page ?? Infinity : Infinity;
+  for (const { page: at, preview } of token ? result.previews : []) {
+    if (at === added) continue;
+    const page = at > added ? at - 1 : at;
     const info = S.doc.pages.find((p) => p.index === page);
     if (!info || !preview?.png) continue;
     const el = document.createElement("div");
@@ -2836,27 +2869,47 @@ function showDraft(ed, v) {
   lines.textContent = now == null ? "" : now === was || was == null
     ? `${now} line${now === 1 ? "" : "s"}` : `${was} → ${now} lines`;
   lines.classList.toggle("warn", now > was);
-  const growing = ed.refusal?.code === "growth_needs_permission" || ed.refusal?.asksGrowth || ed.grow;
-  bar.querySelector(".ipgrow").classList.toggle("hidden", !growing);
-  bar.querySelector("#ipgrowbox").checked = ed.grow;
-  bar.querySelector("#ipmovebelow").classList.toggle("hidden", !ed.refusal?.canMoveBelow || ed.answered !== ed.gen || ed.pending);
   const nextPage = bar.querySelector("#ipnextpage");
   nextPage.classList.toggle("hidden", !ed.refusal?.canContinue || ed.answered !== ed.gen || ed.pending);
   const rows = ed.refusal?.continueRows;
   const across = ed.refusal?.continuePages || [];
-  nextPage.textContent = across.length > 1
+  nextPage.textContent = across.some((p) => p.added) ? "Add a page and continue there" : across.length > 1
     ? `Continue across pages ${across.map((p) => p.page + 1).join(", ")}`
     : Number.isInteger(rows) && rows > 0
       ? `Continue on the next page (${rows} line${rows === 1 ? "" : "s"})` : "Continue on the next page";
+  bar.querySelectorAll(".ipfit").forEach((el) => el.classList.toggle("hidden", latex || moved));
   // A paragraph that cannot be rewritten, or not in this script, can still have this one line changed.
   bar.querySelector("#ipline").classList.toggle("hidden", latex || !/^(paragraph_|text_shaping_|missing_glyph$)/.test(ed.refusal?.code ?? ""));
   status.classList.toggle("bad", !!ed.refusal);
-  status.textContent = ed.refusal ? refusalText(ed)
-    : ed.pending || !ready ? "Preparing…" : (r.info || "");
+  const hint = ed.refusal?.code === "paragraph_obstacle" && !(FIT.text && FIT.pictures)
+    ? " Turning on Adjust text or Adjust pictures may make it fit." : "";
+  const others = (r?.previews || []).map((p) => p.page).filter((p) => p !== ed.page).map((p) => p + 1);
+  status.textContent = ed.refusal ? refusalText(ed) + hint
+    : ed.pending || !ready ? "Preparing…" : (r.previews?.some((p) => p.added) ? "A page is added for what no longer fits here."
+        : others.length ? `This also changes page${others.length === 1 ? "" : "s"} ${others.join(", ")}.` : "")
+      || fittedText(r.fitted) || (r.moved_below ? "What is below moves down to make room." : (r.info || ""));
   status.title = status.textContent;
   bar.querySelector("#ipsave").disabled = !ready || !!host.dataset.stale;
   if (ready && renderFallback(ed, bar, status)) bar.querySelector("#ipsave").disabled = true;
   placeBar(bar);
+}
+
+/* Whether a paragraph without room, and the pictures below it, may be made slightly smaller. Both are off until the
+ * person turns them on; the choice is kept for the next paragraph. */
+const FIT_KEY = "pdfstudio.fit";
+const FIT = (() => {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(FIT_KEY)); } catch {}
+  return { text: saved?.text === true, pictures: saved?.pictures === true };
+})();
+function fittedText(fitted) {
+  if (!fitted) return "";
+  const percent = (v) => `${Math.round(v * 1000) / 10}%`;
+  const parts = [["Text", fitted.text], ["line distance", fitted.rows], ["pictures", fitted.pictures]]
+    .filter(([, v]) => v < 0.9995).map(([name, v]) => `${name} ${percent(v)}`);
+  if (!parts.length) return fitted.pictures === 1 ? "The pictures below have their original size again." : "";
+  const said = parts.join(", ");
+  return `${said[0].toUpperCase()}${said.slice(1)} to make room.`;
 }
 
 /* Keep the editor's bar inside the visible stage: shifted left when it would
@@ -3404,11 +3457,11 @@ async function staleGeometry() {
  * its work, and each new one names the token it supersedes. Closing the
  * editor tells the server so (cancelPrepared). Commits go through post() and
  * stay serialized with every other change. */
-const PREPARE_DELAY = 250;
+const PREPARE_DELAY = 200;
 let draftSeq = 0;
 
 function newDraft(at) {
-  return { mode: "text", editor: `${REQUEST_TAG}.${++draftSeq}`, grow: false, moveBelowText: null, nextPageText: null, gen: 0, readyGen: -1,
+  return { mode: "text", editor: `${REQUEST_TAG}.${++draftSeq}`, nextPageText: null, gen: 0, readyGen: -1,
            token: null, result: null, layout: null, refusal: null, pending: false,
            composing: false, closed: false, ctrl: null, timer: 0,
            move: [0, 0], width: null, render: () => {}, ...at };
@@ -3416,7 +3469,7 @@ function newDraft(at) {
 
 const draftReady = (ed) => !ed.closed && !ed.composing && !!ed.token && ed.readyGen === ed.gen;
 const draftMoved = (ed) => !!(ed.move?.[0] || ed.move?.[1]);
-const draftDirty = (ed) => ed.text() !== ed.original || ed.grow || draftMoved(ed) || ed.width != null
+const draftDirty = (ed) => ed.text() !== ed.original || draftMoved(ed) || ed.width != null
   || (ed.mode || "text") !== (ed.originalMode || ed.mode || "text");
 function startComposition(ed) {
   ed.composing = true;
@@ -3424,7 +3477,6 @@ function startComposition(ed) {
 }
 
 function draftChanged(ed, delay = PREPARE_DELAY) {
-  if (ed.moveBelowText !== null && ed.moveBelowText !== ed.text()) ed.moveBelowText = null;
   if (ed.nextPageText != null && ed.nextPageText !== ed.text()) ed.nextPageText = null;
   ed.gen++;
   ed.render();
@@ -3471,10 +3523,12 @@ async function runPrepare(ed) {
   const common = { geo: S.editGeo, dpi: Math.round(renderDpi()), supersedes,
                    ...(ed.editor ? { editor: ed.editor, generation: gen } : {}) };
   const body = ed.body ? ed.body(common)
-    : { page: ed.page, new_text: ed.text(), allow_growth: ed.grow || ed.width != null,
+    // Room for another line is made without asking: what is below moves only when the text needs it, the preview
+    // shows it, and Apply and Undo take both together.
+    : { page: ed.page, new_text: ed.text(), allow_growth: true, allow_move_below: true,
         ...(draftMoved(ed) ? { move: ed.move } : {}),
         ...(ed.width != null ? { width: ed.width } : {}),
-        ...(ed.moveBelowText !== null && ed.moveBelowText === ed.text() ? { allow_move_below: true } : {}),
+        allow_fit_text: FIT.text, allow_fit_pictures: FIT.pictures,
         ...(ed.nextPageText != null && ed.nextPageText === ed.text() ? { allow_next_page: true } : {}),
         mode: ed.mode || "text", ...common,
         ...(ed.block ? { block: ed.block } : { x: ed.x, y: ed.y }) };
@@ -3499,12 +3553,9 @@ async function runPrepare(ed) {
   if (err) {
     ed.result = null;
     ed.refusal = { message: explain(err), code: err.code, offers: err.body?.offers || [],
-                   canMoveBelow: err.body?.details?.can_move_below === true,
                    canContinue: err.body?.details?.can_continue_next_page === true,
                    continueRows: err.body?.details?.continue_rows,
                    continuePages: err.body?.details?.continue_pages,
-                   // a table row that must grow asks for the same consent as growth_needs_permission
-                   asksGrowth: err.body?.details?.can_move_below === false && Number.isFinite(err.body?.details?.needed_height),
                    ranges: sourceRanges(err.body) };
     if (err.body?.layout) ed.layout = err.body.layout;
     if (err.code === "renderer_unavailable") mathUnavailable(err);

@@ -245,7 +245,6 @@ async function main() {
         const expected = originalParagraph.replace(OLD, NEW);
         await fb.locator('#editor .iptext').fill(expected);
         await waitFor('current preparation or refusal', async () => fb.evaluate(expected => S.draft?.gen > 0 && S.draft.text() === expected && (S.draft.refusal || (S.draft.token && S.draft.readyGen === S.draft.gen)), expected));
-        if (await fb.evaluate(() => S.draft?.refusal?.code === 'growth_needs_permission')) await fb.locator('#ipgrowbox').check();
         await waitFor('Apply ready', async () => !(await fb.locator('#ipsave').isDisabled()));
         await fb.locator('#ipsave').click();
         await waitFor('editor closed', async () => !(await fb.locator('#editor').count()));
