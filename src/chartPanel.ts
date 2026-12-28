@@ -36,6 +36,13 @@ export class ChartPanel {
     return this.panel !== undefined;
   }
 
+  /** Open the tab before its data is read, so the page loads meanwhile; it says Loading until reveal(). */
+  open(title: string): void {
+    if (this.panel) return;
+    this.create();
+    this.panel!.title = title;
+  }
+
   /**
    * Show `message` in this document's chart tab, creating the tab if needed.
    *

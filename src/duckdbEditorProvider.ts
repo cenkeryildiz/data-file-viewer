@@ -1904,6 +1904,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         chartPanels.set(message.table, chartPanel);
         const label = `${message.table} — ${message.column}`;
         let read: ChartRead | undefined;
+        chartPanel.open(label);
         try {
           const result = await document.runExclusive(async () => {
             const sql = await document.file.buildDetectedTableQuery(
@@ -1940,6 +1941,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             );
             return read();
           });
+          if (!chartPanel.isOpen) return; // closed while it was loading
           chartRerun(chartPanel, result.reducedFrom !== undefined, (work) => document.runExclusive(work), read!);
           chartPanel.reveal(label, {
             command: 'chart',
@@ -1955,7 +1957,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             reducedFrom: result.reducedFrom,
           });
         } catch (err) {
-          chartPanel.reveal(label, { command: 'chartError', message: queryDiagnostic(err).message });
+          if (chartPanel.isOpen) chartPanel.reveal(label, { command: 'chartError', message: queryDiagnostic(err).message });
         }
         return;
       }
@@ -2015,6 +2017,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             message.xIsValue === true,
             range
           );
+        chartPanel.open(label);
         try {
           const result = await document.runExclusive(() => read());
           chartRerun(chartPanel, result.reducedFrom !== undefined, (work) => document.runExclusive(work), read, xAsDate);
@@ -2029,6 +2032,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
                 )
                 .catch(() => null)
             : null;
+          if (!chartPanel.isOpen) return; // closed while it was loading
           chartPanel.reveal(label, {
             command: 'chart',
             frequency,
@@ -2049,7 +2053,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
           // In the chart's own tab, not the grid's status line: the tab is
           // where the user is looking, and a chart that silently never appears
           // is the failure worth avoiding.
-          chartPanel.reveal(label, { command: 'chartError', message: queryDiagnostic(err, false, xAsDate).message });
+          if (chartPanel.isOpen) chartPanel.reveal(label, { command: 'chartError', message: queryDiagnostic(err, false, xAsDate).message });
         }
         return;
       }

@@ -281,6 +281,30 @@ const assert = require('node:assert/strict');
     assert.ok(dragged.ticks[0] >= 200 && dragged.ticks.at(-1) <= 600, JSON.stringify(dragged));
     await page.locator('.chart-reset').click(); await page.waitForTimeout(400);
     assert.deepEqual(await yAxis(), opened);
+    // Scrolling: every frame drawn has the axis of its own zoom, and the plot's left edge never moves,
+    // also with a near-zero value whose label was sixteen decimals long.
+    await plot(Array.from({ length: 200 }, (_, i) => [new Date(at(i)).toISOString(), i === 0 ? 2e-14 : 4 + Math.sin(i) / 10 + (i === 40 ? 21 : 0), null]));
+    assert.ok((await yAxis()).labels.every(l => l.length < 8), JSON.stringify((await yAxis()).labels));
+    await page.evaluate(() => {
+      window.frames = []; const chart = viewerTest.testChart();
+      chart.getZr().on('rendered', () => {
+        const m = chart.getModel(), [x0, x1] = m.getComponent('xAxis').axis.scale.getExtent(), [y0, y1] = m.getComponent('yAxis').axis.scale.getExtent();
+        const ys = m.getSeriesByIndex(0).option.data.filter(p => p[0] >= x0 && p[0] <= x1 && p[1] !== null).map(p => p[1]);
+        frames.push({ left: m.getComponent('grid').coordinateSystem.getRect().x, fill: (Math.max(...ys) - Math.min(...ys)) / (y1 - y0), n: ys.length });
+      });
+    });
+    await page.mouse.move(canvasBox.x + canvasBox.width * 0.6, canvasBox.y + canvasBox.height / 2);
+    for (let i = 0; i < 25; i++) { await page.mouse.wheel(0, i < 15 ? -60 : 60); await page.waitForTimeout(16); }
+    await page.waitForTimeout(100);
+    const frames = await page.evaluate(() => window.frames);
+    assert.ok(frames.length > 10, 'the scroll was drawn as it went');
+    assert.equal(new Set(frames.map(f => f.left.toFixed(1))).size, 1, 'the left edge moved: ' + JSON.stringify(frames));
+    assert.ok(frames.every(f => f.n < 2 || f.fill > 0.8), 'a frame was drawn with an axis that did not fit: ' + JSON.stringify(frames));
+    // A single value in view keeps the axis it had.
+    await zoomTo({ startValue: at(100), endValue: at(110) });
+    const few = await yAxis();
+    await zoomTo({ startValue: at(104.5), endValue: at(105.5) });
+    assert.deepEqual(await yAxis(), few);
     // Nothing in view: the axis stays.
     await plot([[new Date(at(0)).toISOString(), 1, 2], [new Date(at(30)).toISOString(), 3, 4]]);
     const wide = await yAxis();

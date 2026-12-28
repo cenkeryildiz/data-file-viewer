@@ -57,12 +57,12 @@ const { duckdbFile, xlsxFile } = require('../../out-test/test/stress/generators/
     ]);
     const original = await fs.readFile(source);
     const backend = selectBackend(process.cwd(),{...process.env,DFV_TABLE_STATE_DIR:path.join(dir,'state')});
-    let file, provider, page, handler;
+    let file, provider, page, handler, beforeChart;
     const mount = async src => {
       if (document) { await document.session.close(); await page.close(); }
       file = await backend.open(src);assert.equal(file.constructor.name,'NativeDocument');
       const chartQuery = file.runChartQuery.bind(file);
-      file.runChartQuery = (...args) => chartQuery(...args).catch(error=>{chartFailures.push(error);throw error;});
+      file.runChartQuery = async (...args) => { await beforeChart?.(); return chartQuery(...args).catch(error=>{chartFailures.push(error);throw error;}); };
       document = new DuckDBDocument(vscode.Uri.file(src),file,undefined,undefined,backend);
       provider = new DuckDBEditorProvider({extensionUri:vscode.Uri.file(process.cwd())},backend);
       page = await browser.newPage({viewport:{width:1400,height:900}});await observe(page);
@@ -126,6 +126,24 @@ const { duckdbFile, xlsxFile } = require('../../out-test/test/stress/generators/
         q[(y < h / 2 ? 't' : 'b') + (x < w / 2 ? 'l' : 'r')]++;
       }
       return q;
+    });
+    await check('the plot tab opens at the click, before its data, and stays closed if closed while loading', async () => {
+      await run('select * from nodate');
+      const before = panels.length; let release;
+      beforeChart = () => new Promise(resolve => { release = resolve; });
+      const click = async () => { release = undefined; await page.locator('.th-plot-btn[title^="Plot id against"]').click(); while (!release) await new Promise(r => setTimeout(r, 5)); };
+      await click();
+      assert.equal(panels.length, before + 1, 'tab open while the query waits');
+      const view = panels.at(-1); await view.ready;
+      assert.match(view.panel.title, /id/); assert.equal(view.messages.length, 0);
+      assert.match(await view.page.locator('#chart-root').innerText(), /Loading/);
+      view.panel.dispose(); release(); await new Promise(r => setTimeout(r, 200));
+      assert.equal(panels.length, before + 1, 'a closed tab does not come back');
+      assert.equal(view.messages.length, 0);
+      await click(); release(); beforeChart = undefined;
+      const again = panels.at(-1); await again.ready;
+      await again.page.waitForFunction(() => document.querySelector('canvas'));
+      again.lastSeen = again.messages.at(-1);
     });
     await check('native row axis renders query order, null gaps and collision-safe row labels',async()=>{
       await run('SELECT "Row" FROM nodate WHERE id < 4 ORDER BY id DESC LIMIT 3;');

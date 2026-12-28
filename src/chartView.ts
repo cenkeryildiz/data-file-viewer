@@ -493,9 +493,22 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   const yExtent = finiteExtent(
     [...data, ...low, ...high].flat().map((point) => (Array.isArray(point) ? point[1] : (point as number | null)))
   );
-  const yScale = (extent: typeof yExtent) => {
+  const yLabels = (extent: typeof yExtent) => {
     const breaks = extent && evenBreaks(extent.lo, extent.hi, Y_TICKS);
     const digits = tickDigits(breaks ?? []);
+    // Zero but for rounding noise (2e-14 on an axis to 25) reads 0, not sixteen decimals.
+    const noise = extent ? (extent.hi - extent.lo) * 1e-9 : 0;
+    const formatter = (value: number) =>
+      (Math.abs(value) < noise ? 0 : value).toLocaleString(undefined, { maximumSignificantDigits: digits });
+    const width = Math.max(0, ...(breaks ?? []).map((value) =>
+      echarts.format.getTextRect(formatter(value), `10px ${CHART_FONT}`).width));
+    return { breaks, formatter, width };
+  };
+  // Room for the widest labels so far, so the plot's left edge holds still while the numbers change.
+  let labelRoom = echarts.format.getTextRect('-0.0000', `10px ${CHART_FONT}`).width;
+  const yScale = (extent: typeof yExtent) => {
+    const { breaks, formatter, width } = yLabels(extent);
+    labelRoom = Math.max(labelRoom, width);
     return {
       ...(extent && padValueRange(extent)),
       // customValues pins ticks, labels and gridlines to the computed breaks
@@ -504,7 +517,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
       // it has in R.
       axisLabel: {
         ...axis.axisLabel, customValues: breaks,
-        formatter: (value: number) => value.toLocaleString(undefined, { maximumSignificantDigits: digits }),
+        formatter, margin: 8 + labelRoom - width,
       },
       axisTick: { ...axis.axisTick, customValues: breaks },
       splitLine: { ...axis.splitLine, customValues: breaks },
@@ -710,15 +723,31 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   const whole = () => visibleRange[0] <= fullRange[0] && visibleRange[1] >= fullRange[1];
   // Zoomed in, the y axis spans what is on screen: the visible points of the series switched on.
   // The whole range has the axis the chart opened with. With nothing in view it stays as it is.
+  let shownY = yExtent;
   const fitY = () => {
     if (!chart) return;
-    const seen = whole() ? yExtent : finiteExtent([data, low, high].flatMap((part) => part.flatMap((points, i) =>
-      selected[message.yColumns[i]] === false ? [] : points.map((point, index) => {
-        const [x, y] = Array.isArray(point) ? point : [index, point];
-        return x >= visibleRange[0] && x <= visibleRange[1] ? y : null;
-      }))));
+    let seen = yExtent;
+    if (!whole()) {
+      let lo = Infinity, hi = -Infinity;
+      for (const part of [data, low, high]) part.forEach((points, i) => {
+        if (selected[message.yColumns[i]] === false) return;
+        for (let index = 0; index < points.length; index++) {
+          const point = points[index];
+          const x = Array.isArray(point) ? point[0] : index;
+          const y = Array.isArray(point) ? point[1] : point;
+          if (y == null || !Number.isFinite(y) || x < visibleRange[0] || x > visibleRange[1]) continue;
+          if (y < lo) lo = y;
+          if (y > hi) hi = y;
+        }
+      });
+      seen = finiteExtent([lo, hi]);
+    }
     if (!seen) return;
-    chart.setOption({ yAxis: yScale(seen) });
+    // One value has no span to fit: the axis stays while that value is on it.
+    if (seen.lo === seen.hi && shownY && seen.lo >= shownY.lo && seen.lo <= shownY.hi) return;
+    shownY = seen;
+    // Lazy: drawn once, in the same frame as the zoom that caused it, however many wheel events that frame had.
+    chart.setOption({ yAxis: yScale(seen) }, { lazyUpdate: true });
     corner = undefined;
   };
   const syncDetail = () => {
@@ -796,14 +825,12 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     visibleRange = zoomBounds(params as ZoomRange, fullRange, visibleRange, isCategory);
     corner = undefined;
     syncDetail();
-    // Once the gesture settles, so the axis does not jump on every wheel step.
+    fitY();
+    if (!zoomable) return;
+    // Once the gesture settles: the whole axis again after a reset, otherwise the visible range.
     clearTimeout(zoomTimer);
     const seq = ++zoomSeq;
-    zoomTimer = setTimeout(() => {
-      fitY();
-      // The whole axis again after a reset, otherwise the visible range.
-      if (zoomable) vscode.postMessage({ command: 'chartZoom', seq, range: whole() ? null : visibleRange });
-    }, ZOOM_SETTLE_MS);
+    zoomTimer = setTimeout(() => vscode.postMessage({ command: 'chartZoom', seq, range: whole() ? null : visibleRange }), ZOOM_SETTLE_MS);
   });
   applyRange = (reply) => {
     if (reply.seq !== zoomSeq || !chart) return;
