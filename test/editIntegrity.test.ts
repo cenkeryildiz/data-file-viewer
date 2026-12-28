@@ -8,7 +8,7 @@ import { ViewerFile } from '../src/viewerFile';
 import { sqliteFile, xlsxFile } from './stress/generators/_write';
 import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
 
-// INT-01–04 of docs/sql-filtering-plan.md through the production document
+// INT-01–04 of the SQL filtering plan through the production document
 // (restricted reader + trusted writer). Persisted results are checked with an
 // independent DuckDB instance, never with the reader that made the edit.
 

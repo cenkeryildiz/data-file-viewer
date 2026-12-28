@@ -14,5 +14,3 @@ media/pdf/
 /native/crates/mat/tests/fixtures/MRW1992data.oracle.json
 
 # Generated qualification output; reusable scripts remain tracked.
-/test/_evidence/
-/native/evidence/

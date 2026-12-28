@@ -713,7 +713,7 @@ function planPatch(original: Buffer, request: PatchCellRequest): PatchPlan {
   // The central directory has to be rebuilt when any member's compressed size
   // changes. With zipPatch, only the edited sheet is re-encoded and every other
   // member's compressed bytes are copied through (21 MB workbook: 2.7 s -> see
-  // docs/review-handoff.md). An archive outside zipPatch's scope (ZIP64,
+  // the 0.0.19 review). An archive outside zipPatch's scope (ZIP64,
   // encryption, other methods) keeps the old path, which inflates and
   // re-deflates every member; the member contents are identical either way.
   const bytes = index

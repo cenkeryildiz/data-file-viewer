@@ -22,9 +22,8 @@ out-test/**
 tsconfig.test.json
 .tmp/**
 
-# Older builds left in the folder and repository notes are not runtime files.
+# Older builds left in the folder are not runtime files.
 *.vsix
-docs/**
 
 # Native source workspaces and build caches are not extension runtime assets.
 native/**

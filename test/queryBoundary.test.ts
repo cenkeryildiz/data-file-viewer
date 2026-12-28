@@ -8,7 +8,7 @@ import { QueryPolicyError } from '../src/queryPolicy';
 import { DuckDbFile } from '../src/duckdbConnection';
 import { xlsxFile } from './stress/generators/_write';
 
-// SEC-14–20 and REL-01–12 of docs/sql-filtering-plan.md. Fuzz campaigns use a
+// SEC-14–20 and REL-01–12 of the SQL filtering plan. Fuzz campaigns use a
 // fixed, recorded seed so a failure reproduces; DFV_FUZZ_SEED / DFV_FUZZ_RUNS
 // widen a campaign (npm run test:fuzz) without changing what CI runs.
 

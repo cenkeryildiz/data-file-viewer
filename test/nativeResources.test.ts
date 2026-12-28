@@ -1,5 +1,5 @@
 // V20 early feasibility over real native workers. This is not fresh-source/package acceptance.
-// Budgets come from policy.rs/resource.rs, docs/sql-filtering-plan.md and resources/resources.test.ts.
+// Budgets come from policy.rs/resource.rs, the SQL filtering plan and resources/resources.test.ts.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';

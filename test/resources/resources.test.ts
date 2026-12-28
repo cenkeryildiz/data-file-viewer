@@ -13,10 +13,10 @@ import { queryDiagnostic } from '../../src/queryDiagnostics';
 import { queryLimitsFrom } from '../../src/queryPolicy';
 import { xlsxFile } from '../stress/generators/_write';
 
-// DOS-01–04 and PERF-01–04 of docs/sql-filtering-plan.md. Kept out of the
+// DOS-01–04 and PERF-01–04 of the SQL filtering plan. Kept out of the
 // default `npm test` glob because it deliberately burns CPU and memory; run it
 // with `npm run test:resources`. Measurements are printed as one JSON line per
-// case (prefix PERF) so a run can be recorded in docs/sql-filtering-progress.md.
+// case (prefix PERF) so a run can be recorded in a report.
 
 const workerPath = join(__dirname, '..', '..', 'src', 'queryWorkerEntry.js');
 const childOf = (worker: QueryWorker) => (worker as unknown as { child?: { pid?: number } }).child;

@@ -9,7 +9,7 @@ import { referenceBackend } from '../src/backend/reference';
 import { xlsxFile } from './stress/generators/_write';
 
 // REL-13–20, SEC-14/16 (replay), SEC-21–23 (sinks) and SEC-24–26 (trust) of
-// docs/sql-filtering-plan.md, through the real provider message loop with a
+// the SQL filtering plan, through the real provider message loop with a
 // recording webview. Only messages the webview would actually receive count.
 
 const SECRET = 'SYNTHETIC_SECRET_4c1e';
