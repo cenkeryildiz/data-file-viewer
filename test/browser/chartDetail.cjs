@@ -177,7 +177,7 @@ const assert = require('node:assert/strict');
         chrome: {
           background: t.backgroundColor,
           axisFont: [t.yAxis[0].axisLabel.fontFamily, t.yAxis[0].axisLabel.fontSize],
-          axisLine: [t.yAxis[0].axisLine.lineStyle.width, t.yAxis[0].axisLine.lineStyle.color, t.xAxis[0].axisLine.onZero],
+          frame: [t.grid[0].show, t.grid[0].borderWidth, t.grid[0].borderColor, t.yAxis[0].axisLine.show, t.xAxis[0].axisLine.onZero],
           split: [t.yAxis[0].splitLine.lineStyle.color, t.yAxis[0].splitLine.lineStyle.width],
           legend: [t.legend[0].textStyle.fontSize, t.legend[0].bottom],
           grid: [t.grid[0].left, t.grid[0].right, t.grid[0].containLabel],
@@ -193,7 +193,8 @@ const assert = require('node:assert/strict');
       const hostile = viewerTest.testChart();
       hostile.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: 5 });
       await pause();
-      detail.hover = { images: document.querySelectorAll('img').length, text: document.body.textContent.includes('<img src=x onerror=window.__pwned=1>'), pwned: window.__pwned === 1, single: hostile.getOption().series[0].lineStyle.color, legend: hostile.getOption().legend[0] };
+      document.querySelector('.chart-mode').click(); await pause(); // a lone scatter has no legend either
+      detail.hover = { images: document.querySelectorAll('img').length, text: document.body.textContent.includes('<img src=x onerror=window.__pwned=1>'), pwned: window.__pwned === 1, single: hostile.getOption().series[0].itemStyle.color, legend: hostile.getOption().legend[0] };
       return detail;
     });
     assert.deepEqual(r.series.map(s => s.colour), ['#07076c', '#9b2226']);
@@ -203,9 +204,9 @@ const assert = require('node:assert/strict');
     assert.equal(r.y.ticks.length, 8);
     assert.equal(r.x.min, r.x.want.min); assert.equal(r.x.max, r.x.want.max);
     assert.deepEqual(r.chrome, {
-      background: '#ffffff', axisFont: ['serif', 10], axisLine: [1.5, '#000000', false],
-      split: ['#e5e5e5', 0.5], legend: [11, 0], grid: [10, 10, true],
-      tooltip: [0, '#000000', 11, true, '#b7b9be'], zoomType: ['inside'], brush: 'lineX',
+      background: '#ffffff', axisFont: ['serif', 11], frame: [true, 1, '#333333', false, false],
+      split: ['#e5e5e5', 0.5], legend: [12, 0], grid: [10, 10, true],
+      tooltip: [0, '#d0d0d0', 12, true, '#b7b9be'], zoomType: ['inside'], brush: 'lineX',
     });
     // The page stays white and serif under a dark editor theme: the chart is a figure.
     assert.equal(r.rootBackground, 'rgb(255, 255, 255)');
@@ -261,7 +262,7 @@ const assert = require('node:assert/strict');
     const plot = async (rows, extra = {}) => { await page.evaluate(([rows, extra]) => window.postMessage({ command: 'chart', xColumn: 'd', yColumns: ['a', 'b'], columns: ['d', 'a', 'b'], rows, xAxisMode: 'time', truncated: false, maxPoints: 1000, ...extra }, '*'), [rows, extra]); await page.waitForTimeout(150); };
     const zoomTo = async z => { await page.evaluate(z => viewerTest.testChart().dispatchAction({ type: 'dataZoom', ...z }), z); await page.waitForTimeout(400); };
     const at = i => Date.UTC(2010, 0, 1) + i * 86400000;
-    await plot(Array.from({ length: 40 }, (_, i) => [new Date(at(i)).toISOString(), i < 20 ? i * 100 : 1234 + i / 100, i === 5 ? 9000 : 1234.3]));
+    await plot(Array.from({ length: 40 }, (_, i) => [new Date(at(i)).toISOString(), i < 20 ? i * 100 : 1234 + i / 100, i === 5 ? 7000 : 1234.3]));
     const opened = await yAxis();
     await zoomTo({ startValue: at(25), endValue: at(35) });
     const near = await yAxis();
@@ -269,7 +270,7 @@ const assert = require('node:assert/strict');
     assert.equal(new Set(near.labels).size, 8, 'every tick reads differently: ' + near.labels);
     // A series switched off no longer counts, and the drag still zooms after the axis was set.
     await zoomTo({ startValue: at(0), endValue: at(10) });
-    assert.ok((await yAxis()).max > 9000);
+    assert.ok((await yAxis()).max > 7000);
     await page.evaluate(() => viewerTest.testChart().dispatchAction({ type: 'legendToggleSelect', name: 'b' }));
     await page.waitForTimeout(100);
     assert.ok((await yAxis()).max < 1100);
@@ -281,6 +282,34 @@ const assert = require('node:assert/strict');
     assert.ok(dragged.ticks[0] >= 200 && dragged.ticks.at(-1) <= 600, JSON.stringify(dragged));
     await page.locator('.chart-reset').click(); await page.waitForTimeout(400);
     assert.deepEqual(await yAxis(), opened);
+    // Two series of very different size: one axis each, and each fits its own series as the zoom moves.
+    const axes = () => page.evaluate(() => { const o = viewerTest.testChart().getOption(); return { y: o.yAxis.map(y => [y.min, y.max, y.position, y.splitLine.show, y.axisLabel.customValues.length]), names: o.series.map(s => s.name) }; });
+    await plot(Array.from({ length: 200 }, (_, i) => [new Date(at(i)).toISOString(), 4 + Math.sin(i / 9), -1000 * i]));
+    const two = await axes();
+    assert.deepEqual(two.names, ['a (LHS)', 'b (RHS)']);
+    assert.deepEqual(two.y.map(y => y.slice(2)), [['left', true, 8], ['right', false, 8]]);
+    assert.ok(two.y[0][0] > 2.8 && two.y[0][1] < 5.2 && two.y[1][0] < -199000, JSON.stringify(two));
+    await page.evaluate(() => {
+      window.dual = []; const chart = viewerTest.testChart();
+      chart.getZr().on('rendered', () => { const r = chart.getModel().getComponent('grid').coordinateSystem.getRect(); dual.push(`${r.x.toFixed(1)} ${(r.x + r.width).toFixed(1)}`); });
+    });
+    await page.mouse.move(canvasBox.x + canvasBox.width * 0.4, canvasBox.y + canvasBox.height / 2);
+    for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -60); await page.waitForTimeout(16); }
+    await page.waitForTimeout(100);
+    const zoomedTwo = await axes();
+    assert.ok(zoomedTwo.y[1][1] - zoomedTwo.y[1][0] < 100000, JSON.stringify(zoomedTwo));
+    assert.equal(await page.evaluate(() => new Set(dual).size), 1, 'neither edge of the plot moves');
+    await page.evaluate(() => viewerTest.testChart().dispatchAction({ type: 'legendToggleSelect', name: 'b (RHS)' }));
+    await page.waitForTimeout(100);
+    assert.deepEqual((await axes()).y[1], zoomedTwo.y[1], 'the axis of a hidden series stays');
+    await page.locator('.chart-reset').click(); await page.waitForTimeout(100);
+    assert.deepEqual((await axes()).y, two.y);
+    await page.evaluate(() => viewerTest.testChart().dispatchAction({ type: 'legendToggleSelect', name: 'b (RHS)' }));
+    const span2 = await page.evaluate(x => x.map(v => viewerTest.testChart().convertToPixel({ gridIndex: 0 }, [v, 4])), [at(50), at(90)]);
+    await page.mouse.move(canvasBox.x + span2[0][0], canvasBox.y + 200); await page.mouse.down();
+    await page.mouse.move(canvasBox.x + span2[1][0], canvasBox.y + 210, { steps: 8 }); await page.mouse.up(); await page.waitForTimeout(250);
+    const draggedTwo = (await axes()).y[1];
+    assert.ok(draggedTwo[0] > -95000 && draggedTwo[1] < -45000, JSON.stringify(draggedTwo));
     // Scrolling: every frame drawn has the axis of its own zoom, and the plot's left edge never moves,
     // also with a near-zero value whose label was sixteen decimals long.
     await plot(Array.from({ length: 200 }, (_, i) => [new Date(at(i)).toISOString(), i === 0 ? 2e-14 : 4 + Math.sin(i) / 10 + (i === 40 ? 21 : 0), null]));

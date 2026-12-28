@@ -88,6 +88,7 @@ export interface ColumnStatsFields {
 }
 
 export type ExtensionMessage =
+  | { command: 'chartClosed'; requestId?: number }
   | { command: 'derivedColumnSql'; sql: string; token: number; requestId?: number }
   | { command: 'copyResultLatexResult'; token: number; success: boolean; requestId?: number }
   | { command: 'queryCatalog'; targets: QueryTarget[]; generation: number; cursor: number; nextCursor?: number; requestId?: number }

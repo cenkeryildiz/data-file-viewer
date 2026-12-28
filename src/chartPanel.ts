@@ -26,6 +26,9 @@ export class ChartPanel {
    */
   rerun: ((range: [number, number] | undefined) => Promise<object>) | undefined;
 
+  /** Called when the chart tab is closed, by the user or with its document. */
+  onClosed: (() => void) | undefined;
+
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly fileName: string
@@ -131,6 +134,7 @@ export class ChartPanel {
       this.panel = undefined;
       this.ready = false;
       this.pending = undefined;
+      this.onClosed?.();
     });
 
     this.panel = panel;

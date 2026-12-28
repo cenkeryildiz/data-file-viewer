@@ -217,21 +217,20 @@ export type ChartMode = 'line' | 'scatter';
 const LINE_WIDTH = 1.4;
 
 /**
- * Point size -- `point_size * 4` (1.8 * 4) in the `raw_type == "scatter"` branch
- * of long_run_3.R. Ported rather than chosen, like every other number in this
- * file: the R script has had this exact toggle all along, and the two draw the
- * same series with the same mark at the same size.
+ * Point size: the dots of a zoomed-in line, see-through so dense stretches read darker.
+ * Smaller than R's (`point_size * 4` = 7.2), which merges thousands of daily points into one thick band.
  */
-const SCATTER_SYMBOL_SIZE = 7.2;
+const SCATTER_SYMBOL_SIZE = 3.5;
 
 /** The per-series style fields that differ between the two marks. */
 export interface SeriesShape {
   type: ChartMode;
-  itemStyle: { color: string };
+  itemStyle: { color: string; opacity?: number };
+  emphasis?: { scale: number; itemStyle: { opacity: number } };
   showSymbol?: boolean;
   connectNulls?: boolean;
   symbolSize?: number;
-  lineStyle?: { color: string; width: number };
+  lineStyle?: { color: string; width: number; join: 'round' };
 }
 
 /**
@@ -240,7 +239,7 @@ export interface SeriesShape {
  *
  * Both branches are ports, from the `raw_type == "line"` and
  * `raw_type == "scatter"` arms of long_run_3.R: line with `symbol = "none"` and
- * a 1.4 stroke, scatter with a 7.2 circle and the colour moved from lineStyle
+ * a 1.4 stroke, scatter with a circle and the colour moved from lineStyle
  * to itemStyle. The `large`/`progressive` settings the R traces also carry are
  * the same for both marks, so chartView.ts keeps them rather than repeating
  * them here.
@@ -253,7 +252,7 @@ export interface SeriesShape {
  */
 export function seriesShape(mode: ChartMode, colour: string): SeriesShape {
   if (mode === 'scatter') {
-    return { type: 'scatter', symbolSize: SCATTER_SYMBOL_SIZE, itemStyle: { color: colour } };
+    return { type: 'scatter', symbolSize: SCATTER_SYMBOL_SIZE, itemStyle: { color: colour, opacity: 0.6 }, emphasis: { scale: 2, itemStyle: { opacity: 1 } } };
   }
   return {
     type: 'line',
@@ -278,8 +277,10 @@ export function seriesShape(mode: ChartMode, colour: string): SeriesShape {
     // communicates "no data" far more strongly than a joined line
     // misrepresents the gaps.
     connectNulls: true,
-    lineStyle: { color: colour, width: LINE_WIDTH },
-    itemStyle: { color: colour },
+    lineStyle: { color: colour, width: LINE_WIDTH, join: 'round' },
+    // The dots of a zoomed-in line stay fainter than the line; the one under the pointer stands out.
+    itemStyle: { color: colour, opacity: 0.6 },
+    emphasis: { scale: 2, itemStyle: { opacity: 1 } },
   };
 }
 
@@ -369,6 +370,24 @@ export function finiteExtent(values: (number | null | undefined)[]): Extent | un
     if (v > hi) hi = v;
   }
   return Number.isFinite(lo) ? { lo, hi } : undefined;
+}
+
+/** Series share an axis while each still fills at least 1/4 of its height. */
+const SHARED_AXIS_RATIO = 4;
+
+/**
+ * The y axis of each series, 0 left and 1 right: the first series is on the left, and one of a very
+ * different size or level goes to the right, as left_vars/right_vars split them in dual_axis_5.R.
+ */
+export function axisSides(extents: (Extent | undefined)[]): (0 | 1)[] {
+  const first = extents.find((e) => e !== undefined);
+  return extents.map((e) => {
+    if (!e || !first) return 0;
+    const least = (Math.max(e.hi, first.hi) - Math.min(e.lo, first.lo)) / SHARED_AXIS_RATIO;
+    // A constant has no shape to flatten, so inside the other's range it shares the axis.
+    const fits = (a: Extent, b: Extent) => a.hi - a.lo >= least || (a.lo === a.hi && a.lo >= b.lo && a.lo <= b.hi);
+    return fits(e, first) && fits(first, e) ? 0 : 1;
+  });
 }
 
 /**

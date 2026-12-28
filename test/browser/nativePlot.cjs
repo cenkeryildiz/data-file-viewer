@@ -171,6 +171,23 @@ const { duckdbFile, xlsxFile } = require('../../out-test/test/stress/generators/
       const q=await ink(view);assert.ok(q.bl>20&&q.tr>20,'ramp ink in both ends '+JSON.stringify(q));
       assert.ok(q.tl+q.br<=0.05*(q.bl+q.tr),'ramp leaves the opposite corners empty '+JSON.stringify(q));
     });
+    await check('two columns share one tab: like sizes on one axis, unlike sizes on two, and closing the tab starts over',async()=>{
+      await run('SELECT i AS a, i*2 AS b, i*-5000 AS big FROM range(50) r(i);');
+      await page.selectOption('#plot-axis','auto').catch(()=>undefined);
+      const {view}=await plot('a');
+      const add=async name=>{const n=view.messages.length;await page.locator(`.th-plot-btn[title^="Plot ${name} against"]`).click({modifiers:['Meta']});
+        const deadline=Date.now()+10000;while(view.messages.length===n){assert.ok(Date.now()<deadline,'added series');await new Promise(r=>setTimeout(r,10));}
+        view.lastSeen=view.messages.at(-1);await rendered(view);return view.page.evaluate(()=>{const o=nativeChart.inspectChart().getOption();return {axes:o.yAxis.length,names:o.series.map(s=>s.name),sides:o.series.map(s=>s.yAxisIndex)};});};
+      await rendered(view);
+      assert.deepEqual(await add('b'),{axes:1,names:['a','b'],sides:[0,0]});
+      assert.match(view.panel.title,/a and b$/);
+      assert.deepEqual(await add('b'),{axes:1,names:['a'],sides:[0]});
+      assert.deepEqual(await add('big'),{axes:2,names:['a (LHS)','big (RHS)'],sides:[0,1]});
+      view.panel.dispose();await page.waitForTimeout(100);
+      const fresh=panels.length;await page.locator('.th-plot-btn[title^="Plot b against"]').click({modifiers:['Meta']});
+      const deadline=Date.now()+10000;while(panels.length===fresh||!panels.at(-1).messages.length){assert.ok(Date.now()<deadline,'new tab');await new Promise(r=>setTimeout(r,10));}
+      const again=panels.at(-1);again.lastSeen=again.messages.at(-1);assert.deepEqual(again.lastSeen.yColumns,['b']);
+    });
     await check('native chart cap refuses drawing a silently truncated prefix',async()=>{
       stub.settings.set('dataFileViewer.chartMaxPoints',2);
       await run('SELECT "Row" FROM nodate WHERE id < 4 ORDER BY id DESC;');
@@ -218,13 +235,13 @@ const { duckdbFile, xlsxFile } = require('../../out-test/test/stress/generators/
     });
     await check('inline detected worksheet table plots its real numeric column through the native worker onto the canvas',async()=>{
       const book = path.join(dir,'sheet.xlsx');
-      await xlsxFile(book,[{name:'Raw_Data',rows:[['Series','Description'],['example','Synthetic'],[],[null,'Date','value'],
-        ...Array.from({length:300},(_,i)=>[null,new Date(Date.UTC(1989,6,1+i)).toISOString().slice(0,10),i])]}]);
+      await xlsxFile(book,[{name:'Raw_Data',rows:[['Series','Description'],['example','Synthetic'],[],[null,'Date','value','big'],
+        ...Array.from({length:300},(_,i)=>[null,new Date(Date.UTC(1989,6,1+i)).toISOString().slice(0,10),i,-1000*i])]}]);
       const bookBytes = await fs.readFile(book);
       await mount(book);
       await page.waitForFunction(()=>document.querySelectorAll('.sheet-table-plot').length>0);
       const count = panels.reduce((n,p)=>n+p.messages.length,0);
-      await page.locator('.sheet-table-plot[title="Plot the rows shown for value"]').click();
+      await page.locator('.sheet-table-plot[title^="Plot the rows shown for value."]').click();
       const deadline=Date.now()+10000;
       while(panels.reduce((n,p)=>n+p.messages.length,0)===count){assert.ok(Date.now()<deadline,'provider sheet chart result');await new Promise(resolve=>setTimeout(resolve,10));}
       const view=panels.find(p=>p.messages.length && p.messages.at(-1)!==p.lastSeen);view.lastSeen=view.messages.at(-1);await view.ready;
@@ -232,6 +249,9 @@ const { duckdbFile, xlsxFile } = require('../../out-test/test/stress/generators/
       assert.equal(view.lastSeen.xAxisMode,'time');
       const result=await rendered(view);assert.equal(result.axis,'time');assert.equal(result.series.length,shown);assert.equal(result.series[shown-1][1],shown-1);assert.ok(result.canvas&&result.shapes>0);
       const q=await ink(view);assert.ok(q.bl>20&&q.tr>20&&q.tl+q.br<=0.05*(q.bl+q.tr),'worksheet ramp painted '+JSON.stringify(q));
+      const n=view.messages.length;await page.locator('.sheet-table-plot[title^="Plot the rows shown for big."]').click({modifiers:['Meta']});
+      const until=Date.now()+10000;while(view.messages.length===n){assert.ok(Date.now()<until,'second worksheet column');await new Promise(r=>setTimeout(r,10));}
+      view.lastSeen=view.messages.at(-1);assert.deepEqual(view.lastSeen.yColumns,['value','big'],JSON.stringify(view.lastSeen).slice(0,200));
       assert.deepEqual(await fs.readFile(book),bookBytes);
     });
     assert.deepEqual(await fs.readFile(source),original);assert.deepEqual(outbound,[]);assert.deepEqual(errors,[]);

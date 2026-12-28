@@ -289,6 +289,23 @@ print(json.dumps(dict(shape=a.shape,page=a[:,:,1].tolist() if a.ndim==3 else Non
       const text = await gridText(frame); assert.match(text, /memory|requested resources/i);
       await runSql(frame, 'select count(*) as n from "memory"'); assert.match(await gridText(frame), /1,?000,?000/); return text.slice(0, 160);
     });
+    await step('G3 cmd-click adds a column to the open plot and takes it out again', async () => {
+      // DFV_TWO_SERIES=file,columnA,columnB runs the same clicks on a copy of a file of your own.
+      const [own, a = 'first', b = 'extra'] = (process.env.DFV_TWO_SERIES ?? '').split(',');
+      const file = own ? path.join(ws, `two${path.extname(own)}`) : await copy('million.parquet', 'two.parquet');
+      if (own) await fs.copyFile(own, file);
+      const before = await sha(file), frame = await grid(await open(file));
+      if (!own) await runSql(frame, 'select t, v as first, v * 1000 as extra from "two" limit 5000');
+      const known = new Set(frames());
+      const button = c => frame.locator('#results thead th', { hasText: new RegExp(`\\b${c}\\b`) }).first().locator('.th-plot-btn');
+      const title = async () => { for (const f of frames()) if (!known.has(f) && await f.locator('.chart-title').count()) return f.locator('.chart-title').innerText(); };
+      const shows = (what, yes, no) => waitFor(what, async () => { const t = await title(); return t && yes.every(c => t.includes(c)) && !no.some(c => t.includes(c)) && t; });
+      await button(a).click(); await shows('one series', [a], [b]);
+      await button(b).click({ modifiers: ['Meta'] }); const both = await shows('two series', [a, b], []);
+      if (process.env.DFV_SHOT) await page().screenshot({ path: process.env.DFV_SHOT });
+      await button(b).click({ modifiers: ['Meta'] }); await shows('one series again', [a], [b]);
+      await unchanged(file, before); return both;
+    });
     await step('G3 million-point chart is reduced, and zoom returns exact points', async () => {
       const file = await copy('million.parquet'), before = await sha(file), frame = await grid(await open(file));
       await runSql(frame, 'select t, v from "million"'); await frame.locator('#plot-axis').selectOption({ label: 't' }).catch(() => {});

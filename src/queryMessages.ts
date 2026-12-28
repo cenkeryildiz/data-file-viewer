@@ -5,6 +5,7 @@ import { WINDOWED_MAX_ROWS, WINDOW_ROWS } from './resultWindow';
 const operators = new Set(['contains', 'equals', 'notEquals', 'gt', 'gte', 'lt', 'lte', 'between', 'isBlank', 'isNotBlank']);
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max = 4000): v is string => typeof v === 'string' && v.length <= max;
+const series = (v: unknown) => Array.isArray(v) && v.length > 0 && v.length <= 100 && v.every((name) => text(name));
 const integer = (v: unknown, min: number, max: number): v is number => Number.isSafeInteger(v) && Number(v) >= min && Number(v) <= max;
 function reject(): never { throw new QueryPolicyError('Invalid or oversized query request.'); }
 
@@ -92,10 +93,11 @@ export function validateQueryMessage(message: unknown): asserts message is Recor
         (message.xDateColumn !== undefined && (!text(message.xDateColumn) || message.xIsRow === true)) ||
         (message.xIsValue !== undefined && typeof message.xIsValue !== 'boolean') ||
         (message.refresh !== undefined && typeof message.refresh !== 'boolean') ||
-        !Array.isArray(message.yColumns) || !message.yColumns.length || message.yColumns.length > 100 || !message.yColumns.every(value => text(value))) reject();
+        !series(message.yColumns)) reject();
       return;
     case 'sheetTableQuery': case 'sheetTableStats': case 'sheetTableChart': case 'sheetTableSql':
       if (!text(message.table) || (message.column !== undefined && !text(message.column))) reject();
+      if (message.command === 'sheetTableChart' && !series(message.yColumns)) reject();
       if ((message.xColumn !== undefined && !text(message.xColumn)) ||
         (message.refresh !== undefined && typeof message.refresh !== 'boolean') ||
         (message.xIsRow !== undefined && typeof message.xIsRow !== 'boolean') ||

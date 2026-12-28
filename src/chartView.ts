@@ -14,6 +14,8 @@ import {
   padValueRange,
   evenBreaks,
   tickDigits,
+  axisSides,
+  type Extent,
   hoverNumber,
   axisDateLabel,
   pointDateLabel,
@@ -93,10 +95,10 @@ type RangeMessage = Extract<ChartMessage, { command: 'chartRange' }>;
 // the theme.
 //
 // The values are the ones helpers_echarts.R draws with, so a series opened
-// here and the same series opened from long_run_3.R are one figure: black axis
-// rules at 1.5, gridlines at rgb(229,229,229) hairline-width, serif labels at
-// 10. MINOR_SPLIT_LINE is the one addition -- a lighter line between the
-// labelled ones, for reading a level off the chart without hovering.
+// here and the same series opened from long_run_3.R are one figure: gridlines at
+// rgb(229,229,229) hairline-width, serif labels. The frame follows the ggplot
+// report theme (base_theme in helpers_core.R) rather than the ECharts one: a thin
+// rule on all four sides, major gridlines only, centred title over a grey subtitle.
 //
 // Intentional differences from helpers_echarts.R (PLOT-01), so a later
 // comparison does not "fix" them back:
@@ -119,10 +121,11 @@ type RangeMessage = Extract<ChartMessage, { command: 'chartRange' }>;
 //     caption (both off by default): the viewer has no text to put in them.
 //   * A drag under MIN_DRAG_PX is a click (R uses 4px); see below.
 const INK = '#1f1f1f';
-const AXIS_LINE = '#000000';
+const AXIS_LINE = '#333333';
 const SPLIT_LINE = '#e5e5e5';
-const MINOR_SPLIT_LINE = '#f2f2f2';
 const CHART_FONT = 'serif';
+const AXIS_FONT_SIZE = 11;
+const LEGEND_KEY = { line: 'path://M0,0H24V2H0Z', scatter: 'circle' };
 
 /** The x axis these charts always have exactly one of. */
 const X_AXIS_INDEX = 0;
@@ -148,7 +151,7 @@ const plotEl = document.createElement('div');
 plotEl.className = 'chart-plot';
 const canvasEl = document.createElement('div');
 canvasEl.className = 'chart-canvas';
-// The tools live over the plot rather than in ECharts' toolbox: its own
+// The tools live beside the title rather than in ECharts' toolbox: its own
 // "restore" action resets legend selection along with zoom, so a user who had
 // hidden a series would see it come back just from zooming out.
 const toolsEl = document.createElement('div');
@@ -176,9 +179,9 @@ readoutEl.hidden = true;
 let showReadout: (parts: TipParts | null) => void = () => {};
 plotEl.appendChild(canvasEl);
 plotEl.appendChild(readoutEl);
-plotEl.appendChild(toolsEl);
 root.appendChild(titleEl);
 root.appendChild(plotEl);
+root.appendChild(toolsEl);
 
 // Bound once, on the container, rather than through chart.on('dblclick'):
 // zrender never sees a double-click here, because the brush cursor consumes
@@ -240,7 +243,9 @@ function setMode(next: ChartMode): void {
   // -- while leaving dataZoom, brush, legend and tooltip untouched. So the
   // toggle keeps the range you had zoomed into and any series you had hidden,
   // where re-running render() would reset both.
-  chart.setOption({ series: buildSeries(mode) }, { replaceMerge: 'series' });
+  // A lone series has no legend, and merging one in would create it.
+  const legend = (chart.getOption().legend as unknown[] | undefined)?.[0] && { icon: LEGEND_KEY[mode], itemHeight: mode === 'line' ? 2 : 7 };
+  chart.setOption({ series: buildSeries(mode), ...(legend ? { legend } : {}) }, { replaceMerge: 'series' });
   // Re-armed rather than assumed: the brush cursor is a mode held outside the
   // option tree, and a chart you could no longer drag-zoom on after one click
   // of a toolbar button would be a strange thing to debug later. Dispatching it
@@ -425,19 +430,27 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   // Bucket means are not stored values, so a reduced view never offers exact hover.
   let detailShown = !zoomable && positions.reduce((n, xs) => n + xs.length, 0) <= DETAIL_POINT_LIMIT;
 
+  // Which y axis each series is on is settled by the whole series, so zooming never moves one across.
+  const ySpan = (i: number) => finiteExtent([data, low, high].flatMap((part) =>
+    part[i].map((point) => (Array.isArray(point) ? point[1] : point))));
+  const spans = message.yColumns.map((_, i) => ySpan(i));
+  const sides = axisSides(spans);
+  const dual = sides.includes(1);
+  const names = message.yColumns.map((name, i) => (dual ? `${name} (${sides[i] ? 'RHS' : 'LHS'})` : name));
   const palette = seriesPalette(message.yColumns.length);
   const band = (id: string, name: string, points: unknown[], forMode: ChartMode, colour: string) => {
     const shape = seriesShape(forMode, colour) as { lineStyle?: object; itemStyle?: object };
     return {
-      id, name, data: points, ...shape, ...detailStyle(forMode, false), silent: true,
+      id, name, yAxisIndex: sides[names.indexOf(name)], data: points, ...shape, ...detailStyle(forMode, false), silent: true,
       lineStyle: { ...shape.lineStyle, opacity: 0.35 }, itemStyle: { ...shape.itemStyle, opacity: 0.35 },
     };
   };
   buildSeries = (forMode: ChartMode) =>
-    message.yColumns.flatMap((name, i) => [
+    names.flatMap((name, i) => [
       {
         id: `data-${i}`,
         name,
+        yAxisIndex: sides[i],
         data: data[i],
         ...seriesShape(forMode, palette[i]),
         // Dense scatter views use canvas batching; detail uses individual
@@ -467,12 +480,12 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     const points = reducedFrom !== undefined
       ? `${reducedFrom.toLocaleString()} points, reduced to ${count.toLocaleString()} x buckets (min, max and mean); zoom in for exact values`
       : `${count.toLocaleString()} point${count === 1 ? '' : 's'}${zoomable ? ' in view' : ''}`;
-    const heading =
-      message.yColumns.length === 1
-        ? `${message.yColumns[0]} by ${message.xColumn} — ${points}`
-        : `${message.yColumns.length} series by ${message.xColumn} — ${points}`;
     const notes = [message.note, problem].filter(Boolean).join('; ');
-    titleEl.textContent = notes ? `${heading} (${notes})` : heading;
+    titleEl.textContent = message.yColumns.length <= 2 ? message.yColumns.join(' and ') : `${message.yColumns.length} series`;
+    const subtitleEl = document.createElement('span');
+    subtitleEl.className = 'chart-subtitle';
+    subtitleEl.textContent = `by ${message.xColumn} — ${points}${notes ? ` (${notes})` : ''}`;
+    titleEl.appendChild(subtitleEl);
     const hintEl = document.createElement('span');
     hintEl.className = 'chart-hint';
     hintEl.textContent = 'drag to zoom · scroll to zoom · double-click to reset';
@@ -490,10 +503,9 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   // From `data`, not from the series: the extents are a property of the points,
   // and toggling the mark must not move an axis.
   // The band too: a reduced view's axis must reach the spikes, not only the means.
-  const yExtent = finiteExtent(
-    [...data, ...low, ...high].flat().map((point) => (Array.isArray(point) ? point[1] : (point as number | null)))
-  );
-  const yLabels = (extent: typeof yExtent) => {
+  const yExtents = (dual ? [0, 1] : [0]).map((side) =>
+    finiteExtent(spans.flatMap((span, i) => (span && sides[i] === side ? [span.lo, span.hi] : []))));
+  const yLabels = (extent: Extent | undefined) => {
     const breaks = extent && evenBreaks(extent.lo, extent.hi, Y_TICKS);
     const digits = tickDigits(breaks ?? []);
     // Zero but for rounding noise (2e-14 on an axis to 25) reads 0, not sixteen decimals.
@@ -501,14 +513,14 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     const formatter = (value: number) =>
       (Math.abs(value) < noise ? 0 : value).toLocaleString(undefined, { maximumSignificantDigits: digits });
     const width = Math.max(0, ...(breaks ?? []).map((value) =>
-      echarts.format.getTextRect(formatter(value), `10px ${CHART_FONT}`).width));
+      echarts.format.getTextRect(formatter(value), `${AXIS_FONT_SIZE}px ${CHART_FONT}`).width));
     return { breaks, formatter, width };
   };
   // Room for the widest labels so far, so the plot's left edge holds still while the numbers change.
-  let labelRoom = echarts.format.getTextRect('-0.0000', `10px ${CHART_FONT}`).width;
-  const yScale = (extent: typeof yExtent) => {
+  const labelRoom = yExtents.map(() => echarts.format.getTextRect('-0.0000', `${AXIS_FONT_SIZE}px ${CHART_FONT}`).width);
+  const yScale = (extent: Extent | undefined, side: number) => {
     const { breaks, formatter, width } = yLabels(extent);
-    labelRoom = Math.max(labelRoom, width);
+    labelRoom[side] = Math.max(labelRoom[side], width);
     return {
       ...(extent && padValueRange(extent)),
       // customValues pins ticks, labels and gridlines to the computed breaks
@@ -517,29 +529,23 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
       // it has in R.
       axisLabel: {
         ...axis.axisLabel, customValues: breaks,
-        formatter, margin: 8 + labelRoom - width,
+        formatter, margin: 8 + labelRoom[side] - width,
       },
       axisTick: { ...axis.axisTick, customValues: breaks },
-      splitLine: { ...axis.splitLine, customValues: breaks },
+      // Gridlines from the left axis only, as base_echarts_yaxis(is_secondary) draws them.
+      splitLine: { ...axis.splitLine, show: side === 0, customValues: breaks },
     };
   };
   const xExtent = isCategory
     ? undefined
     : finiteExtent(data.flat().map((point) => (Array.isArray(point) ? point[0] : null)));
   const xRange = xExtent ? (isValue ? padValueRange(xExtent) : padTimeRange(xExtent)) : undefined;
-  // Shared by both axes. The minor lines are the ones between the labelled
-  // ticks; ECharts only draws them on value/time/log axes, which is why the
-  // category axis below leaves them off rather than asking for lines that
-  // would silently not appear.
+  // Shared by both axes.
   const axis = {
-    axisLabel: { color: INK, fontFamily: CHART_FONT, fontSize: 10 },
-    axisLine: { show: true, lineStyle: { color: AXIS_LINE, width: 1.5 } },
-    axisTick: { lineStyle: { color: AXIS_LINE } },
+    axisLabel: { color: INK, fontFamily: CHART_FONT, fontSize: AXIS_FONT_SIZE },
+    axisLine: { show: false }, // the grid's border is the frame, one even rule all round
+    axisTick: { show: true, length: 4, lineStyle: { color: AXIS_LINE } },
     splitLine: { show: true, lineStyle: { color: SPLIT_LINE, width: 0.5 } },
-  };
-  const minor = {
-    minorTick: { show: true, splitNumber: 2, lineStyle: { color: SPLIT_LINE } },
-    minorSplitLine: { show: true, lineStyle: { color: MINOR_SPLIT_LINE, width: 0.5 } },
   };
   chart.setOption({
     animation: false,
@@ -551,9 +557,12 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     // containLabel, so the left margin follows the width of the numbers
     // actually on the axis instead of a guess that clips six-figure ones.
     grid: {
+      show: true, // the frame
+      borderColor: AXIS_LINE,
+      borderWidth: 1,
       left: 10,
       right: 10,
-      top: 16,
+      top: 10,
       bottom: message.yColumns.length > 1 ? 34 : 10,
       containLabel: true,
     },
@@ -561,7 +570,10 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     // be a caption in the wrong place.
     legend:
       message.yColumns.length > 1
-        ? { bottom: 0, textStyle: { color: INK, fontFamily: CHART_FONT, fontSize: 11 } }
+        ? {
+            bottom: 0, icon: LEGEND_KEY.line, itemWidth: 24, itemHeight: 2, itemGap: 22, itemStyle: { opacity: 1 },
+            textStyle: { color: INK, fontFamily: CHART_FONT, fontSize: 12 },
+          }
         : undefined,
     axisPointer: { triggerEmphasis: detailShown },
     tooltip: {
@@ -578,9 +590,11 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
         return formatTooltip(parts);
       },
       backgroundColor: '#ffffff',
-      borderColor: '#000000',
+      borderColor: '#d0d0d0',
       borderWidth: 1,
-      textStyle: { color: INK, fontFamily: CHART_FONT, fontSize: 11 },
+      padding: [6, 10],
+      extraCssText: 'border-radius:4px;box-shadow:0 2px 10px rgba(0,0,0,0.12)',
+      textStyle: { color: INK, fontFamily: CHART_FONT, fontSize: 12 },
       // Crosshair rather than a vertical rule alone: reading a level off the y
       // axis is half of what a hover is for.
       axisPointer: {
@@ -609,7 +623,6 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
         ? {
             type: 'value',
             ...axis,
-            ...minor,
             min: xRange?.min,
             max: xRange?.max,
             axisLabel: { ...axis.axisLabel, formatter: formatAxisNumber, hideOverlap: true },
@@ -618,7 +631,6 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
       : {
           type: 'time',
           ...axis,
-          ...minor,
           min: xRange?.min,
           max: xRange?.max,
           // Tick PLACEMENT stays ECharts' own, deliberately: the R script pins
@@ -658,12 +670,13 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
           // correction helpers_echarts.R makes.
           axisLine: { ...axis.axisLine, onZero: false },
         },
-    yAxis: {
+    yAxis: yExtents.map((extent, side) => ({
       type: 'value',
+      position: side ? 'right' : 'left',
       ...axis,
-      ...minor,
-      ...yScale(yExtent),
-    },
+      ...yScale(extent, side),
+      axisLine: { ...axis.axisLine, onZero: false },
+    })),
     // Wheel/pinch zoom in place. No slider: the whole series is on screen to
     // begin with, and a strip along the bottom is a second, smaller copy of
     // the chart that has to be aimed at. Dragging on the plot itself is the
@@ -723,14 +736,21 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   const whole = () => visibleRange[0] <= fullRange[0] && visibleRange[1] >= fullRange[1];
   // Zoomed in, the y axis spans what is on screen: the visible points of the series switched on.
   // The whole range has the axis the chart opened with. With nothing in view it stays as it is.
-  let shownY = yExtent;
+  const shownY = [...yExtents];
+  const fitAxis = (seen: Extent | undefined, side: number) => {
+    const shown = shownY[side];
+    // One value has no span to fit: the axis stays while that value is on it.
+    if (!seen || (seen.lo === seen.hi && shown && seen.lo >= shown.lo && seen.lo <= shown.hi)) return undefined;
+    shownY[side] = seen;
+    return yScale(seen, side);
+  };
   const fitY = () => {
     if (!chart) return;
-    let seen = yExtent;
-    if (!whole()) {
+    const scales = yExtents.map((full, side) => {
+      if (whole()) return fitAxis(full, side);
       let lo = Infinity, hi = -Infinity;
       for (const part of [data, low, high]) part.forEach((points, i) => {
-        if (selected[message.yColumns[i]] === false) return;
+        if (sides[i] !== side || selected[names[i]] === false) return;
         for (let index = 0; index < points.length; index++) {
           const point = points[index];
           const x = Array.isArray(point) ? point[0] : index;
@@ -740,20 +760,17 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
           if (y > hi) hi = y;
         }
       });
-      seen = finiteExtent([lo, hi]);
-    }
-    if (!seen) return;
-    // One value has no span to fit: the axis stays while that value is on it.
-    if (seen.lo === seen.hi && shownY && seen.lo >= shownY.lo && seen.lo <= shownY.hi) return;
-    shownY = seen;
+      return fitAxis(finiteExtent([lo, hi]), side);
+    });
+    if (!scales.some(Boolean)) return;
     // Lazy: drawn once, in the same frame as the zoom that caused it, however many wheel events that frame had.
-    chart.setOption({ yAxis: yScale(seen) }, { lazyUpdate: true });
+    chart.setOption({ yAxis: scales.map((scale) => scale ?? {}) }, { lazyUpdate: true });
     corner = undefined;
   };
   const syncDetail = () => {
     if (!chart) return;
     const visible = positions.reduce((n, xs, i) =>
-      n + (selected[message.yColumns[i]] === false ? 0 : countVisiblePoints(xs, visibleRange)), 0);
+      n + (selected[names[i]] === false ? 0 : countVisiblePoints(xs, visibleRange)), 0);
     const want = reducedFrom === undefined && visible <= DETAIL_POINT_LIMIT;
     if (want === detailShown) return;
     detailShown = want;
@@ -764,7 +781,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
       series: message.yColumns.map((_, i) => ({ id: `data-${i}`, ...detailStyle(mode, want) })),
     });
   };
-  // Corner readout. The top-right corner holds the toolbar, so it is never chosen.
+  // Corner readout, in the top left or either bottom corner.
   // The corner is the one with the fewest visible points under it, and is found
   // again only after a zoom, a legend change or a resize, not on every hover.
   type Corner = 'tl' | 'bl' | 'br';
@@ -785,12 +802,12 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     };
     const counts: Record<Corner, number> = { tl: 0, bl: 0, br: 0 };
     data.forEach((points, i) => {
-      if (selected[message.yColumns[i]] === false) return;
+      if (selected[names[i]] === false) return;
       points.forEach((point, index) => {
         const x = Array.isArray(point) ? point[0] : index;
         const y = Array.isArray(point) ? point[1] : point;
         if (y == null || !Number.isFinite(y) || x < visibleRange[0] || x > visibleRange[1]) return;
-        const px = chart!.convertToPixel({ xAxisIndex: X_AXIS_INDEX, yAxisIndex: 0 }, [x, y]) as number[] | undefined;
+        const px = chart!.convertToPixel({ xAxisIndex: X_AXIS_INDEX, yAxisIndex: sides[i] }, [x, y]) as number[] | undefined;
         if (!px) return;
         for (const c of ['tl', 'bl', 'br'] as Corner[]) {
           if (px[0] >= boxes[c][0] && px[0] <= boxes[c][0] + w && px[1] >= boxes[c][1] && px[1] <= boxes[c][1] + h) counts[c]++;

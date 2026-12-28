@@ -102,11 +102,11 @@ test('the plot axis choice is validated: booleans and text only, never both', ()
     { xDateColumn: 'x'.repeat(4001) }, { xDateColumn: 'opened', xIsRow: true },
   ]) assert.throws(() => validateQueryMessage({ ...chart, ...bad }), QueryPolicyError, JSON.stringify(bad));
 
-  const sheet = { command: 'sheetTableChart', table: 't', column: 'v', filters: [], limit: 100 };
+  const sheet = { command: 'sheetTableChart', table: 't', yColumns: ['v', 'w'], filters: [], limit: 100 };
   validateQueryMessage(sheet);
   validateQueryMessage({ ...sheet, xIsRow: true });
   validateQueryMessage({ ...sheet, xDateColumn: 'opened' });
-  for (const bad of [{ xIsRow: 'yes' }, { xDateColumn: {} }, { xDateColumn: 'opened', xIsRow: true }]) {
+  for (const bad of [{ yColumns: undefined }, { yColumns: [] }, { yColumns: 'v' }, { yColumns: ['v', 7] }, { xIsRow: 'yes' }, { xDateColumn: {} }, { xDateColumn: 'opened', xIsRow: true }]) {
     assert.throws(() => validateQueryMessage({ ...sheet, ...bad }), QueryPolicyError, JSON.stringify(bad));
   }
 });

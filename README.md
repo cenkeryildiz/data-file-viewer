@@ -325,6 +325,11 @@ or y value are left out and counted in the chart heading. In worksheets,
 numbers stored as text are read as numbers when the column also holds real
 numbers and every text cell parses.
 
+- **⌘-click** (Ctrl-click on Windows and Linux) another column's 📈 to add it to
+  the open plot, and again to take it out. Series of similar size share the y
+  axis. One that would leave itself or the first series less than a quarter of
+  the height gets its own axis on the right, and the names then end in (LHS) or
+  (RHS), as in the companion R scripts.
 - **Drag** across the plot or use the scroll wheel to zoom; **double-click** or
   **⟲** resets. **∴** toggles between line and scatter, keeping the zoom and
   hidden series.

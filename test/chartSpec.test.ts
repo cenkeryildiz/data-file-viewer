@@ -14,6 +14,7 @@ import {
   finiteExtent,
   padTimeRange,
   padValueRange,
+  axisSides,
   evenBreaks,
   axisDateLabel,
   pointDateLabel,
@@ -334,15 +335,17 @@ test('an unparseable instant labels as empty rather than "Invalid Date"', () => 
 // ------------------------------------------------------ the mark, either way
 // Also ported: the two arms of `raw_type` in
 // Kod/Projects/R/Time_Series_Plotting/long_run_3.R, which has had this line/scatter
-// switch all along. 1.4 is `linewidth * 2` there and 7.2 is `point_size * 4`.
+// switch all along. 1.4 is `linewidth * 2` there; the dots are the viewer's own size.
 
 test('a line is drawn at 1.4 with no symbols on its points', () => {
   assert.deepEqual(seriesShape('line', '#000080'), {
     type: 'line',
     showSymbol: false,
     connectNulls: true,
-    lineStyle: { color: '#000080', width: 1.4 },
-    itemStyle: { color: '#000080' },
+    lineStyle: { color: '#000080', width: 1.4, join: 'round' },
+    // Dots appear once zoomed in: fainter than the line, except the one under the pointer.
+    itemStyle: { color: '#000080', opacity: 0.6 },
+    emphasis: { scale: 2, itemStyle: { opacity: 1 } },
   });
 });
 
@@ -358,14 +361,15 @@ test('a line bridges gaps, because long_run_3.R does', () => {
   assert.equal('connectNulls' in seriesShape('scatter', '#000080'), false);
 });
 
-test('a scatter is drawn as 7.2 points and carries no line at all', () => {
+test('a scatter is drawn as small see-through points and carries no line at all', () => {
   // Not even a zero-width one: the two look identical until something merges a
   // width back in, and a scatter with a hairline through it is not a scatter.
   const shape = seriesShape('scatter', '#000080');
   assert.deepEqual(shape, {
     type: 'scatter',
-    symbolSize: 7.2,
-    itemStyle: { color: '#000080' },
+    symbolSize: 3.5,
+    itemStyle: { color: '#000080', opacity: 0.6 },
+    emphasis: { scale: 2, itemStyle: { opacity: 1 } },
   });
   assert.equal('lineStyle' in shape, false);
 });
@@ -416,4 +420,17 @@ test('a hovered time shows seconds only when it has them', () => {
   assert.equal(pointDateLabel(Date.UTC(1961, 6, 10)), '10 Jul 1961');
   assert.equal(pointDateLabel(Date.UTC(1961, 6, 10, 14, 30)), '10 Jul 1961 14:30');
   assert.equal(pointDateLabel(Date.UTC(1961, 6, 10, 14, 30, 5)), '10 Jul 1961 14:30:05');
+});
+
+test('series share a y axis unless one would be squeezed flat, and the first is always on the left', () => {
+  const e = (lo: number, hi: number) => ({ lo, hi });
+  assert.deepEqual(axisSides([e(0, 25)]), [0]);
+  assert.deepEqual(axisSides([e(0, 25), e(-10, 12)]), [0, 0]);
+  assert.deepEqual(axisSides([e(0, 25), e(-340000, 10000)]), [0, 1]);
+  assert.deepEqual(axisSides([e(-340000, 10000), e(0, 25)]), [0, 1]);
+  assert.deepEqual(axisSides([e(99, 101), e(199, 201)]), [0, 1], 'same size, far apart');
+  assert.deepEqual(axisSides([e(0, 25), e(-340000, 10000), e(1, 20)]), [0, 1, 0]);
+  assert.deepEqual(axisSides([e(0, 25), e(5, 5)]), [0, 0], 'a constant within the range');
+  assert.deepEqual(axisSides([e(0, 25), e(500, 500)]), [0, 1], 'a constant far outside it');
+  assert.deepEqual(axisSides([undefined, e(0, 1)]), [0, 0]);
 });

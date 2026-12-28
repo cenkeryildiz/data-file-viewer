@@ -78,6 +78,22 @@ const { duckdbFile } = require('../../out-test/test/stress/generators/_write');
     await page.waitForTimeout(50);
     assert.deepEqual(chartRequests.at(-1), { command: 'chartQuery', xColumn: 'Row', xIsText: false, xIsCategory: false, xIsRow: true, xIsValue: false, yColumns: ['v'] });
 
+    // ⌘-click adds a column to the open plot and takes it out again; a plain click starts over.
+    await run('SELECT * FROM pair;');
+    const ys = () => chartRequests.at(-1).yColumns, plotBtn = name => page.locator(`.th-plot-btn[title^="Plot ${name} "]`);
+    const add = async name => { await plotBtn(name).click({ modifiers: ['Meta'] }); await page.waitForTimeout(50); };
+    assert.match(await plotBtn('beta').getAttribute('title'), /-click adds it to the open plot/);
+    await plotBtn('sven').click(); await page.waitForTimeout(50); assert.deepEqual(ys(), ['sven']);
+    await add('beta'); assert.deepEqual(ys(), ['sven', 'beta']);
+    await run('SELECT * FROM pair WHERE sven < 3;'); await page.waitForTimeout(50);
+    assert.deepEqual(ys(), ['sven', 'beta'], 'a new result redraws both'); assert.equal(chartRequests.at(-1).refresh, true);
+    await add('sven'); assert.deepEqual(ys(), ['beta']);
+    const before = chartRequests.length; await add('beta'); assert.equal(chartRequests.length, before, 'the last series stays');
+    await add('sven'); assert.deepEqual(ys(), ['beta', 'sven']);
+    await plotBtn('sven').click(); await page.waitForTimeout(50); assert.deepEqual(ys(), ['sven']);
+    await page.evaluate(() => window.postMessage({ command: 'chartClosed' }, '*')); await page.waitForTimeout(50);
+    await add('beta'); assert.deepEqual(ys(), ['beta'], 'nothing to add to once the plot tab is closed');
+
     // Any column can be the x axis: a number column is a number line, whatever it is called.
     await run('SELECT * FROM pair;');
     assert.deepEqual(await options(), ['Automatic', 'sven', 'beta']);

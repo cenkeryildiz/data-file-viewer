@@ -126,6 +126,9 @@ function chartRerun(panel: ChartPanel, reduced: boolean, exclusive: <T>(work: ()
     : undefined;
 }
 
+/** Two series are named in the tab; more are counted. */
+const seriesLabel = (ys: readonly string[]) => (ys.length <= 2 ? ys.join(' and ') : `${ys.length} series`);
+
 function getGlobalLiveRefreshIntervalMs(): number {
   const value = vscode.workspace.getConfiguration('dataFileViewer').get<number>('liveRefreshIntervalMs', 2000);
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.max(250, value) : 2000;
@@ -1201,7 +1204,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       | {
           command: 'sheetTableChart';
           table: string;
-          column: string;
+          yColumns: string[];
           refresh?: boolean;
           xColumn?: string;
           xIsRow?: boolean;
@@ -1220,6 +1223,12 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
     // its secondary tables as objects of their own, and "plot this one, then
     // plot that one, and look at both" is the whole point of that.
     const chartPanels = new Map<string, ChartPanel>();
+    /** The chart plotted last: the one a ⌘-click adds to, for as long as its tab is open. */
+    let lastChart: ChartPanel | undefined;
+    const plotted = (panel: ChartPanel) => {
+      lastChart = panel;
+      panel.onClosed = () => { if (lastChart === panel) void hostWebview.postMessage({ command: 'chartClosed' }); };
+    };
 
     type IncomingMessage = IncomingPayload & { requestId?: number };
     const hostWebview = webview;
@@ -1902,7 +1911,8 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         const cap = getChartMaxPoints();
         const chartPanel = chartPanels.get(message.table) ?? new ChartPanel(this.context.extensionUri, basename(document.uri.fsPath));
         chartPanels.set(message.table, chartPanel);
-        const label = `${message.table} — ${message.column}`;
+        plotted(chartPanel);
+        const label = `${message.table} — ${seriesLabel(message.yColumns)}`;
         let read: ChartRead | undefined;
         chartPanel.open(label);
         try {
@@ -1914,15 +1924,17 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
               inlineLimit(message.limit)
             );
             const probe = await document.file.runQuery(sql, 1);
-            const yIndex = probe.columns.indexOf(message.column);
-            if (yIndex === -1 || probe.columnStatsKind[yIndex] !== 'numeric') {
-              throw new Error(`"${message.column}" is not numeric, so it cannot be plotted.`);
+            for (const y of message.yColumns) {
+              const yIndex = probe.columns.indexOf(y);
+              if (yIndex === -1 || probe.columnStatsKind[yIndex] !== 'numeric') {
+                throw new Error(`"${y}" is not numeric, so it cannot be plotted.`);
+              }
             }
             const choice: AxisChoice = { column: message.xColumn };
             if (choice.column !== undefined && !probe.columns.includes(choice.column)) {
               throw new QueryPolicyError('This table has no such column for the x axis. Change the x axis.');
             }
-            if (choice.column === message.column) {
+            if (choice.column !== undefined && message.yColumns.includes(choice.column)) {
               throw new QueryPolicyError('The x axis cannot also be the plotted column. Change the x axis.');
             }
             const x = pickPlotAxis(probe.columns, probe.columnStatsKind, choice);
@@ -1930,7 +1942,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             read = (range) => document.file.runChartQuery(
               sql,
               x.column,
-              [message.column],
+              message.yColumns,
               x.kind === 'text',
               cap,
               x.kind === 'category',
@@ -1947,7 +1959,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             command: 'chart',
             frequency: null,
             xColumn: result.columns[0],
-            yColumns: [message.column],
+            yColumns: message.yColumns,
             columns: result.columns,
             rows: result.rows,
             xAxisMode: result.xAxisMode,
@@ -1985,7 +1997,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         const cap = getChartMaxPoints();
         // An explicit date column is the axis, whatever xColumn says.
         const xAsDate = typeof message.xDateColumn === 'string';
-        const series = message.yColumns.length === 1 ? message.yColumns[0] : `${message.yColumns.length} series`;
+        const series = seriesLabel(message.yColumns);
         // Keyed by the table being plotted, so a second table opens a second
         // tab instead of taking over the first one's. A query somebody typed
         // has no base table and shares one key -- it is one thing on screen.
@@ -2002,6 +2014,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
           chartPanel = new ChartPanel(this.context.extensionUri, basename(document.uri.fsPath));
           chartPanels.set(chartKey, chartPanel);
         }
+        plotted(chartPanel);
         // The SQL is captured now: a zoom re-reads the chart that is drawn, not a later query.
         const chartSql = document.lastSql!;
         const read: ChartRead = (range) =>
@@ -2241,6 +2254,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       // store's pause, so a window closing right after this tab keeps it.
       void this.sqlDrafts.flush();
       // A chart of a document nobody has open is furniture.
+      lastChart = undefined; // this editor is closing, so nobody is left to tell
       for (const panel of chartPanels.values()) panel.dispose();
       chartPanels.clear();
       // The panel going away is the end of anyone being able to see a tick's

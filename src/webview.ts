@@ -621,15 +621,26 @@ function chartXAxis(): XAxis | undefined {
  * query changes, so the chart never shows an older question than the grid. The host ignores a refresh
  * whose chart tab was closed, so closing the chart ends the refreshing.
  */
-let activePlot: { y: string; table?: DetectedSheetTable } | undefined;
+let activePlot: { ys: string[]; table?: DetectedSheetTable } | undefined;
 /** The rows the chart was last asked about; a new query result is a new array. */
 let plottedRows: unknown;
 
 function refreshPlot(): void {
   if (!activePlot) return;
-  if (activePlot.table) requestInlineChart(activePlot.table, activePlot.y, true);
-  else if (plottableColumns(data.state.lastResult?.columns ?? [], data.state.lastResult?.columnStatsKind ?? [], axisChoice).includes(activePlot.y)) requestChart(activePlot.y, true);
+  const { ys, table } = activePlot;
+  if (table) requestInlineChart(table, ys, true);
+  else requestChart(ys, true);
 }
+
+/** A 📈 click: a plot of that column, or with ⌘/Ctrl the open plot with the column added or taken out. */
+function plotClicked(column: string, event: MouseEvent, table?: DetectedSheetTable): void {
+  const open = (event.metaKey || event.ctrlKey) && activePlot?.table?.name === table?.name ? activePlot?.ys ?? [] : [];
+  const ys = open.includes(column) ? open.filter((y) => y !== column) : [...open, column];
+  if (!ys.length) return; // the last series stays
+  if (table) requestInlineChart(table, ys);
+  else requestChart(ys);
+}
+const ADD_HINT = `${/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'}-click adds it to the open plot, or takes it out`;
 
 function refreshPlotForNewResult(): void {
   const rows = data.state.lastResult?.rows;
@@ -639,10 +650,12 @@ function refreshPlotForNewResult(): void {
   if (activePlot && !activePlot.table && !data.state.liveEnabled) refreshPlot();
 }
 
-function requestChart(yColumn: string, refresh = false): void {
+function requestChart(ys: string[], refresh = false): void {
   const x = chartXAxis();
-  if (!x) return;
-  if (!refresh) { activePlot = { y: yColumn }; plottedRows = data.state.lastResult?.rows; }
+  const plottable = plottableColumns(data.state.lastResult?.columns ?? [], data.state.lastResult?.columnStatsKind ?? [], axisChoice);
+  const yColumns = ys.filter((y) => plottable.includes(y));
+  if (!x || !yColumns.length) return;
+  if (!refresh) { activePlot = { ys: yColumns }; plottedRows = data.state.lastResult?.rows; }
   vscode.postMessage({
     command: 'chartQuery',
     ...(refresh ? { refresh: true } : {}),
@@ -654,7 +667,7 @@ function requestChart(yColumn: string, refresh = false): void {
     xIsCategory: x.kind === 'category',
     xIsRow: x.kind === 'row',
     xIsValue: x.kind === 'value',
-    yColumns: [yColumn],
+    yColumns,
   });
 }
 
@@ -909,15 +922,15 @@ function requestInlineStats(anchor: HTMLElement, table: DetectedSheetTable, colu
   });
 }
 
-function requestInlineChart(table: DetectedSheetTable, column: string, refresh = false): void {
+function requestInlineChart(table: DetectedSheetTable, yColumns: string[], refresh = false): void {
   if (running) return;
-  if (!refresh) { activePlot = { y: column, table }; plottedRows = data.state.lastResult?.rows; }
+  if (!refresh) { activePlot = { ys: yColumns, table }; plottedRows = data.state.lastResult?.rows; }
   const current = inlineStateFor(table.name);
   vscode.postMessage({
     command: 'sheetTableChart',
     ...(refresh ? { refresh: true } : {}),
     table: table.name,
-    column,
+    yColumns,
     xColumn: axisChoice.column,
     filters: filtersForMessage(current),
     sort: current.sort,
@@ -1517,10 +1530,10 @@ function appendInlineHeaderControls(
     const plot = document.createElement('button');
     plot.className = 'sheet-table-plot';
     plot.textContent = '📈';
-    plot.title = `Plot the rows shown for ${column}`;
+    plot.title = `Plot the rows shown for ${column}. ${ADD_HINT}`;
     plot.addEventListener('click', (event) => {
       event.stopPropagation();
-      requestInlineChart(table, column);
+      plotClicked(column, event, table);
     });
     controls.appendChild(plot);
   }
@@ -1957,11 +1970,11 @@ function renderResultsNow(preserveScroll: boolean): void {
       const plotBtn = document.createElement('button');
       plotBtn.className = 'th-plot-btn';
       plotBtn.textContent = '📈';
-      plotBtn.title = `Plot ${col} against ${xAxis?.kind === 'row' ? 'row numbers' : xAxis?.column} — the whole series, not just this page`;
+      plotBtn.title = `Plot ${col} against ${xAxis?.kind === 'row' ? 'row numbers' : xAxis?.column} — the whole series, not just this page. ${ADD_HINT}`;
       plotBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (running) return;
-        requestChart(col);
+        plotClicked(col, e);
       });
       controls.appendChild(plotBtn);
     }
@@ -2241,6 +2254,7 @@ window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
     refreshQueryTargets(); refreshSqlCompletion(); refreshTableHighlight();
     return;
   }
+  if (message.command === 'chartClosed') { activePlot = undefined; return; }
   if (message.command === 'derivedColumnSql') {
     if (running || rangeContext?.token !== message.token) return;
     if (!picker.keepDraft(editor.state.doc.toString())) { statusEl.textContent = 'Restore a saved draft before adding another column.'; return; }

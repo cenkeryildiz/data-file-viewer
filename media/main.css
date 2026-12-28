@@ -716,6 +716,7 @@ html, body {
    colours ECharts draws with are stated to match, in chartView.ts. Scoped to
    this class, so the grid keeps following the theme. */
 .chart-root {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -725,27 +726,42 @@ html, body {
 }
 
 .chart-title {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-  padding: 6px 10px;
-  /* helpers_echarts.R's title: serif, bold, 14. Left-aligned here (not
-     centred) because the interaction hint shares the row. */
+  position: relative;
+  padding: 12px 72px 2px; /* the sides clear the buttons */
+  /* base_theme() in helpers_core.R: serif, bold, centred, a grey subtitle under it. */
   font-family: serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: bold;
-  border-bottom: 1px solid #e8e8e8;
+  text-align: center;
 }
 
+.chart-subtitle {
+  display: block;
+  margin-top: 2px;
+  color: #4d4d4d;
+  font-size: 12px;
+  font-weight: normal;
+}
+
+/* Only while the pointer is on the plot, so a picture of it stays clean. */
 .chart-hint {
-  color: #8a8a8a;
+  position: absolute;
+  top: 12px;
+  left: 16px;
+  max-width: 25%;
+  color: #767676;
   font-size: 11px;
   font-weight: normal;
-  white-space: nowrap;
+  text-align: left;
+  opacity: 0;
+  transition: opacity 0.15s;
 }
 
-/* Holds the canvas and the toolbar on top of it, so the toolbar needs a
+.chart-root:hover .chart-hint {
+  opacity: 1;
+}
+
+/* Holds the canvas and the corner readout over it, so the readout needs a
    positioned ancestor that is not the canvas ECharts writes into. */
 .chart-plot {
   position: relative;
@@ -768,11 +784,13 @@ html, body {
 .chart-readout {
   position: absolute;
   max-width: 50%;
-  padding: 3px 6px;
-  border: 1px solid #d0d0d0;
+  padding: 4px 8px;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
   background: rgba(255, 255, 255, 0.92);
   color: #1f1f1f;
-  font-size: 10px;
+  font-family: serif;
+  font-size: 11px;
   line-height: 1.35;
   pointer-events: none;
   white-space: nowrap;
@@ -793,9 +811,8 @@ html, body {
 
 .chart-tools {
   position: absolute;
-  /* helpers_echarts.R's reset button sits at top 8, right 8. */
-  top: 8px;
-  right: 8px;
+  top: 12px;
+  right: 16px;
   gap: 6px;
 }
 

@@ -31,6 +31,7 @@ test('200,000 points survive repeated zoom/reset counts and the exact detail thr
 test('detail reveals all line symbols and turns off scatter batching for hover', () => {
   assert.equal(detailStyle('line', true).showSymbol, true);
   assert.equal(detailStyle('line', true).showAllSymbol, true);
+  assert.equal(detailStyle('line', true).symbolSize, 3.5);
   assert.equal(detailStyle('line', false).showSymbol, false);
   assert.equal(detailStyle('scatter', true).large, false);
   assert.equal(detailStyle('scatter', true).progressive, 0);

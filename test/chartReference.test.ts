@@ -79,10 +79,9 @@ test('quarterly, semiannual and weekly tick labels equal make_label_fn', () => {
   }
 });
 
-test('line width, point size and the grid margins are the helpers_echarts.R numbers', () => {
+test('the line width is the helpers_echarts.R number', () => {
   const style = reference.style;
   assert.equal(seriesShape('line', '#000').lineStyle?.width, style.line_width);
-  assert.equal(seriesShape('scatter', '#000').symbolSize, style.scatter_size);
   assert.equal(style.axis_line_width, 1.5);
   assert.equal(style.axis_font_size, 10);
   assert.equal(style.legend_font_size, 11);

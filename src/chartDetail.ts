@@ -52,7 +52,7 @@ export function countVisiblePoints(xs: readonly number[], [lo, hi]: [number, num
 
 export function detailStyle(mode: 'line' | 'scatter', enabled: boolean) {
   return {
-    ...(mode === 'line' ? { showSymbol: enabled, showAllSymbol: enabled, symbol: 'circle', symbolSize: 5 } : {}),
+    ...(mode === 'line' ? { showSymbol: enabled, showAllSymbol: enabled, symbol: 'circle', symbolSize: 3.5 } : {}),
     large: !enabled,
     largeThreshold: 2000,
     // Brush blocks the upstream layout task in ECharts 6.1. Incremental
