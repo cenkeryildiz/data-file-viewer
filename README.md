@@ -18,7 +18,7 @@ The table interface is based on
   (opt-in), and rotate, reorder or delete pages. Changes are saved to a new,
   verified copy; the original PDF is never modified.
 
-This is version **1.0.4**.
+This is version **1.0.5**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-1.0.4-darwin-arm64.vsix
+code --install-extension data-file-viewer-1.0.5-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -328,8 +328,12 @@ numbers and every text cell parses.
 - **Drag** across the plot or use the scroll wheel to zoom; **double-click** or
   **⟲** resets. **∴** toggles between line and scatter, keeping the zoom and
   hidden series.
-- At 3,000 visible points or fewer, markers and exact hover values appear;
-  above that a crosshair remains for reading positions against the axes.
+- At 3,000 visible points or fewer, markers and hover values appear;
+  above that a crosshair remains for reading positions against the axes. Hover
+  values are rounded to four significant digits, and whole numbers keep all of
+  theirs; the grid has the exact values.
+- Zoomed in, the y axis follows the values in view, so small movements look
+  larger; resetting the zoom brings the full range back.
 - The chart plots exactly the query on screen, including its `WHERE`, joins
   and `LIMIT`. Up to `dataFileViewer.chartMaxPoints` (default and maximum
   200,000) points are drawn exactly. Above that, a number or date axis is
@@ -338,7 +342,7 @@ numbers and every text cell parses.
   the original count and that the view is reduced. Zooming re-reads the visible
   range, and exact points return once it fits the cap. A category or row-number
   axis above the cap is refused with the real count rather than drawing a
-  prefix. Reduced views never show exact hover values.
+  prefix. Reduced views show no hover values.
 - If the file's `sheet_metadata` table declares a frequency, axis and tooltip
   labels use it (`2020 Q1`, `2020 H2`, `Jan 2020`).
 - The chart is always on a white background, styled to match the companion R
@@ -659,7 +663,7 @@ cargo test --manifest-path native/Cargo.toml --offline --locked --release --work
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.4-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.5-darwin-arm64.vsix
 ```
 
 The source of the PDF engine is in

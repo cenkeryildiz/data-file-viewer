@@ -425,6 +425,19 @@ export function evenBreaks(lo: number, hi: number, count: number): number[] {
   return breaks;
 }
 
+/** Three significant digits, as in R, or as many more as neighbouring ticks need to read differently once zoomed in. */
+export function tickDigits(breaks: readonly number[]): number {
+  for (let digits = 3; digits < 15; digits += 1) {
+    if (breaks.every((b, i) => i === 0 || b.toPrecision(digits) !== breaks[i - 1].toPrecision(digits))) return digits;
+  }
+  return 15;
+}
+
+/** A hovered value: four significant digits, but never fewer than its whole part has. */
+export function hoverNumber(value: number): string {
+  return value.toLocaleString(undefined, Math.abs(value) >= 1000 ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: 4 });
+}
+
 /**
  * Frequency-aware date labels -- optional, never required.
  *
@@ -512,7 +525,8 @@ export function pointDateLabel(ms: number, frequency?: SeriesFrequency): string 
   const m = p.d.getUTCMinutes();
   const s = p.d.getUTCSeconds();
   if (h === 0 && m === 0 && s === 0) return day;
-  return `${day} ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${day} ${two(h)}:${two(m)}${s === 0 ? '' : `:${two(s)}`}`;
 }
 
 /** Category-axis labels, as stored. Nothing is reformatted: "1996-1Q" is shown as "1996-1Q". */

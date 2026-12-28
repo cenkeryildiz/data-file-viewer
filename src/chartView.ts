@@ -13,6 +13,8 @@ import {
   padTimeRange,
   padValueRange,
   evenBreaks,
+  tickDigits,
+  hoverNumber,
   axisDateLabel,
   pointDateLabel,
   seriesShape,
@@ -269,11 +271,6 @@ function formatAxisNumber(value: number): string {
   return value.toLocaleString(undefined, { maximumSignificantDigits: 3 });
 }
 
-/** Keep every digit available in the plotted numeric value. */
-function formatTooltipNumber(value: number): string {
-  return String(value);
-}
-
 interface TooltipParam {
   marker?: string;
   seriesName?: string;
@@ -286,7 +283,6 @@ const MAX_TIP_LINES = 6;
 
 interface TipParts {
   header: string;
-  exactX: string;
   rows: { marker: string; name: string; value: number }[];
 }
 
@@ -297,22 +293,20 @@ function tipParts(params: TooltipParam[], isCategory: boolean, frequency?: Serie
   const header = isCategory
     ? (first.axisValueLabel ?? '')
     : isValue
-      ? formatTooltipNumber((first.value as [number, unknown])?.[0])
+      ? String((first.value as [number, unknown])?.[0])
       : pointDateLabel((first.value as [number, unknown])?.[0], frequency);
-  const timestamp = !isCategory && !isValue ? (first.value as [number, unknown])?.[0] : undefined;
-  const exactX = timestamp != null && Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : '';
   const rows: TipParts['rows'] = [];
   for (const p of params) {
     const raw = isCategory ? p.value : (p.value as [number, unknown])?.[1];
     if (raw === null || raw === undefined || typeof raw !== 'number') continue;
     rows.push({ marker: p.marker ?? '', name: p.seriesName ?? '', value: raw });
   }
-  return { header, exactX, rows };
+  return { header, rows };
 }
 
 /**
- * The hover popup, kept small: label plus a few rounded values. Everything exact
- * (full-precision numbers, the ISO timestamp) goes to the corner readout instead.
+ * The hover popup, kept small: label plus a few rounded values. The corner readout
+ * has every series; the exact values are in the grid.
  * `axisValueLabel` is a cell value and `seriesName` a column name, both from the
  * FILE and inserted as innerHTML, so both are escaped; `marker` is ECharts' own
  * swatch markup and deliberately is not.
@@ -322,22 +316,17 @@ function formatTooltip(parts: TipParts | null): string {
   const shown = parts.rows.slice(0, MAX_TIP_LINES);
   const lines = [`<b>${escapeHtml(parts.header)}</b>`];
   for (const r of shown) {
-    lines.push(`${r.marker} ${escapeHtml(r.name)}: <b>${formatAxisNumber4(r.value)}</b>`);
+    lines.push(`${r.marker} ${escapeHtml(r.name)}: <b>${hoverNumber(r.value)}</b>`);
   }
   if (parts.rows.length > shown.length) lines.push(`+${parts.rows.length - shown.length} more (see corner)`);
   return lines.join('<br/>');
 }
 
-/** The corner readout: the exact stored values, every series, plus the exact timestamp. */
+/** The corner readout: the same label and rounding, for every series. */
 function formatReadout(parts: TipParts): string {
-  const lines = [`<b>${escapeHtml(parts.header)}</b>${parts.exactX ? ` <span>${escapeHtml(parts.exactX)}</span>` : ''}`];
-  for (const r of parts.rows) lines.push(`${r.marker} ${escapeHtml(r.name)}: <b>${formatTooltipNumber(r.value)}</b>`);
+  const lines = [`<b>${escapeHtml(parts.header)}</b>`];
+  for (const r of parts.rows) lines.push(`${r.marker} ${escapeHtml(r.name)}: <b>${hoverNumber(r.value)}</b>`);
   return lines.join('<br/>');
-}
-
-/** Popup numbers: four significant digits; the exact value is in the corner readout. */
-function formatAxisNumber4(value: number): string {
-  return value.toLocaleString(undefined, { maximumSignificantDigits: 4 });
 }
 
 /** Text that is about to be put into innerHTML, made inert. */
@@ -504,8 +493,23 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   const yExtent = finiteExtent(
     [...data, ...low, ...high].flat().map((point) => (Array.isArray(point) ? point[1] : (point as number | null)))
   );
-  const yRange = yExtent ? padValueRange(yExtent) : undefined;
-  const yBreaks = yExtent ? evenBreaks(yExtent.lo, yExtent.hi, Y_TICKS) : undefined;
+  const yScale = (extent: typeof yExtent) => {
+    const breaks = extent && evenBreaks(extent.lo, extent.hi, Y_TICKS);
+    const digits = tickDigits(breaks ?? []);
+    return {
+      ...(extent && padValueRange(extent)),
+      // customValues pins ticks, labels and gridlines to the computed breaks
+      // instead of letting ECharts choose its own round numbers, which is how
+      // the same series ends up with a different number of gridlines here than
+      // it has in R.
+      axisLabel: {
+        ...axis.axisLabel, customValues: breaks,
+        formatter: (value: number) => value.toLocaleString(undefined, { maximumSignificantDigits: digits }),
+      },
+      axisTick: { ...axis.axisTick, customValues: breaks },
+      splitLine: { ...axis.splitLine, customValues: breaks },
+    };
+  };
   const xExtent = isCategory
     ? undefined
     : finiteExtent(data.flat().map((point) => (Array.isArray(point) ? point[0] : null)));
@@ -645,15 +649,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
       type: 'value',
       ...axis,
       ...minor,
-      min: yRange?.min,
-      max: yRange?.max,
-      // customValues pins ticks, labels and gridlines to the computed breaks
-      // instead of letting ECharts choose its own round numbers, which is how
-      // the same series ends up with a different number of gridlines here than
-      // it has in R.
-      axisLabel: { ...axis.axisLabel, customValues: yBreaks, formatter: formatAxisNumber },
-      axisTick: { ...axis.axisTick, customValues: yBreaks },
-      splitLine: { ...axis.splitLine, customValues: yBreaks },
+      ...yScale(yExtent),
     },
     // Wheel/pinch zoom in place. No slider: the whole series is on screen to
     // begin with, and a strip along the bottom is a second, smaller copy of
@@ -711,6 +707,20 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     : [xRange?.min ?? 0, xRange?.max ?? 0];
   let visibleRange: [number, number] = fullRange;
   let selected: Record<string, boolean> = {};
+  const whole = () => visibleRange[0] <= fullRange[0] && visibleRange[1] >= fullRange[1];
+  // Zoomed in, the y axis spans what is on screen: the visible points of the series switched on.
+  // The whole range has the axis the chart opened with. With nothing in view it stays as it is.
+  const fitY = () => {
+    if (!chart) return;
+    const seen = whole() ? yExtent : finiteExtent([data, low, high].flatMap((part) => part.flatMap((points, i) =>
+      selected[message.yColumns[i]] === false ? [] : points.map((point, index) => {
+        const [x, y] = Array.isArray(point) ? point : [index, point];
+        return x >= visibleRange[0] && x <= visibleRange[1] ? y : null;
+      }))));
+    if (!seen) return;
+    chart.setOption({ yAxis: yScale(seen) });
+    corner = undefined;
+  };
   const syncDetail = () => {
     if (!chart) return;
     const visible = positions.reduce((n, xs, i) =>
@@ -786,12 +796,14 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     visibleRange = zoomBounds(params as ZoomRange, fullRange, visibleRange, isCategory);
     corner = undefined;
     syncDetail();
-    if (!zoomable) return;
-    // Once the gesture settles: the whole axis again after a reset, otherwise the visible range.
+    // Once the gesture settles, so the axis does not jump on every wheel step.
     clearTimeout(zoomTimer);
     const seq = ++zoomSeq;
-    const range = visibleRange[0] <= fullRange[0] && visibleRange[1] >= fullRange[1] ? null : visibleRange;
-    zoomTimer = setTimeout(() => vscode.postMessage({ command: 'chartZoom', seq, range }), ZOOM_SETTLE_MS);
+    zoomTimer = setTimeout(() => {
+      fitY();
+      // The whole axis again after a reset, otherwise the visible range.
+      if (zoomable) vscode.postMessage({ command: 'chartZoom', seq, range: whole() ? null : visibleRange });
+    }, ZOOM_SETTLE_MS);
   });
   applyRange = (reply) => {
     if (reply.seq !== zoomSeq || !chart) return;
@@ -809,11 +821,13 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     armBrush();
     setHeading(reducedFrom !== undefined ? reply.rows.length : data.reduce((n, p) => n + p.length, 0));
     syncDetail();
+    fitY();
   };
   chart.on('legendselectchanged', (params: unknown) => {
     selected = (params as { selected: Record<string, boolean> }).selected;
     corner = undefined;
     syncDetail();
+    fitY();
   });
 
   armBrush();

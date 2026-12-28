@@ -18,6 +18,8 @@ import {
   axisDateLabel,
   pointDateLabel,
   seriesShape,
+  hoverNumber,
+  tickDigits,
 } from '../src/chartSpec';
 
 // ------------------------------------------------------------- picking an x
@@ -395,4 +397,23 @@ test('native naive ISO timestamps keep UTC points across non-UTC viewer zones', 
     const result = spawnSync(process.execPath, ['-e',verify,helper], {env:{...process.env,TZ:zone},encoding:'utf8'});
     assert.equal(result.status,0,`${zone}: ${result.stderr}`);
   }
+});
+
+test('hover numbers round decimals and never whole digits', () => {
+  assert.equal(hoverNumber(-1.22142631776559), (-1.221).toLocaleString());
+  assert.equal(hoverNumber(1234567.89), (1234568).toLocaleString());
+  assert.equal(hoverNumber(0.000123456), (0.0001235).toLocaleString(undefined, { maximumSignificantDigits: 4 }));
+  assert.equal(hoverNumber(0), '0');
+});
+
+test('tick labels take a fourth digit only when neighbours would read the same', () => {
+  assert.equal(tickDigits(evenBreaks(-2, 7.75, 8)), 3);
+  assert.equal(tickDigits([1234.1, 1234.2, 1234.3]), 5);
+  assert.equal(tickDigits([5]), 3);
+});
+
+test('a hovered time shows seconds only when it has them', () => {
+  assert.equal(pointDateLabel(Date.UTC(1961, 6, 10)), '10 Jul 1961');
+  assert.equal(pointDateLabel(Date.UTC(1961, 6, 10, 14, 30)), '10 Jul 1961 14:30');
+  assert.equal(pointDateLabel(Date.UTC(1961, 6, 10, 14, 30, 5)), '10 Jul 1961 14:30:05');
 });

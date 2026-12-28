@@ -99,14 +99,11 @@ const assert = require('node:assert/strict');
     assert.equal(result.boundary.tooltip, true);
     assert.equal(result.boundary.symbols, true);
     assert.ok(result.renderedSymbols >= 3000, JSON.stringify(result));
-    assert.ok(result.text.includes('1.23456789012345'));
-    assert.ok(result.text.includes('2020-01-01T00:01:40.000Z'));
-    // The exact value and timestamp live in the corner readout; the hover popup is rounded and short.
+    // Popup and corner readout: the date once, and a rounded value.
     assert.equal(result.readout.shown, true);
-    assert.ok(result.readout.text.includes('1.23456789012345') && result.readout.text.includes('2020-01-01T00:01:40.000Z'), result.readout.text);
-    const popupOnly = result.text.replace(result.readout.text, '');
-    assert.ok(!popupOnly.includes('1.23456789012345') && !popupOnly.includes('2020-01-01T00:01:40.000Z'), 'popup must not repeat exact values');
-    assert.ok(popupOnly.includes('1.235'), 'popup shows four significant digits');
+    assert.equal(result.readout.text.trim(), '1 Jan 2020 00:01:40 value: 1.235');
+    assert.ok(!result.text.includes('1.2345') && !result.text.includes('T00:01:40'), 'no exact value or raw timestamp');
+    assert.ok(result.text.replace(result.readout.text, '').includes('1.235'), 'the popup shows it too');
     assert.equal(result.over.tooltip, false);
     assert.equal(result.wheel.tooltip, true);
     assert.equal(result.scatter.type, 'scatter');
@@ -259,6 +256,41 @@ const assert = require('node:assert/strict');
     await page.locator('.chart-reset').click();
     await page.waitForTimeout(100);
     assert.deepEqual(await range(), [0, 100]);
+    // The y axis follows the zoom once the gesture settles, and the reset brings the first one back.
+    const yAxis = () => page.evaluate(() => { const y = viewerTest.testChart().getOption().yAxis[0]; return { min: y.min, max: y.max, ticks: y.axisLabel.customValues, labels: y.axisLabel.customValues.map(v => y.axisLabel.formatter(v)) }; });
+    const plot = async (rows, extra = {}) => { await page.evaluate(([rows, extra]) => window.postMessage({ command: 'chart', xColumn: 'd', yColumns: ['a', 'b'], columns: ['d', 'a', 'b'], rows, xAxisMode: 'time', truncated: false, maxPoints: 1000, ...extra }, '*'), [rows, extra]); await page.waitForTimeout(150); };
+    const zoomTo = async z => { await page.evaluate(z => viewerTest.testChart().dispatchAction({ type: 'dataZoom', ...z }), z); await page.waitForTimeout(400); };
+    const at = i => Date.UTC(2010, 0, 1) + i * 86400000;
+    await plot(Array.from({ length: 40 }, (_, i) => [new Date(at(i)).toISOString(), i < 20 ? i * 100 : 1234 + i / 100, i === 5 ? 9000 : 1234.3]));
+    const opened = await yAxis();
+    await zoomTo({ startValue: at(25), endValue: at(35) });
+    const near = await yAxis();
+    assert.ok(near.min > 1234.2 && near.min < 1234.25 && near.max > 1234.35 && near.max < 1234.4, JSON.stringify(near));
+    assert.equal(new Set(near.labels).size, 8, 'every tick reads differently: ' + near.labels);
+    // A series switched off no longer counts, and the drag still zooms after the axis was set.
+    await zoomTo({ startValue: at(0), endValue: at(10) });
+    assert.ok((await yAxis()).max > 9000);
+    await page.evaluate(() => viewerTest.testChart().dispatchAction({ type: 'legendToggleSelect', name: 'b' }));
+    await page.waitForTimeout(100);
+    assert.ok((await yAxis()).max < 1100);
+    const ends = await page.evaluate(x => x.map(v => viewerTest.testChart().convertToPixel({ gridIndex: 0 }, [v, 500])), [at(2), at(6)]);
+    await page.mouse.move(canvasBox.x + ends[0][0], canvasBox.y + ends[0][1]); await page.mouse.down();
+    await page.mouse.move(canvasBox.x + ends[1][0], canvasBox.y + ends[1][1], { steps: 8 }); await page.mouse.up();
+    await page.waitForTimeout(400);
+    const dragged = await yAxis();
+    assert.ok(dragged.ticks[0] >= 200 && dragged.ticks.at(-1) <= 600, JSON.stringify(dragged));
+    await page.locator('.chart-reset').click(); await page.waitForTimeout(400);
+    assert.deepEqual(await yAxis(), opened);
+    // Nothing in view: the axis stays.
+    await plot([[new Date(at(0)).toISOString(), 1, 2], [new Date(at(30)).toISOString(), 3, 4]]);
+    const wide = await yAxis();
+    await zoomTo({ startValue: at(10), endValue: at(20) });
+    assert.deepEqual(await yAxis(), wide);
+    // Categories count by position.
+    await plot(Array.from({ length: 20 }, (_, i) => ['r' + i, i, null]), { xAxisMode: 'category' });
+    await zoomTo({ startValue: 5, endValue: 9 });
+    const cat = await yAxis();
+    assert.deepEqual([cat.ticks[0], cat.ticks.at(-1)], [5, 9]);
     // Snap is on while the detail popup is, as in helpers_echarts.R.
     assert.equal(await page.evaluate(() => viewerTest.testChart().getOption().tooltip[0].axisPointer.snap), true);
     // Styled page: the corner readout must never take the pointer from the chart.
