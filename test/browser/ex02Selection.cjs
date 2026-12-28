@@ -105,7 +105,8 @@ class Memento {
   const editorText = view => view.page.evaluate(() => ex02.inspectEditor());
   const assertPreview = async (view, sheet) => assert.equal(await editorText(view), `SELECT *\nFROM "${sheet}"\nLIMIT 100;`);
   const restoreDraft = async (view, draft) => {
-    await view.page.locator('#query-restore').click();
+    // Undo goes back one query at a time, through the previews opened since.
+    for (let i = 0; i < 25 && await editorText(view) !== draft; i++) await view.page.locator('#query-undo').click();
     assert.equal(await editorText(view), draft);
   };
   const painted = view => view.page.evaluate(() => ex02.inspectPaintedSheet());
@@ -169,16 +170,15 @@ class Memento {
       await waitPainted(view, 'ZOther');
       await release();
       assert.equal(await view.page.locator('#query-target').inputValue(), '');
-      assert.equal(await view.page.locator('#query-use').isDisabled(), true);
       await assertPreview(view, 'ZOther');
 
       await clickSheet(view, 'Raw_Data');
       await waitPainted(view, 'Raw_Data');
       await assertScoped(view, 'Raw_Data');
       await view.page.selectOption('#query-target', await firstTable());
-      await view.page.waitForFunction(() => !document.querySelector('#query-use').disabled);
       view.holdPickerReplies = true;
-      await view.page.locator('#query-use').click();
+      await view.page.selectOption('#query-target', '');
+      await view.page.selectOption('#query-target', await firstTable());
       await waitHeld(2);
       await clickSheet(view, 'ZOther');
       await waitPainted(view, 'ZOther');
@@ -186,7 +186,6 @@ class Memento {
       await waitPainted(view, 'Raw_Data');
       await release();
       assert.equal(await view.page.locator('#query-target').inputValue(), '');
-      assert.equal(await view.page.locator('#query-use').isDisabled(), true);
       await assertPreview(view, 'Raw_Data');
       await restoreDraft(view, DRAFT);
       assert.equal(await view.page.locator('td[data-r][data-c]').evaluateAll(cells => cells.some(cell => cell.style.boxShadow.includes('inset'))), false);

@@ -295,6 +295,11 @@ print(json.dumps(dict(shape=a.shape,page=a[:,:,1].tolist() if a.ndim==3 else Non
       const file = own ? path.join(ws, `two${path.extname(own)}`) : await copy('million.parquet', 'two.parquet');
       if (own) await fs.copyFile(own, file);
       const before = await sha(file), frame = await grid(await open(file));
+      const width = () => frame.locator('.sidebar').evaluate(e => e.offsetWidth);
+      const edge = await frame.locator('#tables-resize').boundingBox();
+      await page().mouse.move(edge.x + 3, edge.y + 200); await page().mouse.down(); await page().mouse.move(edge.x - 150, edge.y + 200, { steps: 5 }); await page().mouse.up();
+      assert.ok(await width() < 90, `the table list was dragged narrower: ${await width()}`);
+      if (process.env.DFV_SHOT) await page().screenshot({ path: process.env.DFV_SHOT.replace('.png', '-tables.png') });
       if (!own) await runSql(frame, 'select t, v as first, v * 1000 as extra from "two" limit 5000');
       const known = new Set(frames());
       const button = c => frame.locator('#results thead th', { hasText: new RegExp(`\\b${c}\\b`) }).first().locator('.th-plot-btn');
@@ -334,6 +339,9 @@ print(json.dumps(dict(shape=a.shape,page=a[:,:,1].tolist() if a.ndim==3 else Non
       const flat = text.replace(/\s+/g, ' ');
       for (const v of ['id', 'label', 'amount', '50% &', '#a {b}', 'plain', 'İstanbul', 'NULL', '10.5', '-3']) assert.ok(flat.replace(/[−–]/g, '-').includes(v), `${v} in ${flat}`);
       assert.match(tex, /\\begin\{tabular\}\{[|]*r[|]*l[|]*r/);
+      await frame.locator('#range-input').fill('a2:B3'); await frame.locator('#copy-latex').click(); await toast(/Copied 2 rows × 2 columns as LaTeX \(A2:B3\)/);
+      const part = execFileSync('pbpaste', { env: { ...process.env, LANG: 'en_US.UTF-8', LC_CTYPE: 'en_US.UTF-8' } }).toString();
+      assert.ok(part.includes('id & label \\\\') && !part.includes('amount') && part.split('\n').filter(l => l.endsWith('\\\\')).length === 3, part);
       await unchanged(file, before);
       const big = await grid(await open(await copy('big.csv', 'big-latex.csv'))); await runSql(big, 'select * from "big-latex" limit 501');
       if (await big.locator('#copy-latex').isEnabled()) { await big.locator('#copy-latex').click(); await toast(/500/); }

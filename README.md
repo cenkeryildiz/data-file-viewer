@@ -10,7 +10,7 @@ The table interface is based on
 - **Data files:** `.duckdb`, `.parquet`, `.csv`, `.dta` (Stata),
   `.arrow`/`.arrows`/`.feather` (Arrow IPC), `.xlsx`, `.xlsb`, `.ods`, `.xls`,
   password-protected `.xlsx`/`.xlsb`, `.db`/`.sqlite` (SQLite), kdb+ tables and
-  `.mat` (MATLAB Level-5 and v7.3). A sidebar lists the tables, a SQL box
+  `.mat` (MATLAB Level-5 and v7.3). A sidebar lists the tables (drag its right edge to resize it), a SQL box
   queries them, and a grid shows the result with sorting, filters, column
   statistics, calculated columns, charts and cell editing.
 - **PDF files:** read, search, navigate by headings, mark text and add notes,
@@ -62,7 +62,7 @@ Data File Viewer** in the Explorer context menu.
 
 Single-table formats (`.parquet`, `.csv`, `.dta`, Arrow) appear as one sidebar
 entry named after the file. The first table is previewed as soon as a file
-opens. Its editable SQL contains `LIMIT 100` on a separate line. Remove that line and run the query to see the full table. Table navigation keeps an earlier SQL draft accessible through **Restore draft**. Turn auto-preview off with
+opens. Its editable SQL contains `LIMIT 100` on a separate line. Remove that line and run the query to see the full table. **Undo** goes back to the query before, your own included. Turn auto-preview off with
 `dataFileViewer.previewFirstTableOnOpen` if very large files should open
 without running a query.
 
@@ -227,9 +227,9 @@ from the previous version. There are no Save or edit controls.
 ### SQL queries
 
 The **Query table** selector lists the document's tables and their column
-types. **Use in SQL** inserts a quoted query, and **Restore draft** returns to
-your previous text. The **SQL** button on a detected table carries its current
-filters, sort and row limit into the editor. Press **Run** to execute; a burst
+types; choosing one writes its query. **Undo** goes back to the previous query. The **SQL** button on a detected table carries its current
+filters, sort and row limit into the editor. The arrow
+beside the query (or Alt+Enter) opens it on several lines. Press **Run** or Shift+Enter to execute; a burst
 of Run clicks keeps only the newest query.
 
 Queries are read-only. The whole statement is checked, not its first word:
@@ -280,8 +280,7 @@ ranges require an outer `ORDER BY`. A changed workbook clears stale selections.
 3. Review the generated SQL and press **Run**. The computed column appears
    directly after the column you chose.
 
-Your previous SQL is kept and **Restore draft** brings it back (the view keeps
-eight displaced drafts). Duplicate or ambiguous names, stale results and
+Your previous SQL is kept and **Undo** brings it back. Duplicate or ambiguous names, stale results and
 anything other than a single read-only expression are refused. The controls are
 unavailable during Live refresh.
 
@@ -302,13 +301,15 @@ saving and keep the columns result-only.
 ### Copy a result as a LaTeX table
 
 **Copy as LaTeX** beside the result caption copies the whole current result
-(not only the visible rows) to the clipboard as a `table`/`tabular` with
+(not only the visible rows), or only the rectangle in **Result range** when one is
+entered (`A1:C20` is the first three columns and twenty rows; the headers always come
+along), to the clipboard as a `table`/`tabular` with
 `\hline` rules, using only base LaTeX. Cells appear as the grid displays them,
 numeric columns are right-aligned, the ten LaTeX special characters are
 escaped, control and bidi characters are replaced, line breaks become spaces,
 and non-ASCII text such as Turkish passes through unchanged. Results above 500
 rows or 30 columns, or already capped by `dataFileViewer.maxResultRows`, are
-refused with a message asking you to narrow the query; a partial table is never
+refused with a message asking for a smaller range or query; a partial table is never
 copied. Nothing is written to any file. The button is disabled while a query
 runs, without a result and after an error.
 
@@ -338,7 +339,8 @@ numbers and every text cell parses.
   values are rounded to four significant digits, and whole numbers keep all of
   theirs; the grid has the exact values.
 - Zoomed in, the y axis follows the values in view, so small movements look
-  larger; resetting the zoom brings the full range back.
+  larger; resetting the zoom brings the full range back. A zoom stops where
+  no series would have two points in view.
 - The chart plots exactly the query on screen, including its `WHERE`, joins
   and `LIMIT`. Up to `dataFileViewer.chartMaxPoints` (default and maximum
   200,000) points are drawn exactly. Above that, a number or date axis is

@@ -36,7 +36,6 @@ const CONTROLS = {
   static: '#mode-static-radio',
   live: '#mode-live-radio',
   target: '#query-target',
-  use: '#query-use',
   axis: '#plot-axis',
   range: '#range-input',
   rangeApply: '#range-apply',
@@ -87,7 +86,7 @@ class Memento {
     await page.exposeFunction('sendToHost', message => handler(message));
     await page.setContent('<div id="root"></div>');
     await page.addStyleTag({ path: process.env.EX07_CSS ?? 'media/main.css' }); // override only to prove the test fails on the old CSS
-    await page.evaluate(() => { window.acquireVsCodeApi = () => ({ postMessage: message => void window.sendToHost(message) }); });
+    await page.evaluate(() => { window.acquireVsCodeApi = () => ({ postMessage: message => void window.sendToHost(message), getState: () => undefined, setState: s => { window.savedState = s; } }); });
     await page.addScriptTag({ content: bundle });
     await page.waitForFunction(() => ex07.inspectPaintedSheet() === 'Raw_Data' && !document.querySelector('.run-btn-cancel'), undefined, { timeout: 20000 });
     await page.waitForFunction(() => document.querySelectorAll('#query-target option').length > 1, undefined, { timeout: 20000 });
@@ -158,6 +157,32 @@ class Memento {
       assert.equal(await page.locator('#range-input').getAttribute('aria-describedby'), 'range-target');
     });
 
+    await check('the table list is dragged narrower by its edge, never wider than it was, and a double-click fits the names', async () => {
+      const edge = page.locator('#tables-resize'), width = async s => (await geometry(s)).width, size = page.viewportSize();
+      assert.equal(await edge.isVisible(), false, 'stacked, there is no edge to drag');
+      await page.setViewportSize({ width: 1100, height: 800 });
+      assert.equal(await width('.sidebar'), 220);
+      const main = await width('.main');
+      const drag = async to => {
+        const box = await edge.boundingBox();
+        await page.mouse.move(box.x + 3, 400); await page.mouse.down(); await page.mouse.move(to, 420, { steps: 5 }); await page.mouse.up();
+      };
+      await drag(100);
+      assert.ok(Math.abs(await width('.sidebar') - 100) <= 4, 'the edge follows the pointer');
+      await page.mouse.move(300, 400);
+      assert.ok(Math.abs(await width('.sidebar') - 100) <= 4, 'and stops with the button');
+      await drag(0); assert.equal(await width('.sidebar'), 24);
+      assert.equal(await width('.main'), main + 196, 'the table gets the room');
+      assert.deepEqual(await page.evaluate(() => window.savedState), { tablesWidth: 24 });
+      await edge.dblclick();
+      const fitted = await width('.sidebar');
+      assert.ok(fitted > 24 && fitted <= 220);
+      assert.ok(await page.locator('.table-item').evaluateAll(items => items.every(e => e.scrollWidth <= e.clientWidth)) || fitted === 220, 'every name is whole');
+      await edge.press('ArrowLeft'); assert.equal(await width('.sidebar'), fitted - 16);
+      await drag(900); assert.equal(await width('.sidebar'), 220);
+      await page.setViewportSize(size);
+    });
+
     await check('Tab reaches every required control, each one inside the viewport when focused', async () => {
       await page.evaluate(() => document.activeElement?.blur());
       const order = [];
@@ -208,11 +233,6 @@ class Memento {
       await page.keyboard.type('Raw'); // type-ahead: a closed <select> opens its popup on ArrowDown in Chrome
       assert.notEqual(await page.locator(CONTROLS.target).inputValue(), before, 'type-ahead did not change the picker');
       await page.keyboard.press('Tab'); // leaving the field commits the choice on every platform
-      await page.waitForFunction(() => !document.querySelector('#query-use').disabled, undefined, { timeout: 10000 })
-        .catch(async error => { throw new Error(`Use in SQL stayed disabled; picker=${await page.locator(CONTROLS.target).inputValue()}; ${error.message}`); });
-      await page.evaluate(() => document.activeElement?.blur());
-      await tabTo(CONTROLS.use);
-      await page.keyboard.press('Enter');
       await page.waitForFunction(() => /^SELECT \*\s+FROM /.test(ex07.inspectEditor()), undefined, { timeout: 10000 });
     });
 

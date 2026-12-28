@@ -767,10 +767,13 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     chart.setOption({ yAxis: scales.map((scale) => scale ?? {}) }, { lazyUpdate: true });
     corner = undefined;
   };
+  const pointsIn = (range: [number, number]) => positions.map((xs, i) =>
+    selected[names[i]] === false ? 0 : countVisiblePoints(xs, range));
+  // Two points of one series: enough for a line. One point of each of two series is a single date.
+  const readable = (range: [number, number]) => pointsIn(range).some((n) => n >= 2);
   const syncDetail = () => {
     if (!chart) return;
-    const visible = positions.reduce((n, xs, i) =>
-      n + (selected[names[i]] === false ? 0 : countVisiblePoints(xs, visibleRange)), 0);
+    const visible = pointsIn(visibleRange).reduce((sum, n) => sum + n, 0);
     const want = reducedFrom === undefined && visible <= DETAIL_POINT_LIMIT;
     if (want === detailShown) return;
     detailShown = want;
@@ -838,8 +841,22 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   };
   chart.getZr().on('globalout', () => { readoutEl.hidden = true; });
 
+  let undoing = false;
   chart.on('datazoom', (params: unknown) => {
-    visibleRange = zoomBounds(params as ZoomRange, fullRange, visibleRange, isCategory);
+    // A zoom onto fewer than two points is undone before it is drawn. Not when the view already had
+    // fewer (series hidden, a one-row result), so there is always a way out.
+    if (undoing) return; // back where it was: nothing to refit or re-read
+    const next = zoomBounds(params as ZoomRange, fullRange, visibleRange, isCategory);
+    if (!readable(next) && readable(visibleRange)) {
+      undoing = true;
+      chart?.dispatchAction({
+        type: 'dataZoom', xAxisIndex: X_AXIS_INDEX,
+        ...(whole() ? { start: 0, end: 100 } : { startValue: visibleRange[0], endValue: visibleRange[1] }),
+      });
+      undoing = false;
+      return;
+    }
+    visibleRange = next;
     corner = undefined;
     syncDetail();
     fitY();

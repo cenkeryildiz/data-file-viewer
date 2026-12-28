@@ -4,7 +4,7 @@
  * enforces it.
  */
 export { DataController, createDataController, type HostChannel } from './controller';
-export { QueryPicker, MAX_PICKER_DRAFTS } from './queryPicker';
+export { QueryPicker, MAX_GENERATED_UNDO } from './queryPicker';
 export {
   attestsCurrentChoice,
   chooseSheet,

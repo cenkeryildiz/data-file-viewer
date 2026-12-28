@@ -383,3 +383,23 @@ test('real native CSV provider shows exact SQL rows and preserves its factory ac
     await rm(dir, { recursive: true, force: true }); resetVscodeStub();
   }
 });
+
+test('Copy as LaTeX of a worksheet range brings the table headers, also for rows below the preview', nativeHost, async () => {
+  const h = await mount('book.xlsx', path => xlsxFile(path, [{ name: 'Data', rows: [['id', 'v', 'w'], ...Array.from({ length: 150 }, (_, i) => [i + 1, i * 2, i * 3])] }]));
+  const env = (vscodeStub as any).env;
+  let clipboard = '';
+  (vscodeStub as any).env = { clipboard: { async writeText(text: string) { clipboard = text; } } };
+  try {
+    await h.send({ command: 'runQuery', sql: 'SELECT * FROM "Data" LIMIT 100', sheetPreview: 'Data', selectionSeq: 1 });
+    const token = h.last('queryResult').rangeContext.token;
+    await h.send({ command: 'copyResultLatex', token, range: 'B120:C121' });
+    assert.equal(h.last('copyResultLatexResult').success, true);
+    assert.deepEqual(clipboard.split('\n').filter(l => l.endsWith('\\\\')), ['v & w \\\\', '236 & 354 \\\\', '238 & 357 \\\\']);
+    await h.send({ command: 'copyResultLatex', token, range: 'A1:B2' });
+    assert.deepEqual(clipboard.split('\n').filter(l => l.endsWith('\\\\')), ['id & v \\\\', '1 & 0 \\\\']);
+    const before = clipboard;
+    await h.send({ command: 'copyResultLatex', token, range: 'nonsense' });
+    assert.equal(h.last('copyResultLatexResult').success, false);
+    assert.equal(clipboard, before);
+  } finally { (vscodeStub as any).env = env; await h.close(); }
+});

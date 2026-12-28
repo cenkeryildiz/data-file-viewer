@@ -1,6 +1,6 @@
 import { EditorView, basicSetup } from 'codemirror';
 import { Decoration, type DecorationSet, gutter, GutterMarker, keymap, ViewUpdate, WidgetType } from '@codemirror/view';
-import { Compartment, type EditorState, StateField } from '@codemirror/state';
+import { Compartment, type EditorState, Prec, StateField } from '@codemirror/state';
 import { unfoldAll } from '@codemirror/language';
 import { sql, type SQLNamespace } from '@codemirror/lang-sql';
 import { json } from '@codemirror/lang-json';
@@ -32,6 +32,8 @@ import type { ResultRangeContext, selectResultRange } from './queryRange';
 
 interface VsCodeApi {
   postMessage(message: unknown): void;
+  getState?(): unknown;
+  setState?(state: unknown): void;
 }
 declare function acquireVsCodeApi(): VsCodeApi;
 
@@ -41,7 +43,8 @@ type StatsKind = 'numeric' | 'datetime' | 'other';
 
 // This document's data-view controller: transport ids, reducer state,
 // worksheet selection and the query picker (features/data, MOD-02).
-const data = createDataController(acquireVsCodeApi());
+const api = acquireVsCodeApi();
+const data = createDataController(api);
 const picker = data.picker;
 const vscode = {
   /** Returns the transport id, which the host echoes on its replies. */
@@ -59,9 +62,10 @@ root.innerHTML = `
       <div class="sidebar-title">Tables</div>
       <div id="table-list" class="table-list"></div>
     </div>
+    <div id="tables-resize" role="separator" aria-orientation="vertical" aria-label="Table list width" aria-valuemin="24" aria-valuemax="220" tabindex="0" title="Drag to resize; double-click to fit the names"></div>
     <div class="main">
       <div class="editor-toolbar">
-        <button id="run-btn" title="Run (Ctrl/Cmd+Enter)">Run &#9654;</button>
+        <button id="run-btn" title="Run (Shift+Enter)">Run &#9654;</button>
         <label id="safe-mode-label" class="toolbar-check" title="Prevents cell edits. SQL queries always remain read-only.">
           <input type="checkbox" id="safe-mode-check" checked /> Safe Mode
         </label>
@@ -89,14 +93,12 @@ root.innerHTML = `
         </span>
       </div>
       <div class="query-target-toolbar">
-        <label for="query-target">Query table</label>
-        <select id="query-target"><option value="">Choose a table…</option></select>
-        <button id="query-use" disabled>Use in SQL</button>
+        <span class="toolbar-pair"><label for="query-target">Query table</label>
+        <select id="query-target"><option value="">Choose a table…</option></select></span>
         <button id="query-more" hidden>More tables</button>
-        <button id="query-restore" hidden>Restore draft</button>
-        <label for="plot-axis" title="Only changes how a plot is drawn; the data and the query are untouched">X axis</label>
-        <select id="plot-axis"></select>
-        <button id="sql-toggle" aria-expanded="false" aria-controls="editor">Expand SQL</button>
+        <button id="query-undo" disabled title="Back to the previous query">↩︎ Undo</button>
+        <span class="toolbar-pair"><label for="plot-axis" title="Only changes how a plot is drawn; the data and the query are untouched">X axis</label>
+        <select id="plot-axis"></select></span>
       </div>
       <div id="editor" class="editor"></div>
       <form id="range-form" class="query-target-toolbar">
@@ -104,7 +106,7 @@ root.innerHTML = `
         <input id="range-input" placeholder="A1:D929" maxlength="40" aria-describedby="range-target" />
         <button id="range-apply" disabled>Preview range</button>
         <span id="range-target">Run a query or open a worksheet first.</span>
-        <button id="copy-latex" type="button" disabled>Copy as LaTeX</button>
+        <button id="copy-latex" type="button" disabled title="Copies the Result range, or the whole result when it is empty">Copy as LaTeX</button>
       </form>
       <section id="range-preview" hidden aria-label="Read-only range preview"></section>
       <div id="results" class="results"></div>
@@ -113,6 +115,36 @@ root.innerHTML = `
 `;
 
 const tableListEl = document.getElementById('table-list') as HTMLDivElement;
+// The table list's right edge is dragged like a column border in Excel; a double-click fits the names.
+const TABLES_MIN = 24, TABLES_MAX = 220;
+const tablesResizeEl = document.getElementById('tables-resize') as HTMLDivElement;
+const sidebarEl = tablesResizeEl.previousElementSibling as HTMLElement;
+function setTablesWidth(width: number, save = true): void {
+  const px = Math.round(Math.min(TABLES_MAX, Math.max(TABLES_MIN, width)));
+  sidebarEl.style.setProperty('--tables-width', `${px}px`);
+  tablesResizeEl.setAttribute('aria-valuenow', String(px));
+  if (save) api.setState?.({ tablesWidth: px }); // VS Code keeps it with the tab
+}
+setTablesWidth((api.getState?.() as { tablesWidth?: number } | undefined)?.tablesWidth ?? TABLES_MAX, false);
+tablesResizeEl.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  tablesResizeEl.setPointerCapture(event.pointerId);
+  const offset = sidebarEl.offsetWidth - event.clientX;
+  const move = (e: PointerEvent) => setTablesWidth(e.clientX + offset);
+  tablesResizeEl.addEventListener('pointermove', move);
+  tablesResizeEl.addEventListener('lostpointercapture', () => tablesResizeEl.removeEventListener('pointermove', move), { once: true });
+});
+tablesResizeEl.addEventListener('dblclick', () => {
+  sidebarEl.style.setProperty('--tables-width', 'max-content');
+  setTablesWidth(sidebarEl.offsetWidth);
+});
+tablesResizeEl.addEventListener('keydown', (event) => {
+  const step = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  setTablesWidth(sidebarEl.offsetWidth + step);
+});
 const resultsEl = document.getElementById('results') as HTMLDivElement;
 const statusEl = document.getElementById('status') as HTMLSpanElement;
 const windowStatusEl = document.getElementById('window-status') as HTMLSpanElement;
@@ -128,9 +160,8 @@ const liveOptionsEl = document.getElementById('live-options') as HTMLSpanElement
 const liveIntervalInput = document.getElementById('live-interval-input') as HTMLInputElement;
 const liveStatusEl = document.getElementById('live-status') as HTMLSpanElement;
 const queryTargetEl = document.getElementById('query-target') as HTMLSelectElement;
-const queryUseEl = document.getElementById('query-use') as HTMLButtonElement;
 const queryMoreEl = document.getElementById('query-more') as HTMLButtonElement;
-const queryRestoreEl = document.getElementById('query-restore') as HTMLButtonElement;
+const queryUndoEl = document.getElementById('query-undo') as HTMLButtonElement;
 const plotAxisEl = document.getElementById('plot-axis') as HTMLSelectElement;
 const rangeForm = document.getElementById('range-form') as HTMLFormElement;
 const rangeInput = document.getElementById('range-input') as HTMLInputElement;
@@ -141,7 +172,7 @@ const copyLatex = document.getElementById('copy-latex') as HTMLButtonElement;
 copyLatex.addEventListener('click', () => {
   if (!rangeContext || running || copyLatex.disabled) return;
   copyLatex.disabled = true;
-  vscode.postMessage({ command: 'copyResultLatex', token: rangeContext.token });
+  vscode.postMessage({ command: 'copyResultLatex', token: rangeContext.token, range: rangeInput.value.trim() || undefined });
 });
 let rangeContext: ResultRangeContext | undefined;
 let rangeRequestId = 0;
@@ -261,15 +292,18 @@ const selectionColor = EditorView.theme({
   '.cm-gutters': { color: '#9199a8 !important' },
 });
 
-const runKeymap = keymap.of([
+// Highest: the editor's own keys would otherwise take Shift+Enter for a new line.
+const runKeymap = Prec.highest(keymap.of([
   {
-    key: 'Mod-Enter',
+    key: 'Shift-Enter',
     run: () => {
       runQuery(editor.state.doc.toString());
       return true;
     },
   },
-]);
+  // The arrow beside the first line is mouse-only; this is its keyboard way in.
+  { key: 'Alt-Enter', run: () => { toggleSqlExpanded(); return true; } },
+]));
 
 // The user's SQL draft is kept by the host per document, so it survives the
 // editor being closed and reopened. Sent on every change, not after a pause:
@@ -291,7 +325,6 @@ function saveDraftNow(): void {
   vscode.postMessage({ command: 'saveSqlDraft', sql: draft });
 }
 const sqlEditorEl = document.getElementById('editor') as HTMLDivElement;
-const sqlToggleEl = document.getElementById('sql-toggle') as HTMLButtonElement;
 const draftListener = EditorView.updateListener.of((update: ViewUpdate) => {
   if (update.docChanged) {
     if (rangeContext) { clearRange(); vscode.postMessage({ command: 'invalidateRange' }); }
@@ -327,7 +360,7 @@ class SqlLayoutMarker extends GutterMarker {
   toDOM(): HTMLElement {
     const span = document.createElement('span');
     span.textContent = this.expanded ? '⌄' : '›';
-    span.title = this.expanded ? 'Collapse SQL' : 'Expand SQL';
+    span.title = `${this.expanded ? 'Collapse' : 'Expand'} SQL (Alt+Enter)`;
     return span;
   }
 }
@@ -361,10 +394,7 @@ function toggleSqlExpanded(): void {
   const expanded = editor.state.field(compactSql, false) !== undefined;
   if (!expanded) unfoldAll(editor);
   editor.dispatch({ effects: sqlLayout.reconfigure(expanded ? [] : compactSql) });
-  sqlToggleEl.setAttribute('aria-expanded', String(expanded));
-  sqlToggleEl.textContent = expanded ? 'Collapse SQL' : 'Expand SQL';
 }
-sqlToggleEl.addEventListener('click', toggleSqlExpanded);
 
 function setEditorText(text: string): void {
   editor.dispatch({
@@ -372,14 +402,14 @@ function setEditorText(text: string): void {
   });
 }
 
-/** Show the SQL actually used for the preview and retain a displaced draft. */
+/** Show the SQL actually used for the preview; Undo goes back to the one it replaces. */
 function showNavigationSql(text: string): void {
   const current = editor.state.doc.toString();
-  if (current && current !== navigationSql && current !== text) {
-    picker.keepDraft(current, true);
-    queryRestoreEl.hidden = false;
+  if (current && current !== text) {
+    picker.keepDraft(current);
+    queryUndoEl.disabled = false;
   }
-  navigationSql = text;
+  navigationSql = picker.generatedSql = text;
   setEditorText(text);
 }
 
@@ -393,7 +423,6 @@ function refreshQueryTargets(): void {
     queryTargetEl.append(group);
   }
   queryTargetEl.value = selected;
-  queryUseEl.disabled = !picker.selected;
   queryMoreEl.hidden = picker.nextCursor === undefined;
 }
 
@@ -410,17 +439,16 @@ queryTargetEl.addEventListener('change', () => {
   // Load the chosen table's SQL now, so Run shows that table rather than the previous query.
   if (chosen) vscode.postMessage({ command: 'queryTargetSql', targetId: chosen.id, generation: picker.generation });
 });
-queryUseEl.addEventListener('click', () => {
-  clearRange();
-  if (picker.selected) vscode.postMessage({ command: 'queryTargetSql', targetId: picker.selected.id, generation: picker.generation });
-});
 queryMoreEl.addEventListener('click', () => {
   if (picker.nextCursor !== undefined) vscode.postMessage({ command: 'queryCatalog', cursor: picker.nextCursor });
 });
-queryRestoreEl.addEventListener('click', () => {
-  const draft = picker.restoreDraft();
-  if (draft !== undefined) setEditorText(draft);
-  queryRestoreEl.hidden = !picker.hasDrafts;
+queryUndoEl.addEventListener('click', () => {
+  const draft = picker.restoreDraft(editor.state.doc.toString());
+  if (draft !== undefined) {
+    navigationSql = picker.generatedSql;
+    setEditorText(draft);
+  }
+  queryUndoEl.disabled = !picker.hasDrafts;
 });
 
 function runQuery(sqlText: string): void {
@@ -682,6 +710,7 @@ function renderTables(tables: string[], combined: string[], previewFirst = false
     const item = document.createElement('div');
     item.className = 'table-item';
     item.textContent = name;
+    item.title = name; // readable when the list is dragged narrow
     item.dataset.table = name;
     item.setAttribute('role', 'option');
     item.setAttribute('aria-selected', String(name === data.state.selection.sheet));
@@ -705,7 +734,7 @@ function renderTables(tables: string[], combined: string[], previewFirst = false
   // first entry is the one the writer put first, which is the data rather than
   // its metadata.
   //
-  // A restored draft remains available through Restore draft after previewing.
+  // A restored draft remains available through Undo after previewing.
   // Do not preview again when the user has already chosen something.
   if (previewFirst && tables.length > 0 && data.state.selection.sheet === undefined) {
     previewTable(tables[0]);
@@ -2257,16 +2286,14 @@ window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
   if (message.command === 'chartClosed') { activePlot = undefined; return; }
   if (message.command === 'derivedColumnSql') {
     if (running || rangeContext?.token !== message.token) return;
-    if (!picker.keepDraft(editor.state.doc.toString())) { statusEl.textContent = 'Restore a saved draft before adding another column.'; return; }
-    setEditorText(message.sql); queryRestoreEl.hidden = false;
+    picker.keepDraft(editor.state.doc.toString());
+    setEditorText(message.sql); queryUndoEl.disabled = false;
     statusEl.textContent = 'Calculated column SQL ready. Press Run to calculate; the source file is unchanged.';
     return;
   }
   if (message.command === 'querySqlDraft') {
-    const outcome = picker.acceptSqlDraft(message, editor.state.doc.toString(), data.state.selection.seq);
-    if (outcome === 'ignored') return;
-    if (outcome === 'full') { statusEl.textContent = 'Restore a saved draft before opening another SQL draft.'; return; }
-    setEditorText(message.sql); queryRestoreEl.hidden = !picker.hasDrafts; refreshQueryTargets(); refreshTableHighlight();
+    if (picker.acceptSqlDraft(message, editor.state.doc.toString(), data.state.selection.seq) === 'ignored') return;
+    setEditorText(message.sql); queryUndoEl.disabled = !picker.hasDrafts; refreshQueryTargets(); refreshTableHighlight();
     editor.focus();
     return;
   }
@@ -2279,8 +2306,8 @@ window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
       setEditorText(message.sql);
     } else if (current === navigationSql && message.sql && message.sql !== current) {
       savedDraft = message.sql;
-      picker.keepDraft(message.sql, true);
-      queryRestoreEl.hidden = false;
+      picker.keepDraft(message.sql);
+      queryUndoEl.disabled = false;
     }
     return;
   }

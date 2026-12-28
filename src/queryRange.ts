@@ -1,4 +1,4 @@
-import type { QueryResult } from './backend/types';
+import type { DetectedSheetTable, QueryResult } from './backend/types';
 import { quoteIdent } from './backend/sql';
 import { QueryPolicyError } from './queryPolicy';
 import { hasMultipleStatements, stripCommentsAndLiterals } from './sqlSafety';
@@ -60,13 +60,36 @@ export function tableFromRange(snapshot: RangeSnapshot, token: number, text: str
     headerRow: headerRow === null ? null : headerRow - 1 };
 }
 
+function insideResult(snapshot: RangeSnapshot, text: string) {
+  const range = parseCellRange(text);
+  if (range.lastColumn > snapshot.result.columns.length || range.lastRow > snapshot.result.rows.length) refuse('The range exceeds this captured result. Run a query that includes all requested rows and columns first.');
+  return range;
+}
+
+/**
+ * The captured cells of a rectangle, always with their headers. Unlike a range preview it is never run
+ * again, so it needs no ORDER BY. A worksheet's own columns are only letters: the headers there are those
+ * of the detected table the rectangle lies in, also when its header row is outside the rectangle.
+ */
+export function capturedRange(snapshot: RangeSnapshot, text: string, tables: readonly DetectedSheetTable[] = []): Pick<QueryResult, 'columns' | 'rows' | 'columnStatsKind'> {
+  const { firstColumn, lastColumn, firstRow, lastRow } = insideResult(snapshot, text);
+  const cut = <T>(cells: T[]): T[] => cells.slice(firstColumn - 1, lastColumn);
+  const { columns, rows, columnStatsKind } = snapshot.result;
+  const table = snapshot.worksheet === undefined ? undefined : tables.find(t => t.headerRow !== null &&
+    firstColumn > t.left && lastColumn <= t.right && firstRow <= t.bottom && lastRow > t.headerRow);
+  if (table) {
+    const ofTable = <T>(cells: T[]): T[] => cells.slice(firstColumn - 1 - table.left, lastColumn - table.left);
+    return { columns: ofTable(table.columns), rows: rows.slice(Math.max(firstRow - 1, table.headerRow! + 1), lastRow).map(cut), columnStatsKind: ofTable(table.columnStatsKind) };
+  }
+  return { columns: cut(columns), rows: rows.slice(firstRow - 1, lastRow).map(cut), columnStatsKind: cut(columnStatsKind) };
+}
+
 /** Slice the captured order, never re-execute a query whose ties might move between pages. */
 export function selectResultRange(snapshot: RangeSnapshot, token: number, text: string, offset = 0) {
   if (token !== snapshot.context.token) refuse('This result has changed. Run the query and select the range again.');
   if (!snapshot.worksheet && !hasResultOrder(snapshot.sql)) refuse('Add an explicit outer ORDER BY, run the query, then select a range. Row 1 is the first data row.');
-  const range = parseCellRange(text);
+  const range = insideResult(snapshot, text);
   const { firstColumn, lastColumn, firstRow, lastRow } = range;
-  if (lastColumn > snapshot.result.columns.length || lastRow > snapshot.result.rows.length) refuse('The range exceeds this captured result. Run a query that includes all requested rows and columns first.');
   const totalRows = lastRow - firstRow + 1;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= totalRows) refuse('This range page is out of bounds.');
   const pageSize = Math.max(1, Math.min(RANGE_PAGE_ROWS, Math.floor(RANGE_PAGE_CELLS / (lastColumn - firstColumn + 1))));

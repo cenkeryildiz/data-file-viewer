@@ -1,21 +1,21 @@
 import type { QueryColumn, QueryTarget } from '../../queryCatalog';
 import { groupQueryTargets, type QueryTargetGroup } from '../../queryTargetList';
 
-/** Draft limit for explicit SQL generation actions. */
-export const MAX_PICKER_DRAFTS = 8;
+/** How many queries the viewer wrote itself Undo goes back through; the user's own are never dropped. */
+export const MAX_GENERATED_UNDO = 20;
 
 /**
  * The Query table picker's data for one document's view (EX-03), without DOM.
  *
  * Owns the catalog page cache, the chosen target, its columns for completion,
- * the catalog generation every reply is checked against, and the user's SQL
- * drafts displaced by "Use in SQL". The view renders from it; nothing here is
+ * the catalog generation every reply is checked against, and the queries Undo
+ * goes back to. The view renders from it; nothing here is
  * shared between documents.
  */
 export class QueryPicker {
   readonly targets = new Map<string, QueryTarget>();
   readonly columns = new Map<string, QueryColumn[]>();
-  private readonly drafts: string[] = [];
+  private readonly drafts: { sql: string; own: boolean }[] = [];
   selected: QueryTarget | undefined;
   nextCursor: number | undefined;
   /** The query catalog generation this picker currently describes. */
@@ -24,8 +24,8 @@ export class QueryPicker {
   private targetRequestId: number | undefined;
   /** A→B→A is a new choice even when the target's worksheet name matches again. */
   private targetSelectionSeq: number | undefined;
-  /** The SQL the last accepted draft put in the editor. */
-  private draftSql: string | undefined;
+  /** The last query the viewer itself put in the editor; anything else there is the user's work. */
+  generatedSql = '';
 
   /** Remember which outgoing request a reply must answer to be accepted. */
   noteRequest(command: unknown, requestId: number, selectionSeq: number): void {
@@ -70,27 +70,31 @@ export class QueryPicker {
 
   /**
    * A generated SQL draft for a target replaces the editor text; the text it
-   * replaces is kept to restore. `full` when too many drafts are waiting.
+   * replaces is kept for Undo.
    */
-  acceptSqlDraft(message: { target: QueryTarget; sql?: string; requestId?: number }, editorText: string, selectionSeq: number): 'ignored' | 'full' | 'accepted' {
+  acceptSqlDraft(message: { target: QueryTarget; sql?: string; requestId?: number }, editorText: string, selectionSeq: number): 'ignored' | 'accepted' {
     if (message.requestId === undefined || message.requestId !== this.targetRequestId || selectionSeq !== this.targetSelectionSeq) return 'ignored';
     if (message.target.generation !== this.generation) return 'ignored';
-    // An earlier pick's untouched SQL is not the user's work: replace it without filling the draft stack.
-    if (editorText !== this.draftSql && !this.keepDraft(editorText)) return 'full';
-    this.draftSql = message.sql;
+    this.keepDraft(editorText);
+    this.generatedSql = message.sql ?? '';
     this.selected = message.target; this.targets.set(message.target.id, message.target);
     return 'accepted';
   }
 
-  keepDraft(editorText: string, navigation = false): boolean {
-    // Table selection must stay available even with many displaced drafts.
-    if (!navigation && this.drafts.length >= MAX_PICKER_DRAFTS) return false;
-    this.drafts.push(editorText);
-    return true;
+  /** Remember a query about to be replaced. */
+  keepDraft(sql: string): void {
+    if (!sql || this.drafts.at(-1)?.sql === sql) return;
+    this.drafts.push({ sql, own: sql !== this.generatedSql });
+    if (this.drafts.filter(d => !d.own).length > MAX_GENERATED_UNDO) this.drafts.splice(this.drafts.findIndex(d => !d.own), 1);
   }
 
-  /** The most recently displaced draft, if any. */
-  restoreDraft(): string | undefined { return this.drafts.pop(); }
+  /** The query before the one in the editor, if any. */
+  restoreDraft(current?: string): string | undefined {
+    let draft = this.drafts.pop();
+    while (draft && draft.sql === current) draft = this.drafts.pop();
+    if (draft && !draft.own) this.generatedSql = draft.sql;
+    return draft?.sql;
+  }
   get hasDrafts(): boolean { return this.drafts.length > 0; }
 
   select(id: string): QueryTarget | undefined {

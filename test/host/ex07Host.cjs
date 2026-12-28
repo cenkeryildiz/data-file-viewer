@@ -140,7 +140,7 @@ const painted = frame => frame.evaluate(() => [...new Set([...document.querySele
     assert.deepEqual(final.labels, ['Gamma'], 'foreign table on screen after the last choice');
     assert.equal(final.banner, 0);
     assert.match(final.draft, /FROM "Gamma"\s+LIMIT 100;$/, 'the box shows the query of the sheet on screen');
-    await frame.locator('#query-restore').click();
+    for (let i = 0; i < 25 && await frame.locator('#query-undo').isEnabled(); i++) await frame.locator('#query-undo').click();
     assert.equal(await frame.locator('.cm-content').innerText(), 'SELECT 42 AS my_draft;', 'navigation lost the typed draft');
     for (const paint of final.paints) assert.ok(paint.labels.length <= 1, `two sheets' tables in one paint: ${JSON.stringify(paint)}`);
     // Gamma's own table controls may still arrive after its rows (detection is asynchronous); any other sheet's may not.

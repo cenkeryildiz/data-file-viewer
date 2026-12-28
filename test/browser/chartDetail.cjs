@@ -58,7 +58,7 @@ const assert = require('node:assert/strict');
       chart.dispatchAction({ type: 'dataZoom', startValue: start, endValue: start + 3000 * 1000 });
       await pause();
       const over = state();
-      chart.dispatchAction({ type: 'dataZoom', batch: [{ start: 0, end: 0.1 }] });
+      chart.dispatchAction({ type: 'dataZoom', batch: [{ start: 50, end: 50.1 }] });
       await pause();
       const wheel = state();
       document.querySelector('.chart-mode').click();
@@ -329,16 +329,35 @@ const assert = require('node:assert/strict');
     assert.ok(frames.length > 10, 'the scroll was drawn as it went');
     assert.equal(new Set(frames.map(f => f.left.toFixed(1))).size, 1, 'the left edge moved: ' + JSON.stringify(frames));
     assert.ok(frames.every(f => f.n < 2 || f.fill > 0.8), 'a frame was drawn with an axis that did not fit: ' + JSON.stringify(frames));
-    // A single value in view keeps the axis it had.
+    // A zoom onto a single row does not happen, though it holds a point of each series.
     await zoomTo({ startValue: at(100), endValue: at(110) });
     const few = await yAxis();
     await zoomTo({ startValue: at(104.5), endValue: at(105.5) });
     assert.deepEqual(await yAxis(), few);
-    // Nothing in view: the axis stays.
-    await plot([[new Date(at(0)).toISOString(), 1, 2], [new Date(at(30)).toISOString(), 3, 4]]);
+    assert.deepEqual((await page.evaluate(() => viewerTest.testChart().getModel().getComponent('xAxis').axis.scale.getExtent())).map(v => Math.round((v - at(0)) / 86400000)), [100, 110]);
+    // A zoom onto nothing or one point does not happen, from the whole plot or from a zoomed one, by wheel or by drag.
+    const days = [0, 2, 28, 30];
+    await plot(days.map(d => [new Date(at(d)).toISOString(), d, 30 - d]));
     const wide = await yAxis();
     await zoomTo({ startValue: at(10), endValue: at(20) });
-    assert.deepEqual(await yAxis(), wide);
+    assert.deepEqual(await yAxis(), wide); assert.deepEqual(await range(), [0, 100]);
+    await zoomTo({ startValue: at(1), endValue: at(20) });
+    assert.deepEqual(await range(), [0, 100], 'one row in view is refused');
+    await zoomTo({ startValue: at(1), endValue: at(28.5) });
+    assert.notDeepEqual(await range(), [0, 100], 'two rows are not');
+    await page.locator('.chart-reset').click(); await page.waitForTimeout(100);
+    const view = () => page.evaluate(() => viewerTest.testChart().getModel().getComponent('xAxis').axis.scale.getExtent());
+    await page.evaluate(days => { window.empty = 0; const c = viewerTest.testChart();
+      c.getZr().on('rendered', () => { const [a, b] = c.getModel().getComponent('xAxis').axis.scale.getExtent(); if (days.filter(d => d >= a && d <= b).length < 2) empty++; }); }, days.map(at));
+    await page.mouse.move(canvasBox.x + canvasBox.width / 2, canvasBox.y + 200);
+    for (let i = 0; i < 40; i++) { await page.mouse.wheel(0, -60); await page.waitForTimeout(16); }
+    const held = await view();
+    assert.ok(days.filter(d => at(d) >= held[0] && at(d) <= held[1]).length >= 2, 'the wheel stopped with two points in view');
+    await page.mouse.down(); await page.mouse.move(canvasBox.x + canvasBox.width / 2 + 60, canvasBox.y + 200, { steps: 6 }); await page.mouse.up(); await page.waitForTimeout(250);
+    assert.deepEqual(await view(), held, 'an empty drag changes nothing');
+    assert.equal(await page.evaluate(() => empty), 0, 'no view with fewer than two points was drawn');
+    for (let i = 0; i < 60; i++) { await page.mouse.wheel(0, 60); await page.waitForTimeout(8); }
+    assert.deepEqual(await range(), [0, 100], 'zooming out still works');
     // Categories count by position.
     await plot(Array.from({ length: 20 }, (_, i) => ['r' + i, i, null]), { xAxisMode: 'category' });
     await zoomTo({ startValue: 5, endValue: 9 });

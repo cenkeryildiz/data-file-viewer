@@ -245,7 +245,7 @@ async function mount(browser, dir, { sheetTables, gate } = {}) {
         labels: [...new Set([...document.querySelectorAll('.sheet-table-controls')].map(e => e.title))], banner: document.querySelectorAll('.sheet-preparation').length }));
       assert.deepEqual([final.painted, final.selection, final.selected, final.aria], ['Gamma', 'Gamma', ['Gamma'], ['Gamma']]);
       assert.equal(final.editor, 'SELECT *\nFROM "Gamma"\nLIMIT 100;');
-      await p.locator('#query-restore').click();
+      for (let i = 0; i < 25 && await p.locator('#query-undo').isEnabled(); i++) await p.locator('#query-undo').click(); // the oldest entry
       assert.equal(await p.evaluate(() => ex07s.inspectEditor()), 'SELECT 42 AS my_draft;');
       assert.ok(final.labels.length === 1 && final.labels[0].startsWith('Gamma'), `foreign table on screen: ${JSON.stringify(final.labels)}`);
       assert.equal(final.banner, 0);

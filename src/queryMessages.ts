@@ -39,7 +39,7 @@ export function validateQueryMessage(message: unknown): asserts message is Recor
       if (!integer(message.token, 1, Number.MAX_SAFE_INTEGER) || !integer(message.offset, 0, WINDOWED_MAX_ROWS - 1) || Number(message.offset) % WINDOW_ROWS !== 0) reject();
       return;
     case 'copyResultLatex':
-      if (!integer(message.token, 1, Number.MAX_SAFE_INTEGER)) reject();
+      if (!integer(message.token, 1, Number.MAX_SAFE_INTEGER) || (message.range !== undefined && !text(message.range, 40))) reject();
       return;
     case 'queryRange':
       if (!text(message.range, 40) || !integer(message.token, 1, Number.MAX_SAFE_INTEGER) ||

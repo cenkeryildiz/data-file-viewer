@@ -2,7 +2,7 @@ import { formatValue, type StatsKind } from './gridFormat';
 
 /** Render the captured grid values; refuse partial or oversized results. No SQL is re-executed. */
 export function resultToLatex(columns: string[], rows: unknown[][], kinds: StatsKind[], truncated = false): string {
-  const narrow = 'Narrow the query with LIMIT or fewer columns.';
+  const narrow = 'Enter a smaller Result range, or narrow the query with LIMIT or fewer columns.';
   if (truncated) throw new RangeError(`This result was capped at ${rows.length} rows × ${columns.length} columns. ${narrow}`);
   if (rows.length > 500 || columns.length > 30) throw new RangeError(`This result has ${rows.length} rows × ${columns.length} columns; the copy limit is 500 rows × 30 columns. ${narrow}`);
   if (!columns.length || columns.length !== kinds.length || rows.some(row => row.length !== columns.length))

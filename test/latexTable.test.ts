@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resultToLatex } from '../src/latexTable';
+import { capturedRange } from '../src/queryRange';
 import { validateQueryMessage } from '../src/queryMessages';
 
 test('LaTeX table preserves grid display, exact numbers, Unicode and NULL', () => {
@@ -25,4 +26,22 @@ test('copy requests require a current integer result token, never rows from the 
   assert.doesNotThrow(() => validateQueryMessage({ command: 'copyResultLatex', token: 1 }));
   for (const token of [undefined, 0, -1, NaN, '1', 1.5])
     assert.throws(() => validateQueryMessage({ command: 'copyResultLatex', token }));
+});
+
+test('Copy as LaTeX takes the result range from the captured rows, without an ORDER BY', () => {
+  const rows = Array.from({ length: 100 }, (_, r) => Array.from({ length: 40 }, (_, c) => r * 100 + c));
+  const snapshot = { context: { token: 1, label: '', rows: 100, columns: 40 }, sql: 'SELECT * FROM t LIMIT 100',
+    result: { columns: rows[0].map((_, c) => `c${c}`), rows, columnStatsKind: rows[0].map((_, c) => (c ? 'numeric' : 'other')), truncated: true } } as never;
+  assert.deepEqual(capturedRange(snapshot, 'a2:C3'), { columns: ['c0', 'c1', 'c2'], rows: [[100, 101, 102], [200, 201, 202]], columnStatsKind: ['other', 'numeric', 'numeric'] });
+  // A worksheet's headers are a row of the sheet: taken from the table, inside the range or not, and never twice.
+  const sheet = { ...(snapshot as any), worksheet: 'S' };
+  const table = { top: 2, bottom: 50, left: 1, right: 4, headerRow: 2, columns: ['Date', 'x', 'y'], columnStatsKind: ['datetime', 'numeric', 'numeric'] } as never;
+  assert.deepEqual(capturedRange(sheet, 'B10:C11', [table]), { columns: ['Date', 'x'], rows: [[901, 902], [1001, 1002]], columnStatsKind: ['datetime', 'numeric'] });
+  assert.deepEqual(capturedRange(sheet, 'C3:D4', [table]), { columns: ['x', 'y'], rows: [[302, 303]], columnStatsKind: ['numeric', 'numeric'] });
+  assert.deepEqual(capturedRange(sheet, 'A10:B10', [table]).columns, ['c0', 'c1'], 'wider than the table: the sheet columns');
+  assert.throws(() => capturedRange(snapshot, 'A1:C101'), /exceeds/);
+  assert.throws(() => capturedRange(snapshot, 'A1:AO2'), /exceeds/);
+  assert.throws(() => capturedRange(snapshot, 'C3:A1'), /reversed/);
+  assert.doesNotThrow(() => validateQueryMessage({ command: 'copyResultLatex', token: 1, range: 'A1:C3' }));
+  assert.throws(() => validateQueryMessage({ command: 'copyResultLatex', token: 1, range: 5 }));
 });

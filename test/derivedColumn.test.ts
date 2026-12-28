@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { derivedColumnSql } from '../src/derivedColumn';
 import { validateQueryMessage } from '../src/queryMessages';
-import { QueryPicker, MAX_PICKER_DRAFTS } from '../src/features/data';
+import { QueryPicker, MAX_GENERATED_UNDO } from '../src/features/data';
 
 test('calculated SQL places one quoted column immediately after the selected one', () => {
   assert.equal(derivedColumnSql('select price, quantity from sales;', ['price', 'quantity'], 0, 'gross "value"', 'price * quantity'),
@@ -17,25 +17,23 @@ test('malformed, ambiguous or destructive formulas cannot generate a query', () 
   assert.throws(() => derivedColumnSql('select a from t', ['a'], -1, 'new', 'a+1'));
   assert.throws(() => derivedColumnSql('delete from t', ['a'], 0, 'new', 'a+1'));
 });
-test('generated SQL keeps displaced drafts and refuses to overwrite a full restore stack', () => {
-  const picker = new QueryPicker();
-  for (let i = 0; i < MAX_PICKER_DRAFTS; i++) assert.equal(picker.keepDraft(`select ${i}`), true);
-  assert.equal(picker.keepDraft('unique unrun draft'), false);
-  for (let i = MAX_PICKER_DRAFTS-1; i >= 0; i--) assert.equal(picker.restoreDraft(), `select ${i}`);
-  assert.equal(picker.restoreDraft(), undefined);
-});
-
-test('picking table after table replaces the untouched pick SQL instead of filling the restore stack', () => {
+test('Undo goes back query by query, and never drops one the user wrote', () => {
   const picker = new QueryPicker();
   const target = { id: 't', name: 't', generation: 0 } as never;
   let editor = 'select my own work';
-  for (let i = 0; i <= MAX_PICKER_DRAFTS + 2; i++) {
+  const picks = MAX_GENERATED_UNDO + 5;
+  for (let i = 0; i < picks; i++) {
     picker.noteRequest('queryTargetSql', i + 1, 0);
     assert.equal(picker.acceptSqlDraft({ target, sql: `pick ${i}`, requestId: i + 1 }, editor, 0), 'accepted');
     editor = `pick ${i}`;
   }
-  assert.equal(picker.restoreDraft(), 'select my own work');
+  for (let i = picks - 2; i >= picks - 1 - MAX_GENERATED_UNDO; i--) assert.equal(editor = picker.restoreDraft(editor)!, `pick ${i}`);
+  assert.equal(picker.restoreDraft(editor), 'select my own work');
   assert.equal(picker.hasDrafts, false);
+  for (let i = 0; i < 100; i++) picker.keepDraft(`mine ${i}`);
+  for (let i = 99; i >= 0; i--) assert.equal(picker.restoreDraft(), `mine ${i}`);
+  picker.keepDraft('same'); picker.keepDraft('same'); picker.keepDraft('');
+  assert.equal(picker.restoreDraft('same'), undefined, 'Undo never answers with the query already shown');
 });
 
 test('calculated-column messages require a current token and bounded column position', () => {

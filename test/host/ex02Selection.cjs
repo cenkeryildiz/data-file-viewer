@@ -103,7 +103,7 @@ const MARKER = { Raw_Data: 'Synthetic', ZOther: 'other' };
     const editor = () => frame.locator('.cm-content');
     const editorText = () => frame.evaluate(() => document.querySelector('.cm-content').innerText);
     const assertPreview = async sheet => assert.equal((await editorText()).replace(/\s+/g, ' '), `SELECT * FROM "${sheet}" LIMIT 100;`);
-    const restoreDraft = async draft => { await frame.locator('#query-restore').click(); assert.equal(await editorText(), draft); };
+    const restoreDraft = async draft => { for (let i = 0; i < 25 && await editorText() !== draft; i++) await frame.locator('#query-undo').click(); assert.equal(await editorText(), draft); };
     // Painted = the worksheet grid (row numbers) shows this sheet's cells and
     // the picker lists only this sheet, with nothing running.
     const waitPainted = sheet => frame.waitForFunction(({ sheet, marker, foreign }) => {

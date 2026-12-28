@@ -23,7 +23,7 @@ import { queryDiagnostic } from './queryDiagnostics';
 import { validateQueryMessage } from './queryMessages';
 import type { QueryTarget } from './queryCatalog';
 import { SqlDraftStore } from './sqlDraftStore';
-import { assertRangeReadWithinCells, parseCellRange, selectResultRange, tableFromRange, type RangeSnapshot } from './queryRange';
+import { assertRangeReadWithinCells, capturedRange, parseCellRange, selectResultRange, tableFromRange, type RangeSnapshot } from './queryRange';
 import { quoteIdent, baseTableOfSelect, hasTrailingLimit } from './backend/sql';
 
 // Real, permanent debug channel rather than throwaway instrumentation — this
@@ -1167,7 +1167,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       | { command: 'queryRange'; range: string; token: number; offset?: number }
       | { command: 'useRangeAsTable'; range: string; token: number; headerRow: number | null }
       | { command: 'invalidateRange' }
-      | { command: 'copyResultLatex'; token: number }
+      | { command: 'copyResultLatex'; token: number; range?: string }
       | { command: 'resultWindow'; token: number; offset: number }
       | { command: 'deriveColumn'; token: number; after: number }
       | { command: 'saveSqlDraft'; sql: string }
@@ -1310,6 +1310,25 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
         } catch (error) { void vscode.window.showWarningMessage(queryDiagnostic(error).message); }
         return;
       }
+      /** A worksheet preview may hold fewer rows than a range asks for; read those, by exact cell coordinates. */
+      const readRowsForRange = async (captured: NonNullable<typeof document.rangeSnapshot>, range: string): Promise<void> => {
+        const rectangle = parseCellRange(range);
+        if (captured.value.worksheet && rectangle.lastRow > captured.value.result.rows.length) {
+          const rowLimit = getMaxResultRows();
+          if (rowLimit > 0 && rectangle.lastRow > rowLimit) throw new QueryPolicyError('The range exceeds the configured result-row limit. Choose a smaller rectangle.');
+          assertRangeReadWithinCells(rectangle.lastRow, captured.value.result.columns.length);
+          // Sidebar previews may contain only 100 rows; raw worksheet order still has exact cell coordinates.
+          const sourceSql = `SELECT * FROM ${quoteIdent(captured.value.worksheet)} LIMIT ${rectangle.lastRow}`;
+          const expanded = await document.file.runQuery(sourceSql, rectangle.lastRow);
+          if (statsChanged(captured.stats, await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath())))) {
+            document.rangeSnapshot = undefined;
+            throw new QueryPolicyError('The source changed. Open the worksheet and select the range again.');
+          }
+          captured.value.result = expanded;
+          captured.value.sql = sourceSql;
+          captured.value.context.rows = expanded.rows.length;
+        }
+      };
       if (message.command === 'copyResultLatex') {
         let copied = false;
         try {
@@ -1319,14 +1338,16 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
                 statsChanged(captured.stats, await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()))))
               throw new QueryPolicyError('This result or source has changed. Run the query again before copying.');
             await document.file.runQuery('SELECT 1', 1);
-            const { columns, rows, columnStatsKind, truncated } = captured.value.resultForCopy ?? captured.value.result;
-            const text = resultToLatex(columns, rows, columnStatsKind, truncated);
+            if (message.range) await readRowsForRange(captured, message.range);
+            const whole = captured.value.resultForCopy ?? captured.value.result;
+            const { columns, rows, columnStatsKind } = message.range ? capturedRange(captured.value, message.range, captured.value.worksheet ? document.file.getDetectedSheetTables(captured.value.worksheet) : []) : whole;
+            const text = resultToLatex(columns, rows, columnStatsKind, !message.range && whole.truncated);
             if (superseded() || document.rangeSnapshot !== captured ||
                 statsChanged(captured.stats, await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()))))
               throw new QueryPolicyError('This result or source has changed. Run the query again before copying.');
             await vscode.env.clipboard.writeText(text);
             copied = true;
-            void vscode.window.showInformationMessage(`Copied ${rows.length} rows × ${columns.length} columns as LaTeX`);
+            void vscode.window.showInformationMessage(`Copied ${rows.length} rows × ${columns.length} columns as LaTeX${message.range ? ` (${message.range.toUpperCase()})` : ''}`);
           }, superseded);
         } catch (error) {
           void vscode.window.showWarningMessage(error instanceof RangeError ? error.message : queryDiagnostic(error).message);
@@ -1343,22 +1364,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
             }
             // The worker also validates its immutable source generation before serving a read.
             await document.file.runQuery('SELECT 1', 1);
-            const rectangle = parseCellRange(message.range);
-            if (captured.value.worksheet && rectangle.lastRow > captured.value.result.rows.length) {
-              const rowLimit = getMaxResultRows();
-              if (rowLimit > 0 && rectangle.lastRow > rowLimit) throw new QueryPolicyError('The range exceeds the configured result-row limit. Choose a smaller rectangle.');
-              assertRangeReadWithinCells(rectangle.lastRow, captured.value.result.columns.length);
-              // Sidebar previews may contain only 100 rows; raw worksheet order still has exact cell coordinates.
-              const sourceSql = `SELECT * FROM ${quoteIdent(captured.value.worksheet)} LIMIT ${rectangle.lastRow}`;
-              const expanded = await document.file.runQuery(sourceSql, rectangle.lastRow);
-              if (statsChanged(captured.stats, await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath())))) {
-                document.rangeSnapshot = undefined;
-                throw new QueryPolicyError('The source changed. Open the worksheet and select the range again.');
-              }
-              captured.value.result = expanded;
-              captured.value.sql = sourceSql;
-              captured.value.context.rows = expanded.rows.length;
-            }
+            await readRowsForRange(captured, message.range);
             return selectResultRange(captured.value, message.token, message.range, message.offset ?? 0);
           }, superseded);
           webview.postMessage({ command: 'queryRangeResult', ...result });
@@ -1478,7 +1484,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       }
       if (message.command === 'ready') {
         // Send the saved draft before the first preview so the webview can
-        // retain it for Restore draft when it displays the preview SQL.
+        // retain it for Undo when it displays the preview SQL.
         const draft = this.sqlDrafts.get(document.uri.toString());
         if (draft !== undefined) webview.postMessage({ command: 'sqlDraft', sql: draft });
         try {
