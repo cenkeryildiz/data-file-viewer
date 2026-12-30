@@ -4,6 +4,7 @@
 # Installs nothing, publishes nothing. V23 is the first permitted real run.
 #
 #   scripts/stage-vsix.sh build-workers          # once, under the heavy lock (cold DuckDB release build)
+#   scripts/stage-vsix.sh test-native            # native tests with the same DuckDB build; copies the test program to DFV_WORKER_DIR
 #   scripts/stage-vsix.sh package OUT.vsix       # stage + vsce + inspect
 #   scripts/stage-vsix.sh build-pdf [COMMIT] [--repin]   # PDF engine: build the commit pinned in native/pdf-mvp-assets.json
 #
@@ -11,6 +12,7 @@
 #   DFV_NATIVE_DIR   native Cargo workspace   (default this checkout's native/)
 #   DFV_WORKER_DIR   directory holding dfv-table and dfv-mat (default $DFV_RELEASE_TARGET/release)
 #   DFV_RELEASE_TARGET release target dir     (default /Users/macc/dfv-release-target)
+#   DFV_RUST_BIN     bin folder of Rust 1.101.0 (default this machine's rustup toolchain)
 #   DFV_PYTHON       python for the licence inventory (default myproject env)
 #   DFV_ENGINE_DIR   PDF engine git checkout for build-pdf (default /Users/macc/dfv-work-20261108/engine-formula)
 #   CARGO_TARGET_DIR target dir for build-pdf (default /Users/macc/dfv-release-target-pdf); delete it afterwards
@@ -21,25 +23,37 @@ NATIVE="${DFV_NATIVE_DIR:-$U/native}"
 TARGET="${DFV_RELEASE_TARGET:-/Users/macc/dfv-release-target}"
 WORKERS="${DFV_WORKER_DIR:-$TARGET/release}"
 PY="${DFV_PYTHON:-/Users/macc/miniforge3/envs/myproject/bin/python}"
-RUST_BIN=/Users/macc/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin
+RUST_BIN="${DFV_RUST_BIN:-/Users/macc/.rustup/toolchains/1.101.0-aarch64-apple-darwin/bin}"
 
-build_workers() {
-  # Default features only: the test-doc and test-mutations switches must not exist in a deliverable.
+# Runs cargo with the flags of the shipped programs, so tests and deliverable share one DuckDB build.
+native_cargo() {
   # Path remaps keep /Users/... out of panic locations and the bundled DuckDB C++ __FILE__ strings.
-  # DUCKDB_SMALLER_BINARY: 7.8 MB less installed at the same speed. -Os would save more but reads CSV 20-30% slower.
+  # DuckDB 2 ignores the old DUCKDB_SMALLER_BINARY. _ALL trims its duplicate fast paths; the ones for sorting and
+  # filtering stay, because trimming those costs speed. -Os would save more but reads CSV 20-30% slower.
   cd "$NATIVE"
   PATH="$RUST_BIN:$PATH" RUSTUP_AUTO_INSTALL=0 CARGO_TARGET_DIR="$TARGET" \
   DYLD_LIBRARY_PATH="$RUST_BIN/../lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
   CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
   RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$NATIVE=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo-registry" \
   CFLAGS="-ffile-prefix-map=$HOME=/build -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo-registry" \
-  CXXFLAGS="-DDUCKDB_SMALLER_BINARY -ffile-prefix-map=$HOME=/build -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo-registry" \
-    cargo build --release --offline --locked -j2 -p dfv-table -p dfv-mat
+  CXXFLAGS="-DDUCKDB_SMALLER_BINARY_ALL -DDUCKDB_SB_FEATURE_sort_key_layouts=DUCKDB_SB_OFF -DDUCKDB_SB_FEATURE_comparison_select=DUCKDB_SB_OFF -DDUCKDB_SB_FEATURE_between_select=DUCKDB_SB_OFF -DDUCKDB_SB_FEATURE_primitive_comparison_execute=DUCKDB_SB_OFF -DDUCKDB_SB_FEATURE_primitive_comparator_execute=DUCKDB_SB_OFF -DDUCKDB_SB_FEATURE_primitive_distinct_execute=DUCKDB_SB_OFF -DDUCKDB_SB_FEATURE_primitive_select_execute=DUCKDB_SB_OFF -ffile-prefix-map=$HOME=/build -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo-registry" \
+    cargo "$@"
+}
+
+build_workers() {
+  # Default features only: the test-doc and test-mutations switches must not exist in a deliverable.
+  native_cargo build --release --offline --locked -j2 -p dfv-table -p dfv-mat
   for worker in dfv-table dfv-mat; do
     /usr/bin/strip "$WORKERS/$worker"
     /usr/bin/codesign --force --sign - "$WORKERS/$worker"
   done
   ls -l "$WORKERS/dfv-table" "$WORKERS/dfv-mat"
+}
+
+test_native() {
+  native_cargo test --release --workspace --offline --locked --no-fail-fast -j3 \
+    --features dfv-table/test-doc,dfv-table-engine/test-detection-failure,dfv-table-db-write/test-mutations
+  cp "$TARGET/release/dfv-table" "$WORKERS/dfv-table-testdoc"
 }
 
 # The PDF engine pin lives in one place: "engine.commit" in native/pdf-mvp-assets.json. To move to another engine commit:
@@ -109,7 +123,8 @@ EOF
 
 case "${1:-}" in
   build-workers) build_workers ;;
+  test-native) test_native ;;
   build-pdf) shift; build_pdf "$@" ;;
   package) package "${2:?usage: package /absolute/OUT.vsix}" ;;
-  *) sed -n 2,16p "$0"; exit 2 ;;
+  *) sed -n 2,18p "$0"; exit 2 ;;
 esac

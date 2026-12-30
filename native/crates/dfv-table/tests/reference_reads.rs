@@ -312,7 +312,11 @@ fn production_worker_matches_the_frozen_reference_results_metadata_and_refusals(
                     // G3 (decided): over the cap the native answer is min/max buckets of the whole series,
                     // named as reduced, where the reference returns a truncated prefix.
                     assert_eq!(want["truncated"], true, "{name}");
-                    assert!(got["reduced_from"].is_string(), "{name}: {}", got["reduced_from"]);
+                    assert!(
+                        got["reduced_from"].is_string(),
+                        "{name}: {}",
+                        got["reduced_from"]
+                    );
                     assert_eq!(page["page"]["truncated"], false, "{name}");
                     assert_eq!(page["columns"][2]["name"], "_dfv_min_0", "{name}");
                     diverged += 1;
@@ -380,6 +384,13 @@ fn production_worker_matches_the_frozen_reference_results_metadata_and_refusals(
                     assert_eq!(got[k], want[k], "{name}: {k}");
                 }
                 for k in ["min", "max", "mean", "p5", "p95"] {
+                    // DuckDB 2 keeps the scale of a decimal quantile. The 1.5 reference rounded it to a whole number:
+                    // p95 was 16 for a column whose maximum is 15.5.
+                    if name == "stats dec numeric" && k.starts_with('p') {
+                        let exact = if k == "p5" { "-4.0000" } else { "15.5000" };
+                        assert_eq!(got[k]["v"], exact, "{name}: {k}");
+                        continue;
+                    }
                     assert!(
                         same(&got[k], &want[k]),
                         "{name}: {k} native {} != reference {}",

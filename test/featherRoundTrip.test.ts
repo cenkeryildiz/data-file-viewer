@@ -12,7 +12,7 @@ import { DuckDbFile } from '../src/duckdbConnection';
  * The two claims worth a real file rather than a unit test:
  *
  * 1. **A saved .feather is still a .feather.** DuckDB writes only the Arrow
- *    IPC *stream* encoding, so the naive save -- `COPY ... (FORMAT arrow)`
+ *    IPC *stream* encoding, so the naive save -- `COPY ... (FORMAT arrows)`
  *    straight into the path -- puts stream bytes inside a file named .feather.
  *    This viewer would happily reopen it, because it sniffs magic bytes rather
  *    than trusting the extension, and every other reader (pyarrow, pandas,

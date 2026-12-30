@@ -18,7 +18,7 @@ The table interface is based on
   (opt-in), and rotate, reorder or delete pages. Changes are saved to a new,
   verified copy; the original PDF is never modified.
 
-This is version **1.0.5**.
+This is version **1.0.13**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-1.0.5-darwin-arm64.vsix
+code --install-extension data-file-viewer-1.0.13-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -66,9 +66,9 @@ opens. Its editable SQL contains `LIMIT 100` on a separate line. Remove that lin
 `dataFileViewer.previewFirstTableOnOpen` if very large files should open
 without running a query.
 
-`.duckdb` files are read by the bundled DuckDB 1.5 engine. A file in a newer
-storage format, such as the DuckDB 2.0 default, is refused with a message; write
-it with `ATTACH '…' (STORAGE_VERSION 'v1.5.0')` to open it here.
+`.duckdb` files are read by the bundled DuckDB 2.0 engine, which opens the DuckDB
+2.0 storage format and the older ones. A file in a newer format is refused with a
+message; write it with `ATTACH '…' (STORAGE_VERSION 'v2.0.0')` to open it here.
 
 ### Arrow IPC: `.arrow`, `.arrows` and `.feather`
 
@@ -666,12 +666,23 @@ npm run test:host       # the packaged VSIX in an isolated VS Code host
 npm run test:resources  # deadlines, archive bombs, large results (slow)
 npm run test:fuzz -- --seed 12345 --runs 20000
 npm run test:package    # check the newest VSIX against its file inventory
+npm run test:release -- /absolute/path/to/candidate.vsix
 cargo test --manifest-path native/Cargo.toml --offline --locked --release --workspace
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.5-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.13-darwin-arm64.vsix
 ```
+
+For source changes, run the focused unit, browser, or native tests for the
+affected workflow. For every macOS release candidate, run `npm run test:release`
+against the exact VSIX proposed for distribution, with VS Code installed and
+the table and PDF smoke-test tools available in `myproject`. The command checks
+native host behavior, table save and reopen, filtered and sorted edits in CSV
+and SQLite, large-result scrolling, worker recovery, and PDF backup, geometry,
+forms and redaction in isolated profiles.
+Record the VSIX SHA-256 and the result of each suite. A failing or skipped suite
+leaves the release check incomplete. Check other supported platforms separately.
 
 The source of the PDF engine is in
 [native-pdf](https://github.com/cenkeryildiz/data-file-viewer/tree/main/native-pdf),

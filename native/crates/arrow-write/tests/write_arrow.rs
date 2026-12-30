@@ -366,3 +366,21 @@ fn unusable_sources_are_refused_by_the_reader() {
         );
     }
 }
+
+#[test]
+fn a_float_in_the_row_identity_matches_however_the_grid_spelled_it() {
+    use arrow_schema::DataType::{Float32, Float64, Utf8};
+    for (dt, sent, stored) in [
+        (Float64, "2", "2.0"),
+        (Float64, "1.5", "1.5"),
+        (Float32, "0.10000000149011612", "0.1"),
+        (Float64, "NaN", "NaN"),
+        (Utf8, "2", "2"),
+    ] {
+        assert_eq!(
+            dfv_table_arrow_write::identity_text(&dt, Some(sent)).as_deref(),
+            Some(stored),
+            "{dt} {sent}"
+        );
+    }
+}

@@ -16,13 +16,13 @@ test-mutations = ["dfv-table-publication/test-mutations"]
 
 [dependencies]
 dfv-table-sqlite = { path = "../sqlite" }
-rusqlite = { version = "=0.40.2", features = ["bundled"] }
-duckdb = { version = "=1.10505.0", features = ["bundled", "parquet", "json"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+duckdb = { version = "=1.20001.0", features = ["bundled", "parquet", "json"] }
 dfv-table-duckdb = { path = "../duckdb-query" }
 dfv-table-policy = { path = "../policy" }
 dfv-table-publication = { path = "../publication" }
 tempfile = "=3.27.0"
-libc = "=0.2.189"
+libc = "=0.2.192"
 
 [[bin]]
 name = "dbw_probe"

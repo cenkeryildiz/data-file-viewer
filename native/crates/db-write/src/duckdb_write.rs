@@ -120,6 +120,7 @@ fn open(path: &Path, access: AccessMode) -> Result<Connection, Error> {
     let config = Config::default()
         .access_mode(access)?
         .threads(limits.threads as i64)?
+        .with("async_threads", "0")?
         .max_memory(&reader_memory())?
         .enable_external_access(false)?
         .enable_autoload_extension(false)?

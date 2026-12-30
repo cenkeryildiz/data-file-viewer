@@ -3,7 +3,7 @@
   "displayName": "Data File Viewer",
   "description": "Browse and query DuckDB, Parquet, CSV, Arrow, SQLite, Excel (including .xlsb, .ods, .xls and password-protected workbooks, read-only), Stata and kdb+ data in VS Code. Scroll large results, inspect workbook formulas, plot and reduce large series, add calculated columns with SQL and save them into CSV, Parquet and Arrow files, copy results as LaTeX tables, and edit supported cells with Safe Mode backups. Includes a read-only MATLAB Level-5 and v7.3 browser and a PDF editor for text, pictures and form fields that saves to a verified copy. macOS Apple silicon.",
   "publisher": "cenker-local",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -267,6 +267,7 @@
     "test:fuzz": "tsc -p tsconfig.test.json && node test/fuzz.cjs",
     "test:resources": "tsc -p tsconfig.test.json && node --test --test-timeout=600000 \"out-test/test/resources/*.test.js\"",
     "test:package": "node test/package.cjs",
+    "test:release": "node test/vsix_smoke/release.mjs",
     "test:pdf-ui": "node test/pdfFormulaUi.cjs media/pdf/web/static && node test/pdfDrawingUi.cjs",
     "test:upstream-drift": "node --test test/upstreamDrift.test.mjs && node test/upstreamDrift.mjs",
     "stress": "tsc -p tsconfig.test.json && node out-test/test/stress/run_stress.js",
@@ -276,21 +277,21 @@
     "test:migration:native-operations": "node --test test/migration/nativeOperations.test.mjs && node test/migration/nativeOperations.mjs"
   },
   "devDependencies": {
-    "@duckdb/node-api": "1.5.5-r.3",
+    "@duckdb/node-api": "2.0.1-r.2",
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.85.0",
-    "@vscode/vsce": "^2.29.0",
-    "esbuild": "^0.23.0",
-    "playwright": "1.63.0",
-    "typescript": "^5.4.0"
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "playwright": "1.66.1",
+    "typescript": "^6.0.0"
   },
   "dependencies": {
-    "@codemirror/lang-json": "^6.0.1",
-    "@codemirror/lang-sql": "^6.7.0",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-sql": "^6.10.0",
     "@codemirror/theme-one-dark": "^6.1.3",
     "apache-arrow": "^21.2.0",
-    "codemirror": "^6.0.1",
+    "codemirror": "^6.0.2",
     "echarts": "^6.1.0",
-    "fflate": "^0.8.3"
+    "fflate": "0.8.3"
   }
 }

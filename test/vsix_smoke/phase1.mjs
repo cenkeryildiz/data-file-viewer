@@ -422,7 +422,13 @@ print(json.dumps(d[['id','name','score']].values.tolist()))`;
         await edit(frame, r, c, 'BETA İ'); const s = await editStatus(frame);
         assert.deepEqual(ref(READ, file), [[1, 'alpha', 10.5], [2, 'BETA İ', 20.25], [3, 'gamma', 30]], `edit status: ${s}`);
         await waitFor('grid shows the edit', async () => (await cell(frame, r, c).innerText()).trim() === 'BETA İ'); await edit(frame, r, c + 1, '21.5'); const n = await editStatus(frame);
-        assert.deepEqual(ref(READ, file), [[1, 'alpha', 10.5], [2, 'BETA İ', 21.5], [3, 'gamma', 30]], `numeric edit status: ${n}`); return `${s} / ${n}`.slice(0, 80);
+        assert.deepEqual(ref(READ, file), [[1, 'alpha', 10.5], [2, 'BETA İ', 21.5], [3, 'gamma', 30]], `numeric edit status: ${n}`);
+        await closeAll();
+        const reopened = await grid(await open(file));
+        const reopenedTable = ext === 'xlsx' ? 'Sheet1 · Table 1' : t;
+        await runSql(reopened, `select name from "${reopenedTable}" where id = 2 and score = 21.5`);
+        await waitFor('reopened file has the saved row', async () => (await cell(reopened, 0, 0).innerText()).trim() === 'BETA İ');
+        return `${s} / ${n}`.slice(0, 80);
       });
       await step(`W ${ext} stale source refuses and keeps the other writer's bytes`, async () => {
         const name = `stale.${ext}`, file = await copy(await source(ext), name), frame = await grid(await open(file)); await unlock(frame);
@@ -443,6 +449,20 @@ print(1)`, file);
         assert.deepEqual(ref(READ, file)[1], [2, 'other', 20.25], `status: ${s}`); if (ext !== 'sqlite') assert.equal(await sha(file), before); return s.slice(0, 140);
       });
     }
+    for (const ext of ['csv', 'sqlite']) await step(`W ${ext} filtered and sorted edit updates only the selected source row`, async () => {
+      const file = await copy(await source(ext), `filtered.${ext}`);
+      const frame = await grid(await open(file));
+      const table = ext === 'csv' ? 'filtered' : 'items';
+      await unlock(frame);
+      await runSql(frame, `select * from "${table}" where id >= 2 order by id desc`);
+      await waitFor('filtered rows in descending order', async () =>
+        (await cell(frame, 0, 1).innerText()).trim() === 'gamma' &&
+        (await cell(frame, 1, 1).innerText()).trim() === 'beta');
+      await edit(frame, 0, 2, '31.5');
+      const status = await editStatus(frame);
+      const rows = ref(READ, file).sort(([a], [b]) => a - b);
+      assert.deepEqual(rows, [[1, 'alpha', 10.5], [2, 'beta', 20.25], [3, 'gamma', 31.5]], `edit status: ${status}`);
+    });
     for (const name of ['sample.parquet', 'sample.arrow', 'sample.feather', 'sample.duckdb', 'sample.sqlite', 'sample.xlsx', 'sample.xlsb', 'sample.ods', 'sample.xls', 'locked.xlsx', 'sample.dta', 'native_v73.mat'])
       await step(`T truncated ${name} refuses and is not written`, async () => {
         const src = name.endsWith('.mat') ? here(`../../native/crates/mat/tests/fixtures/${name}`) : path.join(fx, name), bytes = await fs.readFile(src), file = path.join(ws, `cut-${name}`);

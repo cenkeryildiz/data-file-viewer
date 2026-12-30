@@ -32,11 +32,16 @@ const { launch } = require('./nativeHostHarness.cjs');
     };
     const ink = chart => chart.evaluate(() => new Promise(resolve => setTimeout(() => {
       const c = document.querySelector('canvas'), g = c.getContext('2d'), w = c.width, h = c.height, d = g.getImageData(0, 0, w, h).data, q = { tl: 0, tr: 0, bl: 0, br: 0 };
+      const at = [];
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         const i = (y * w + x) * 4;
         if (d[i + 3] < 128 || Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) < 60) continue;
-        q[(y < h / 2 ? 't' : 'b') + (x < w / 2 ? 'l' : 'r')]++;
+        at.push([x, y]);
       }
+      // Quadrants of the drawn series itself: the y-axis labels push the plot off the canvas centre.
+      const mid = k => (at.reduce((m, p) => Math.min(m, p[k]), Infinity) + at.reduce((m, p) => Math.max(m, p[k]), -Infinity)) / 2;
+      const mx = mid(0), my = mid(1);
+      for (const [x, y] of at) q[(y < my ? 't' : 'b') + (x < mx ? 'l' : 'r')]++;
       resolve(q);
     }, 800)));
     const painted = (_ignored, title) => host.wait(`painted chart "${title}"`, async () => {
@@ -67,7 +72,7 @@ const { launch } = require('./nativeHostHarness.cjs');
     // 2. chosen text column read as dates: sorted ascending regardless of row order, the row with no date left out.
     await run(frame, 'SELECT * FROM iso ORDER BY seq DESC;', 3);
     await plot(frame, 'v', 'col:opened_at');
-    chart = await painted(null, 'v by opened_at');
+    chart = await painted(null, 'vby opened_at');
     q = await ink(chart);
     assert.ok(q.bl > 20 && q.tr > 20, `date-ordered rising series ${JSON.stringify(q)}`);
     assert.ok(q.tl + q.br <= 0.1 * (q.bl + q.tr), `rising series leaves the opposite corners empty ${JSON.stringify(q)}`);
@@ -122,7 +127,7 @@ const { launch } = require('./nativeHostHarness.cjs');
       .catch(async e => { throw new Error(`${e.message} | ${(await badFrame.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 500)}`); });
     await run(badFrame, 'SELECT * FROM bad_dates;', 2);
     await plot(badFrame, 'w', 'col:opened_at');
-    await painted(null, 'w by opened_at');
+    await painted(null, 'wby opened_at');
     console.log('INFO text that is not dates was drawn on a category axis');
     assert.equal(host.workers().length, 2, 'both documents keep their worker after the refusal');
 

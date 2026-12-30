@@ -182,7 +182,7 @@ registerCase({
 /**
  * A Feather file saved back must still BE a Feather file.
  *
- * `COPY ... (FORMAT arrow)` writes a stream, so saving through DuckDB alone
+ * `COPY ... (FORMAT arrows)` writes a stream, so saving through DuckDB alone
  * would put stream bytes inside a .feather and quietly change the format out
  * from under whatever reads it next -- the file would still open here and
  * break in pyarrow. The magic at BOTH ends is what distinguishes the two

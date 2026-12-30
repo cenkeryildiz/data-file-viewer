@@ -803,7 +803,9 @@ fn stale_rowid_aliases_are_refused_without_disturbing_the_callers_transaction() 
     let old = plan_tables(&c, None).unwrap();
     Connection::open(&path)
         .unwrap()
-        .execute_batch("alter table t add column rowid integer; update t set rowid=999")
+        .execute_batch(
+            "drop table t; create table t(a text, rowid integer); insert into t values ('x', 999)",
+        )
         .unwrap();
     assert_eq!(
         find_row(&c, "t", &old["t"], &[("a".into(), text("x"))]).unwrap_err(),

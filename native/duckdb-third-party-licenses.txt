@@ -1,13 +1,13 @@
 DUCKDB BUNDLED C/C++ THIRD-PARTY LICENCES
-libduckdb-sys 1.10505.0 bundles DuckDB v1.5.5, source d8cdaa33fda8df955cc76ef58a280f68f4cd43fa.
+libduckdb-sys 1.20001.0 bundles DuckDB v2.0.1, source 8d78114e90a53823803660bf821f6073ac87da8c.
 The crate source archive omits licence files. These upstream texts cover DuckDB and the third_party groups present in that archive.
 Source URLs and immutable Git blob hashes are recorded for readback.
 
 
 --- LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/LICENSE
-Git blob 4e1fbb7695a7e4fb679d654ce5391c1a20fa8c5f
-Copyright 2018-2025 Stichting DuckDB Foundation
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/LICENSE
+Git blob 2719c9a23d2a37c1dfb7402e79f03bd615701e53
+Copyright 2018-2026 Stichting DuckDB Foundation
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -16,7 +16,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --- third_party/brotli/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/brotli/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/brotli/LICENSE
 Git blob 33b7cdd2dbaeddce1e35aa1a13f63d71154dc42f
 Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
 
@@ -39,7 +39,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --- third_party/concurrentqueue/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/concurrentqueue/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/concurrentqueue/LICENSE
 Git blob 47efd4395253583f7c0f9bc44aa2e532dec16262
 This license file applies to everything in this repository except that which
 is explicitly annotated as being written by other authors, i.e. the Boost
@@ -104,7 +104,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --- third_party/fast_float/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/fast_float/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/fast_float/LICENSE
 Git blob 31aa79387f27e730e33d871925e152e35e428031
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -131,7 +131,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --- third_party/fastpforlib/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/fastpforlib/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/fastpforlib/LICENSE
 Git blob 8405e89a0b12024529554191c9b7ec20acc116fd
 Apache License
 Version 2.0, January 2004
@@ -326,7 +326,7 @@ third-party archives.
    limitations under the License.
 
 --- third_party/fmt/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/fmt/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/fmt/LICENSE
 Git blob f0ec3db4d2a03368a9f1357b38e79486bdf41076
 Copyright (c) 2012 - present, Victor Zverovich
 
@@ -357,7 +357,7 @@ source code, you may redistribute such embedded portions in such object form
 without including the above copyright and permission notices.
 
 --- third_party/fsst/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/fsst/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/fsst/LICENSE
 Git blob edb46d2db5fb4567eff02d3d96470b47194f727a
 MIT License
 
@@ -382,7 +382,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --- third_party/httplib/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/httplib/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/httplib/LICENSE
 Git blob 3e5ed359a2bb16f52c383745c25f14bb7a81c9e4
 The MIT License (MIT)
 
@@ -407,7 +407,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --- third_party/hyperloglog/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/hyperloglog/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/hyperloglog/LICENSE
 Git blob e0fc1c1843dc1b2114825209a3051e97513588a2
 Copyright (c) 2012 Art.sy, Inc.
 
@@ -430,7 +430,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --- third_party/jaro_winkler/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/jaro_winkler/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/jaro_winkler/LICENSE
 Git blob 945ce9fa1f4afb944d0f022be6640fb707400b11
 Copyright © 2022 Max Bachmann
 
@@ -453,40 +453,8 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
---- third_party/libpg_query/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/libpg_query/LICENSE
-Git blob f1f7eea2c572d9eb20880321308310cdfa2e0b43
-Copyright (c) 2015, Lukas Fittl <lukas@fittl.com>
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-* Redistributions of source code must retain the above copyright notice, this
-list of conditions and the following disclaimer.
-
-* Redistributions in binary form must reproduce the above copyright notice,
-this list of conditions and the following disclaimer in the documentation
-and/or other materials provided with the distribution.
-
-* Neither the name of pg_query nor the names of its contributors may be used
-to endorse or promote products derived from this software without specific
-prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-
 --- third_party/lz4/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/lz4/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/lz4/LICENSE
 Git blob ea4b93e95fe1d5d09d2e6f4f80cba7aa66f65cfc
 LZ4 Library
 Copyright (c) 2011-2020, Yann Collet
@@ -514,7 +482,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --- third_party/mbedtls/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/mbedtls/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/mbedtls/LICENSE
 Git blob 776ac77eaf5a0da545f95ad7386b9954378fa8ae
 Mbed TLS files are provided under a dual [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html)
 OR [GPL-2.0-or-later](https://spdx.org/licenses/GPL-2.0-or-later.html) license.
@@ -1071,7 +1039,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 
 --- third_party/miniz/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/miniz/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/miniz/LICENSE
 Git blob 1982f4bb8f4afa3dcbe803887fb4af7573430e51
 Copyright 2013-2014 RAD Game Tools and Valve Software
 Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
@@ -1097,9 +1065,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --- third_party/parquet/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/parquet/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/parquet/LICENSE
 Git blob 09c6877672451efce3342e682492bac834ce4ac3
-Apache License
+
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -1317,7 +1286,7 @@ Home page: https://github.com/twitter/elephant-bird
 License: http://www.apache.org/licenses/LICENSE-2.0
 
 --- third_party/pcg/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/pcg/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/pcg/LICENSE
 Git blob 48546122acc6a9140260c1e6e3a9b670c32723be
 Copyright (c) 2014-2017 Melissa O'Neill and PCG Project contributors
 
@@ -1340,7 +1309,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --- third_party/pdqsort/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/pdqsort/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/pdqsort/LICENSE
 Git blob 41d496076f0e134ba66096cf89acee8e124afef5
 Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
 
@@ -1360,7 +1329,7 @@ applications, and to alter it and redistribute it freely, subject to the followi
 3. This notice may not be removed or altered from any source distribution.
 
 --- third_party/re2/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/re2/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/re2/LICENSE
 Git blob 09e5ec1c74c187adc8fde6c74308c3492ef31f77
 // Copyright (c) 2009 The RE2 Authors. All rights reserved.
 //
@@ -1391,14 +1360,14 @@ Git blob 09e5ec1c74c187adc8fde6c74308c3492ef31f77
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --- third_party/ska_sort/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/ska_sort/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/ska_sort/LICENSE
 Git blob ab37fee73fd1499ea88aaa77c317944309e038fb
-Copyright Malte Skarupke 2016.
+          Copyright Malte Skarupke 2016.
  Distributed under the Boost Software License, Version 1.0.
     (See http://www.boost.org/LICENSE_1_0.txt)
 
 --- third_party/skiplist/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/skiplist/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/skiplist/LICENSE
 Git blob cee9bac95d52bf460b1131f301daa55867881853
 MIT License
 
@@ -1423,7 +1392,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --- third_party/snappy/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/snappy/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/snappy/LICENSE
 Git blob bd0e5971dbf09bd6b3213ea7248383d10f26dea2
 Copyright 2011, Google Inc.
 All rights reserved.
@@ -1481,9 +1450,9 @@ Some of the benchmark data in testdata/ is licensed differently:
    (http://www.gutenberg.org/ebooks/53).
 
 --- third_party/tdigest/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/tdigest/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/tdigest/LICENSE
 Git blob f49a4e16e68b128803cc2dcea614603632b04eac
-Apache License
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -1686,7 +1655,7 @@ Apache License
    limitations under the License.
 
 --- third_party/tdigest/NOTICES ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/tdigest/NOTICES
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/tdigest/NOTICES
 Git blob ebeb0fcfb10c1cd613bc96f8965ac2b205e9fb86
 The Java version of the t-digest was originally authored by Ted Dunning
 
@@ -1696,9 +1665,10 @@ The C++ version herein is a derivative of the Java version.  It was written by D
 The main modifications are 1) higher performance multi- t-digest merging and 2) faster quantile() and cdf() computation.
 
 --- third_party/thrift/thrift/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/thrift/thrift/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/thrift/thrift/LICENSE
 Git blob 3b6d7d74cc9b18043b2f46b60b6f5379e3f5262b
-Apache License
+
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -1938,7 +1908,7 @@ For the lib/nodejs/lib/thrift/json_parse.js:
 --------------------------------------------------
 
 --- third_party/utf8proc/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/utf8proc/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/utf8proc/LICENSE
 Git blob 80fab6ee6ee8dbd718687aec9cf9847470df09b5
 ## utf8proc license ##
 
@@ -2035,7 +2005,7 @@ registered in some jurisdictions. All other trademarks and registered
 trademarks mentioned herein are the property of their respective owners.
 
 --- third_party/vergesort/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/vergesort/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/vergesort/LICENSE
 Git blob 12bbbf21973749246bbccd8fb07ea254e7d90321
 The MIT License (MIT)
 
@@ -2060,7 +2030,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --- third_party/yyjson/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/yyjson/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/yyjson/LICENSE
 Git blob c4904d1f11a0394fd26da8819412db9878972596
 MIT License
 
@@ -2085,7 +2055,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --- third_party/zstd/LICENSE ---
-Source: https://github.com/duckdb/duckdb/blob/d8cdaa33fda8df955cc76ef58a280f68f4cd43fa/third_party/zstd/LICENSE
+Source: https://github.com/duckdb/duckdb/blob/8d78114e90a53823803660bf821f6073ac87da8c/third_party/zstd/LICENSE
 Git blob dbdb05eda171e0082dc1d49d866b929418352bdb
 BSD License
 
@@ -2117,4 +2087,3 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-

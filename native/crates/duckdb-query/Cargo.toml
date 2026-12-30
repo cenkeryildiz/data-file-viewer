@@ -9,8 +9,8 @@ license.workspace = true
 
 [dependencies]
 # `bundled` compiles DuckDB's amalgamation with cc (no cmake on this machine); parquet/json are in the amalgamation.
-duckdb = { version = "=1.10505.0", features = ["bundled", "parquet", "json"] }
+duckdb = { version = "=1.20001.0", features = ["bundled", "parquet", "json"] }
 dfv-table-policy = { path = "../policy" }
 serde_json.workspace = true
-regex = { version = "=1.13.1", default-features = false, features = ["std", "perf"] }
-base64 = "=0.22.1"
+regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
+base64 = "=0.23.1"

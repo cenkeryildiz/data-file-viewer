@@ -97,7 +97,7 @@ before(async () => {
   await connection.run(`copy t to '${q('good.parquet')}' (format parquet)`);
   await connection.run(`copy t to '${q('good.csv')}' (format csv, header true)`);
   await connection.run(`install arrow from community; load arrow`);
-  await connection.run(`copy t to '${q('good.arrows')}' (format arrow)`);
+  await connection.run(`copy t to '${q('good.arrows')}' (format arrows)`);
 
   // A real DuckDB database, written as a file rather than in memory.
   const dbInstance = await DuckDBInstance.create(join(dir, 'good.duckdb'));
@@ -254,7 +254,7 @@ test('an Arrow stream holding zero rows is NOT mistaken for a damaged one', asyn
   await connection.run(`install arrow from community; load arrow`);
   await connection.run(`create table empty_t as select 1 as id, 'x' as name where false`);
   const target = join(dir, 'genuinely-empty.arrows');
-  await connection.run(`copy empty_t to '${target.replace(/'/g, "''")}' (format arrow)`);
+  await connection.run(`copy empty_t to '${target.replace(/'/g, "''")}' (format arrows)`);
   connection.closeSync();
 
   const file = await DuckDbFile.open(target);

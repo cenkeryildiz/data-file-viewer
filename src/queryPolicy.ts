@@ -66,6 +66,8 @@ export async function restrictQueryEngine(connection: DuckDBConnection, paths: r
     `set threads = ${readerThreads()}`,
     "set max_temp_directory_size = '0B'",
     'set enable_logging = false',
+    // DuckDB 2.0.1 otherwise answers `cast(x as varchar)` on a CSV with the file's raw text, not the value.
+    "set disabled_optimizers = 'type_pushdown'",
     'set lock_configuration = true',
   ]) await connection.run(sql);
 }

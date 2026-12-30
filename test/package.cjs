@@ -74,7 +74,7 @@ check(/\bTargetPlatform="darwin-arm64"/.test(strFromU8(entries['extension.vsixma
 // PKG-02/03: the tested code ships, with its native binding and worker.
 for (const required of ['extension/package.json', 'extension/dist/extension.js', 'extension/dist/webview.js',
   'extension/dist/chartView.js', 'extension/dist/matView.js', 'extension/media/main.css', 'extension/LICENSE.txt',
-  'extension/THIRD_PARTY_LICENSES.txt', 'extension/README.md', 'extension/bin/dfv-table', 'extension/bin/dfv-mat',
+  'extension/THIRD_PARTY_LICENSES.txt', 'extension/readme.md', 'extension/bin/dfv-table', 'extension/bin/dfv-mat',
   'extension/bin/workers.json']) {
   check(names.includes(required), `missing ${required}`);
 }
@@ -123,6 +123,9 @@ const pdfNotices = fs.readFileSync(path.join(root, 'native/pdf-third-party-licen
 check(notices.includes(pdfNotices), 'retained PDF dependency notices missing or changed');
 check(pdfNotices.includes('PDF WORKER THIRD-PARTY LICENCES') && pdfNotices.includes('alloc-stdlib 0.2.4') && pdfNotices.includes('Copyright (c) 2016 Dropbox, Inc.'), 'PDF licence inventory incomplete');
 check(notices.includes(fs.readFileSync(path.join(root, 'native/duckdb-third-party-licenses.txt'), 'utf8')), 'bundled DuckDB C/C++ dependency notices missing or changed');
+const duckdbCrate = /name = "libduckdb-sys"\nversion = "([^"]+)"/.exec(fs.readFileSync(path.join(root, 'native/Cargo.lock'), 'utf8'))?.[1];
+check(duckdbCrate && notices.includes(`libduckdb-sys ${duckdbCrate} bundles DuckDB`), `DuckDB C/C++ notices are not for libduckdb-sys ${duckdbCrate}`);
+check(strFromU8(entries['extension/readme.md'] ?? new Uint8Array()).includes(`This is version **${pkg.version}**.`), `README does not name version ${pkg.version}`);
 check(names.length > 60 && names.length < 4000, `unexpected file count ${names.length} (9 means the empty-package trap; required files are listed above)`);
 
 // PKG-05: native workers. Real Mach-O arm64, executable, hash-bound, built without test switches,

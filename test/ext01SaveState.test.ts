@@ -132,9 +132,9 @@ for (const kind of ['parquet', 'arrows'] as const) {
     const path = join(folder, `data.${kind}`);
     const instance = await DuckDBInstance.create(':memory:');
     const conn = await instance.connect();
-    const format = kind === 'parquet' ? 'parquet' : 'arrow';
+    const format = kind === 'parquet' ? 'parquet' : 'arrows';
     try {
-      if (format === 'arrow') await conn.run('install arrow from community; load arrow').catch(() => undefined);
+      if (format === 'arrows') await conn.run('install arrow from community; load arrow').catch(() => undefined);
       await conn.run(
         `copy (select * from (values ('widget', 2), ('bolt', 7)) as t(name, qty)) ` +
           `to '${path.replace(/'/g, "''")}' (format ${format})`

@@ -812,7 +812,7 @@ async function assertArrowStreamComplete(path: string): Promise<void> {
  *
  *   - the *stream* encoding, which read_arrow() reads directly: polars'
  *     write_ipc_stream(), pyarrow's RecordBatchStreamWriter, DuckDB's
- *     COPY ... TO ... (FORMAT arrow). Conventionally .arrows/.arrow.
+ *     COPY ... TO ... (FORMAT arrows). Conventionally .arrows/.arrow.
  *   - the *file* encoding, a.k.a. Feather V2, which read_arrow() cannot read
  *     at any version: polars' write_ipc(), pyarrow.feather.write_feather(),
  *     pandas' DataFrame.to_feather(). Begins with the ASCII magic `ARROW1`.
@@ -972,7 +972,7 @@ async function downcastViewsInBatch(batch: unknown): Promise<unknown> {
  * Arrow IPC stream at `from` -> Feather file at `to`, one record batch at a time.
  *
  * The save-side mirror of streamFeatherToArrowStream, and the reason .feather
- * can be edited at all: DuckDB's `COPY ... (FORMAT arrow)` writes the stream
+ * can be edited at all: DuckDB's `COPY ... (FORMAT arrows)` writes the stream
  * encoding, and this turns that into the file encoding the original had, with
  * the same one-batch memory ceiling as the read side.
  *
@@ -1491,7 +1491,7 @@ export class DuckDbFile {
     // actually is comes from the magic bytes, not the extension. A Feather
     // file becomes its own kind: it has to be converted before DuckDB can see
     // it, and converting makes it view-only (an edit written back through
-    // `COPY ... (FORMAT arrow)` would put a STREAM inside a .feather file).
+    // `COPY ... (FORMAT arrows)` would put a STREAM inside a .feather file).
     // Set when a Feather file is converted; the instance owns it and removes
     // it on dispose(), so a session leaves nothing behind in the temp dir.
     let featherTempDir: string | undefined;
@@ -4512,7 +4512,7 @@ export class DuckDbFile {
       // Outputs Stata format 119 (Stata 15) regardless of the original's
       // version. Unreachable while .dta opens read-only; see open().
       : this.kind === 'dta' ? 'dta'
-      : this.kind === 'arrow' || this.kind === 'feather' ? 'arrow'
+      : this.kind === 'arrow' || this.kind === 'feather' ? 'arrows'
       : undefined;
     if (!format) return;
 
@@ -4552,7 +4552,7 @@ export class DuckDbFile {
         // refuse it.
         tempDir = await mkdtemp(join(tmpdir(), 'dfv-feather-save-'));
         const streamPath = join(tempDir, 'out.arrows');
-        await this.connection.run(`copy ${table} to '${literal(streamPath)}' (format arrow)`);
+        await this.connection.run(`copy ${table} to '${literal(streamPath)}' (format arrows)`);
         await streamArrowStreamToFeather(streamPath, staging);
       } else {
         await this.connection.run(`copy ${table} to '${literal(staging)}' (format ${format})`);

@@ -27,7 +27,16 @@ const DIVERGENCES: &[(&str, &str)] = &[
         "columns_disagree",
         "Native honors the file-level refusal to choose conflicting decimal conventions and keeps both columns literal. The reference converts them despite its notice saying none were converted.",
     ),
+    (
+        "past_bigint",
+        "DuckDB 2 reads 2^63 exactly as HUGEINT; the DuckDB 1.5 reference rounds it to a DOUBLE.",
+    ),
+    ("wide_hugeint", EXACT_HUGEINT),
+    ("ids_and_dates_decision_fixture", EXACT_HUGEINT),
+    ("beyond_double_precision", EXACT_HUGEINT),
+    ("turkish_ids_wide", EXACT_HUGEINT),
 ];
+const EXACT_HUGEINT: &str = "DuckDB 2 types integers up to 128 bits as HUGEINT itself, so nothing is retyped from the text and the notice about it is gone. Values are identical.";
 
 fn expected_native(name: &str, reference: &J) -> J {
     let mut expected = reference.clone();
@@ -54,6 +63,19 @@ fn expected_native(name: &str, reference: &J) -> J {
                 json!([{"name":"a","type":"VARCHAR"},{"name":"b","type":"VARCHAR"}]);
             expected["rows"] = json!([["1.794.446,52", "1,234.56"], ["2.000,00", "2,000.00"]]);
             expected["warnings"] = json!([reference["warnings"][0]]);
+        }
+        "past_bigint" => {
+            expected["columns"][0]["type"] = json!("HUGEINT");
+            expected["rows"] = json!([["9223372036854775808"], ["1"]]);
+        }
+        "wide_hugeint" | "beyond_double_precision" | "turkish_ids_wide" => {
+            expected["warnings"] = json!([]);
+        }
+        "ids_and_dates_decision_fixture" => {
+            expected["warnings"] = json!([
+                "1 column (\"mixed\") hold numbers a floating-point type would change — an integer past 2^53 or wider than any exact type — so it is read from the file's own text instead.",
+                reference["warnings"][2]
+            ]);
         }
         _ => {}
     }

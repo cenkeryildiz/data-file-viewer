@@ -185,6 +185,9 @@ pub fn engine_restrictions(paths: &[&str], threads: usize, memory_mb: u32) -> Ve
         format!("set threads = {threads}"),
         "set max_temp_directory_size = '0B'".into(),
         "set enable_logging = false".into(),
+        // DuckDB 2.0.1 pushes `cast(x as varchar)` into the CSV reader, which then returns the file's raw
+        // text ("1.234" for 1234, "01/02/2024" for a date) instead of the value.
+        "set disabled_optimizers = 'type_pushdown'".into(),
         "set lock_configuration = true".into(),
     ]
 }
@@ -965,6 +968,7 @@ mod tests {
             "set threads = 5",
             "set max_temp_directory_size = '0B'",
             "set enable_logging = false",
+            "set disabled_optimizers = 'type_pushdown'",
         ] {
             assert!(sql.iter().any(|s| s == needed), "{needed}");
         }
@@ -973,7 +977,7 @@ mod tests {
             "set lock_configuration = true",
             "lock must follow every other setting"
         );
-        assert_eq!(sql.len(), 10);
+        assert_eq!(sql.len(), 11);
         assert_eq!(
             LOCKED_SETTING_READBACK[0],
             ("enable_external_access", "false")

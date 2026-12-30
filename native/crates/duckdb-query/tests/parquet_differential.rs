@@ -97,7 +97,7 @@ fn every_parquet_file_reads_as_the_independent_readers_do() {
                 )
             })
             .collect();
-        let mut want_cols: Vec<(String, String)> = case["columns"]
+        let want_cols: Vec<(String, String)> = case["columns"]
             .as_array()
             .unwrap()
             .iter()
@@ -109,7 +109,7 @@ fn every_parquet_file_reads_as_the_independent_readers_do() {
             })
             .collect();
         if name == "nulls" {
-            // DuckDB 1.5 binds a Parquet NULL column as INTEGER; every value remains NULL, with its footer retained.
+            // DuckDB 2 keeps the Parquet NULL type (1.5 bound it as INTEGER); every value remains NULL.
             assert_eq!(want_cols[1], ("null_type".into(), "\"NULL\"".into()));
             assert!(
                 case["rows"]
@@ -118,7 +118,6 @@ fn every_parquet_file_reads_as_the_independent_readers_do() {
                     .iter()
                     .all(|row| row[1].is_null())
             );
-            want_cols[1].1 = "INTEGER".into();
         }
         if got_cols != want_cols {
             failures.push(format!("{name}: columns {got_cols:?} != {want_cols:?}"));

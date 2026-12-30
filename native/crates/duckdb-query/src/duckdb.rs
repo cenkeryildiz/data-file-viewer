@@ -86,7 +86,7 @@ impl std::fmt::Display for Error {
                 "This read does not fit the query memory limit ({mb} MB). Select fewer rows or columns, or raise the limit."
             ),
             Self::NewerStorage => f.write_str(
-                "This DuckDB file uses a newer storage format (for example the DuckDB 2.0 default) than this viewer reads. Write it with STORAGE_VERSION 'v1.5.0' to open it here.",
+                "This DuckDB file uses a newer storage format than this viewer reads. Write it with STORAGE_VERSION 'v2.0.0' to open it here.",
             ),
             Self::PasswordRequired => f.write_str("A workbook password is required."),
             Self::WrongPassword => f.write_str("The workbook password is incorrect."),
@@ -109,7 +109,10 @@ impl From<duckdb::Error> for Error {
             Self::Interrupted
         } else if text.starts_with("Out of Memory Error") {
             Self::MemoryLimit(engine_limits().memory_mb)
-        } else if text.contains("database file with version number") {
+        // DuckDB 2 says "storage version number" where 1.5 said "version number".
+        } else if text.contains("database file with version number")
+            || text.contains("database file with storage version number")
+        {
             Self::NewerStorage
         } else {
             Self::Engine(text)
@@ -271,6 +274,8 @@ impl Engine {
         let threads = reader_threads();
         let config = Config::default()
             .threads(threads as i64)?
+            .with("async_threads", "0")? // DuckDB 2 would start 4 more threads per core for every open file
+            .with("parquet_can_have_nan", "true")? // else DuckDB 2 filters as if a file without NaN counts held no NaN
             .max_memory(&reader_memory())?;
         let conn = match kind {
             Kind::Duckdb => {
@@ -345,33 +350,38 @@ impl Engine {
         for statement in engine_restrictions(granted, limits.threads, limits.memory_mb) {
             self.conn.execute_batch(&statement)?;
         }
-        // The configured values (G2) read back locked, as the fixed ones do.
-        let threads: String = self.conn.query_row(
-            "select value from system.main.duckdb_settings() where name = 'threads'",
-            [],
-            |r| r.get(0),
-        )?;
+        // The configured values (G2) read back locked, as the fixed ones do. One query with
+        // current_setting: each scan of duckdb_settings() takes about 3 ms in DuckDB 2.
         // shortcut: assumes memory_limit displays as format_bytes of its byte count; D-DATA confirms.
-        let memory_ok: bool = if limits.memory_mb == 0 {
-            let value: String = self.conn.query_row("select current_setting('memory_limit')", [], |r| r.get(0))?;
-            value.ends_with(" PiB") || value.ends_with(" EiB")
-        } else { self.conn.query_row(
-            "select value = system.main.format_bytes(?::bigint) from system.main.duckdb_settings() where name = 'memory_limit'",
+        let read = |name: &str| format!("system.main.current_setting('{name}')::varchar");
+        let fixed = LOCKED_SETTING_READBACK.map(|(name, _)| read(name)).join(", ");
+        let (threads, memory, memory_expected, values) = self.conn.query_row(
+            &format!(
+                "select {}, {}, system.main.format_bytes(?::bigint), {fixed}",
+                read("threads"),
+                read("memory_limit")
+            ),
             [i64::from(limits.memory_mb) * 1_000_000],
-            |r| r.get(0),
-        )? };
+            |r| {
+                let mut values = Vec::with_capacity(LOCKED_SETTING_READBACK.len());
+                for i in 0..LOCKED_SETTING_READBACK.len() {
+                    values.push(r.get::<_, String>(3 + i)?);
+                }
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, values))
+            },
+        )?;
+        let memory_ok = if limits.memory_mb == 0 {
+            memory.ends_with(" PiB") || memory.ends_with(" EiB")
+        } else {
+            memory == memory_expected
+        };
         if threads != limits.threads.to_string() || !memory_ok {
             return Err(Error::Engine(format!(
                 "Engine lock-down failed: threads or memory_limit do not read back as {} threads, {} MB.",
                 limits.threads, limits.memory_mb
             )));
         }
-        for (name, expected) in LOCKED_SETTING_READBACK {
-            let value: String = self.conn.query_row(
-                "select value from system.main.duckdb_settings() where name = ?",
-                [name],
-                |r| r.get(0),
-            )?;
+        for ((name, expected), value) in LOCKED_SETTING_READBACK.into_iter().zip(values) {
             if value != expected {
                 return Err(Error::Engine(format!(
                     "Engine lock-down failed: {name} reads {value}, expected {expected}."

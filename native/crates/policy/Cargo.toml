@@ -8,4 +8,4 @@ publish = false
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }

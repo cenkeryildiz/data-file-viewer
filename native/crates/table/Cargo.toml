@@ -19,8 +19,8 @@ dfv-table-kdb = { path = "../kdb" }
 dfv-table-arrow-ipc = { path = "../arrow-ipc" }
 dfv-table-dta = { path = "../dta" }
 dta = "=0.6.0"
-duckdb = { version = "=1.10505.0", features = ["bundled", "parquet", "json", "appender-arrow"] }
-sha2 = "=0.11.0"
+duckdb = { version = "=1.20001.0", features = ["bundled", "parquet", "json", "appender-arrow"] }
+sha2 = "=0.11.3"
 dfv-table-publication = { path = "../publication" }
 dfv-table-backup-diff = { path = "../backup-diff" }
 dfv-table-db-write = { path = "../db-write" }
@@ -40,7 +40,7 @@ test-detection-failure = ["dfv-table-xlsx-ops/test-detection-failure"]
 gridcraft-xlsx = { path = "../../vendor/gridcraft/crates/xlsx", features = ["test-support"] }
 gridcraft-model = { path = "../../vendor/gridcraft/crates/model" }
 zip = { version = "=3.0.0", default-features = false, features = ["deflate"] }
-rusqlite = { version = "=0.40.2", features = ["bundled"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
 # SAFE-X4 hostile-archive builder (same pins as dfv-table-xlsx-patch).
-crc32fast = "=1.5.3"
-flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+crc32fast = "=1.5.6"
+flate2 = { version = "=1.2.0", default-features = false, features = ["rust_backend"] }

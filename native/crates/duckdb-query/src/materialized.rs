@@ -204,6 +204,8 @@ impl Engine {
         let stamp = stamp_of(&path)?;
         let config = Config::default()
             .threads(reader_threads() as i64)?
+            .with("async_threads", "0")?
+            .with("parquet_can_have_nan", "true")?
             .max_memory(&reader_memory())?;
         let conn = Connection::open_in_memory_with_flags(config)
             .map_err(|e| Error::Engine(format!("Could not open \"{}\": {e}", path.display())))?;

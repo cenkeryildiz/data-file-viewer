@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 dfv-table-publication = { path = "../publication" }
-libc = "=0.2.189"
+libc = "=0.2.192"
 
 [dev-dependencies]
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"

@@ -9,4 +9,4 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 # Bundled SQLite keeps the engine independent of the system library the tests compare against.
-rusqlite = { version = "=0.40.2", features = ["bundled", "backup"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "backup"] }

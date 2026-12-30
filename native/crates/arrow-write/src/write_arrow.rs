@@ -410,6 +410,10 @@ pub fn identity_text(dt: &DataType, text: Option<&str>) -> Option<String> {
             | DataType::Date64
             | DataType::Time32(..)
             | DataType::Time64(..)
+            // The grid sends 2.0 as "2" and a float32 0.1 with a double's digits.
+            | DataType::Float16
+            | DataType::Float32
+            | DataType::Float64
     ) && let Ok(value) = scalar_for(dt, Some(text))
         && let Ok(value) = cell_text(value.as_ref(), 0)
     {

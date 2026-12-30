@@ -4,7 +4,7 @@ Usage:  python -I make_p11_p13_fixtures.py <outdir>
 All pages are 400x300. Raw pages use non-embedded Helvetica with 500-unit widths (6 pt per character at 12 pt). Embedded
 fonts are Type0/Identity-H written here from fontTools and the machine's own faces (never committed); a file whose face is
 missing is not written, and glyphs.json names it, so that the test reports it instead of passing.
-Needs fontTools and PyMuPDF (for its Droid Sans Fallback program) from the myproject env.
+Needs fontTools and PyMuPDF from the myproject env, and the fonts macOS installs.
 """
 import io
 import json
@@ -180,8 +180,14 @@ document("predefined.pdf", [f"BT /F1 12 Tf 20 250 Td <{utf16('Hello there')}> Tj
 # ---------------------------------------------------------------- P11-3: a fixed column of 19 characters (114 pt)
 document("breaks.pdf", ["BT /F1 12 Tf 14 TL 20 250 Td (aaaa bbbb cccc dddd) Tj T* (aaaa bbbb cccc dddd) Tj ET\n" + FOOT])
 CJK = {"ja": ["あいうえおかきくけこ", "さしすせそ。たち、つ"], "zh": ["天地玄黄宇宙洪荒日月", "盈昃辰宿列张。寒来、"]}
-program = pymupdf.Font("cjk").buffer
-base = TTFont(io.BytesIO(program))["name"].getDebugName(6) or "DroidSansFallback"
+# PyMuPDF's own "cjk" font became a CFF collection in 2.x; these fixtures embed a TrueType program
+face = TTFont(SUPPLEMENTAL / "Arial Unicode.ttf")
+cjk = subset.Subsetter()
+cjk.populate(text="".join("".join(rows) for rows in CJK.values()))
+cjk.subset(face)
+buffer = io.BytesIO()
+face.save(buffer)
+program, base = buffer.getvalue(), "ArialUnicodeMS"
 for key, rows in CJK.items():
     font, gids = type0(program, base, "".join(rows), 5)
     document(f"cjk_{key}.pdf", [f"BT /F1 12 Tf 14 TL 20 250 Td {show(rows[0], gids)} Tj T* {show(rows[1], gids)} Tj ET\n"], font="5 0 R", more=font)

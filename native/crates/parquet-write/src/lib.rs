@@ -14,8 +14,8 @@ use parquet::arrow::arrow_reader::{
     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
 };
 use parquet::arrow::arrow_writer::{ArrowWriter, ArrowWriterOptions};
-use parquet::basic::{Compression, Encoding};
-use parquet::file::metadata::ParquetMetaData;
+use parquet::basic::{ColumnOrder, Compression, Encoding};
+use parquet::file::metadata::{FileMetaData, ParquetMetaData};
 use parquet::file::properties::{EnabledStatistics, WriterPropertiesBuilder, WriterVersion};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -239,7 +239,7 @@ fn preflight(
 ) -> Result<WriterPropertiesBuilder, Error> {
     arrow_metadata(meta, limits)?;
     let mut properties = parquet::file::properties::WriterProperties::builder()
-        .set_created_by("Data File Viewer parquet-rs 58.4.0".into())
+        .set_created_by("Data File Viewer parquet-rs 60.3.0".into())
         .set_writer_version(match meta.file_metadata().version() {
             1 => WriterVersion::PARQUET_1_0,
             2 => WriterVersion::PARQUET_2_0,
@@ -557,7 +557,7 @@ fn prepare(path: &Path, limits: &Limits, edit: &CellEdit<'_>) -> Result<Prepared
         != meta.file_metadata().schema_descr().root_schema()
         || output_meta.file_metadata().key_value_metadata()
             != meta.file_metadata().key_value_metadata()
-        || output_meta.file_metadata().column_orders() != meta.file_metadata().column_orders()
+        || !column_orders_kept(meta.file_metadata(), output_meta.file_metadata())
         || output_meta.file_metadata().version() != meta.file_metadata().version()
         || output_meta.num_row_groups() != meta.num_row_groups()
         || builder(stage.as_file(), &output_reader_metadata)?.schema() != &schema
@@ -837,6 +837,26 @@ fn prepare_columns(
         length,
         sha256,
     })
+}
+
+/// parquet 60 always labels FLOAT, DOUBLE and FLOAT16 columns with the IEEE 754 total order. That relabel is the only
+/// column-order change a save may make (user, 2026-12-29); values are compared separately.
+fn column_orders_kept(source: &FileMetaData, staged: &FileMetaData) -> bool {
+    let (Some(a), Some(b)) = (source.column_orders(), staged.column_orders()) else {
+        return source.column_orders() == staged.column_orders();
+    };
+    a.len() == b.len()
+        && a.iter().zip(b).enumerate().all(|(i, (a, b))| {
+            let c = staged.schema_descr().column(i);
+            a == b
+                || matches!(a, ColumnOrder::TYPE_DEFINED_ORDER(_))
+                    && *b == ColumnOrder::IEEE_754_TOTAL_ORDER
+                    && ColumnOrder::column_order_for_type(
+                        c.logical_type_ref(),
+                        c.converted_type(),
+                        c.physical_type(),
+                    ) == ColumnOrder::IEEE_754_TOTAL_ORDER
+        })
 }
 
 #[cfg(test)]

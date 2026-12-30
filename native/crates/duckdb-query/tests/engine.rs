@@ -1342,6 +1342,26 @@ fn a_turkish_csv_comes_back_as_exact_numbers() {
     );
 }
 
+/// DuckDB 2.0.1's `type_pushdown` returned the file's raw text here ("1.234", "01/02/2024", "1e3", "t").
+#[test]
+fn casting_csv_values_to_text_gives_the_value_not_the_files_text() {
+    let dir = Dir::new("cast-text");
+    let e = csv(
+        &dir,
+        "cast",
+        "amount;d;e;b\n1.234,5;13/02/2024;1e3;t\n2.345,75;14/02/2024;2e3;f\n",
+    );
+    for (column, want) in [
+        ("amount", ["1234.5", "2345.75"]),
+        ("d", ["2024-02-13", "2024-02-14"]),
+        ("e", ["1000.0", "2000.0"]),
+        ("b", ["true", "false"]),
+    ] {
+        let sql = format!("select cast({column} as varchar) from \"cast\"");
+        assert_eq!(col(&e, &sql), want, "{column}");
+    }
+}
+
 #[test]
 fn an_english_csv_is_never_mangled_by_the_european_path() {
     let dir = Dir::new("en");
@@ -1493,8 +1513,11 @@ fn ext06_ids_stay_exact_and_dates_stay_dates() {
         col(&e, "select mixed from side"),
         ["1.5", "9007199254740993"]
     );
+    // DuckDB 2 types "id" as HUGEINT itself, so only "mixed" is read from the text and named.
     assert!(
-        e.open_warnings.join("\n").contains("\"id\", \"mixed\""),
+        e.open_warnings
+            .join("\n")
+            .contains("1 column (\"mixed\") hold numbers"),
         "{:?}",
         e.open_warnings
     );
@@ -1910,12 +1933,12 @@ fn edit_eligibility_never_combines_same_named_tables_from_different_schemas() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
-/// The main header DuckDB 2.0.0 writes by default (storage version 999), which this engine cannot read.
+/// A main header with a storage version (9999) from a later DuckDB, which this engine cannot read.
 #[test]
 fn newer_duckdb_storage_is_refused_by_name_and_left_unchanged() {
     let mut bytes = vec![0u8; 12_288];
     let parts: &[(usize, &[u8])] = &[
-        (0, b"ta\xb7;\xde,\xce\xcaDUCK\xe7\x03"),
+        (0, b"ta\xb7;\xf6\x1c:\x1bDUCK\x0f\x27"),
         (52, b"v2.0.0"),
         (84, b"d54cbbe3df"),
         (124, b"4\xfd\x1a\x9b@\x8fRf\xb1P\x8e\x15A;\x83p"),
@@ -1928,4 +1951,23 @@ fn newer_duckdb_storage_is_refused_by_name_and_left_unchanged() {
     std::fs::write(&path, &bytes).unwrap();
     assert!(matches!(Engine::open(&path), Err(Error::NewerStorage)));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn nan_in_a_parquet_file_without_nan_counts_is_found_by_filters() {
+    // Written by pyarrow 26: x = [1.5, 10.5, NaN], with min/max but no NaN count.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/nan_without_count.parquet");
+    let e = Engine::open(&path).unwrap();
+    for (filter, ids) in [
+        ("isnan(x)", vec!["3"]),
+        ("x > 100", vec!["3"]),
+        ("x = 'nan'::double", vec!["3"]),
+        ("not isnan(x)", vec!["1", "2"]),
+    ] {
+        let sql = format!("select id::varchar from nan_without_count where {filter} order by id");
+        let got: Vec<_> = e.run_query(&sql, 0).unwrap().rows;
+        let got: Vec<_> = got.iter().map(|r| r[0].as_str().unwrap()).collect();
+        assert_eq!(got, ids, "{filter}");
+    }
 }

@@ -24,4 +24,4 @@ required-features = ["test-doc"]
 
 [dev-dependencies]
 serde_json.workspace = true
-duckdb = { version = "=1.10505.0", features = ["bundled", "parquet", "json"] }
+duckdb = { version = "=1.20001.0", features = ["bundled", "parquet", "json"] }

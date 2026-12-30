@@ -67,7 +67,8 @@ test('EXT-06: the decision fixture — ids exact, dates still dates', async () =
     assert.deepEqual(await valuesOf(file, 'side', 'id'), ['12345678901234567890123', '12345678901234567890124']);
     assert.deepEqual(await valuesOf(file, 'side', 'mixed'), ['1.5', '9007199254740993']);
     const notices = file.openWarnings.join('\n');
-    assert.match(notices, /"id", "mixed"/, `the retyped columns were not named: ${notices}`);
+    // DuckDB 2 types "id" as HUGEINT itself, so only "mixed" needs the viewer's correction.
+    assert.match(notices, /"mixed"/, `the retyped columns were not named: ${notices}`);
   } finally {
     file.dispose();
   }

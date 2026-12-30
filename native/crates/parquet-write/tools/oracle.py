@@ -42,7 +42,7 @@ def verify(source,stage,column,value):
     assert before.schema_arrow.equals(after.schema_arrow,check_metadata=True)
     assert before.metadata.metadata==after.metadata.metadata
     assert before.metadata.created_by!=after.metadata.created_by
-    assert 'parquet-rs 58.4.0' in after.metadata.created_by
+    assert 'parquet-rs 60.3.0' in after.metadata.created_by
     assert before.num_row_groups==after.num_row_groups
     for gi in range(before.num_row_groups):
         a,b=before.metadata.row_group(gi),after.metadata.row_group(gi)

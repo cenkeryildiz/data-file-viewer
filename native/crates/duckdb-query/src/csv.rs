@@ -113,7 +113,8 @@ impl Engine {
         }
     }
 
-    /// DOUBLE columns of the view whose own text a double would change, found in one scan.
+    /// DOUBLE columns of the view whose own text a double would change, found in one scan. DuckDB 2 also sniffs
+    /// BIGNUM for integers past HUGEINT, which the grid cannot show, so those are read as text the same way.
     fn csv_columns_a_double_would_change(
         &self,
         path: &str,
@@ -128,7 +129,7 @@ impl Engine {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "select column_name from (describe {}) where column_type = 'DOUBLE'",
+                "select column_name from (describe {}) where column_type in ('DOUBLE', 'BIGNUM')",
                 quote_ident(view)
             ))
             .map_err(fail)?;
