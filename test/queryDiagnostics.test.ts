@@ -10,6 +10,8 @@ test('native diagnostics retain typed failures and raw worksheet guidance withou
   assert.match(diagnostic.message, /detected table/);
   assert.ok(!diagnostic.message.includes(secret));
   assert.match(queryDiagnostic(new NativeError('runtime_busy', secret, { category: 'resource' })).message, /busy/);
+  assert.equal(queryDiagnostic(new NativeError('policy_refused', 'SQL syntax error.', { category: 'blocked' })).category, 'syntax');
+  assert.equal(queryDiagnostic(new NativeError('policy_refused', secret, { category: 'blocked' })).category, 'blocked');
   assert.match(queryDiagnostic(new NativeError('deadline_exceeded', secret, { category: 'resource' })).message, /configured timeout/);
   for (const category of ['cancelled', 'resource', 'blocked'] as const) {
     const diagnostic = queryDiagnostic(new NativeError('query_failed', secret, { category }));

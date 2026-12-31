@@ -2258,7 +2258,8 @@ export class DuckDbFile {
     if (!this.siblingCatalogName) throw new Error('No sibling attached — buildCombinedQuery requires one.');
     const mainRef = `${quoteIdent(this.catalogName)}.main.${quoteIdent(table)}`;
     const siblingRef = `${quoteIdent(this.siblingCatalogName)}.main.${quoteIdent(table)}`;
-    const union = `select *, false as is_hot from ${mainRef}\n  union all by name\n  select *, true as is_hot from ${siblingRef}`;
+    const mainIsHot = this.isMainHot();
+    const union = `select *, ${mainIsHot} as is_hot from ${mainRef}\n  union all by name\n  select *, ${!mainIsHot} as is_hot from ${siblingRef}`;
 
     const timeColumn = await this.resolveTimeColumn(table);
     if (!timeColumn) {

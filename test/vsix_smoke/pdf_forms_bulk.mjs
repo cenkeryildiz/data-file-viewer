@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// P13-2: node test/vsix_smoke/pdf_forms_bulk.mjs <candidate.vsix> [--only BULK,RADIO,SAVED,FLAT]
+// P13-2: node test/vsix_smoke/pdf_forms_bulk.mjs <candidate.vsix> [--only BULK,RADIO,SAVED,FLAT,FILL,UNICODE]
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { packagedSmoke, near } from './pdf_packaged_editor.mjs';
@@ -13,7 +13,7 @@ const one = (doc, name) => { const w = of(doc, name); assert.equal(w.length, 1, 
 const sameRect = (a, b, what) => a.forEach((v, i) => near(v, b[i], 0.2, what));
 const exportsOf = w => [...(w.opt ?? '').matchAll(/\(([^)]*)\)/g)].map(m => m[1]);
 
-await packagedSmoke(['BULK', 'RADIO', 'SAVED', 'FLAT'], 'fixtures/make_forms_bulk_fixtures.py', 'pdf_advanced_read.py', async h => {
+await packagedSmoke(['BULK', 'RADIO', 'SAVED', 'FLAT', 'FILL', 'UNICODE'], 'fixtures/make_forms_bulk_fixtures.py', 'pdf_advanced_read.py', async h => {
   const { $, group, run, until, openDoc, closeDoc, tab, pageReady, edited, rev, read, exportTo } = h;
   const pop = '.form-pop', settings = `${pop} details.form-settings`;
   const close = async () => { if (await $(pop).count()) await $(`${pop} button[aria-label="Close without changing the field (Escape)"]`).click(); };
@@ -172,4 +172,56 @@ await packagedSmoke(['BULK', 'RADIO', 'SAVED', 'FLAT'], 'fixtures/make_forms_bul
     assert.equal(again.widgets.length, 0, 'fields came back after reopen');
     assert.equal(again.text, flat.text);
   });
+
+  // ---- DR-27: fill and save single and bulk fields, multi-line and non-ASCII; values, rendering and untouched fields ----
+  const NOTE_AT = { memo: [140, 80], line: [140, 149], keep: [140, 189] };
+  const lines = v => String(v).replace(/\r\n?/g, '\n');
+  const flat = v => lines(v).replace(/\s+/g, ' ').trim();
+  const holds = (doc, wanted, what) => {
+    assert.deepEqual(names(doc), Object.keys(NOTE_AT), `${what}: names or tab order`);
+    for (const [name, value] of Object.entries(wanted)) {
+      const w = one(doc, name);
+      assert.equal(lines(w.value), value, `${what}: value of ${name}`);
+      assert.equal(flat(w.drawn), flat(value), `${what}: ${name} renders other text`);
+    }
+  };
+  const type = async (name, value) => {
+    await field(name, NOTE_AT[name]);
+    await $(`${pop} > ${name === 'memo' ? 'textarea' : 'input[type=text]'}`).fill(value);
+    await fill();
+  };
+  const fillAndSave = (id, title, memo, line) => group(id) ? run(`${id} ${title}`, async () => {
+    const fixture = await open('notes.pdf', `${id.toLowerCase()}.pdf`);
+    let saved, before;
+    try {
+      before = read(fixture.dst);
+      holds(before, { memo: '', line: '', keep: 'Kept value' }, 'fixture');
+      await type('memo', memo);
+      await type('line', line);
+      holds(read(await exported()), { memo, line, keep: 'Kept value' }, 'single fills');
+      await field('line', NOTE_AT.line); await openSettings();
+      await $(`${settings} .form-check`).filter({ hasText: 'Required' }).locator('input').check();
+      await chosen('Also apply to').selectOption('memo');
+      await applySettings('line');
+      saved = await exported();
+    } finally { await closeDoc(); }
+    const after = read(saved);
+    holds(after, { memo, line, keep: 'Kept value' }, 'bulk setting');
+    for (const name of ['memo', 'line']) assert.ok(one(after, name).flags & 2, `${name} is not required`);
+    assert.ok(one(after, 'memo').flags & 4096, 'memo is no longer multi-line');
+    assert.deepEqual(one(after, 'keep'), one(before, 'keep'), 'the untouched field changed');
+    await open(saved, `${id.toLowerCase()}-reopened.pdf`);
+    try {
+      for (const [name, value] of [['memo', memo], ['line', line], ['keep', 'Kept value']]) {
+        await field(name, NOTE_AT[name]);
+        assert.equal(lines(await $(`${pop} > ${name === 'memo' ? 'textarea' : 'input[type=text]'}`).inputValue()), value, `reopened popover of ${name}`);
+      }
+      await close();
+      holds(read(await exported()), { memo, line, keep: 'Kept value' }, 'reopened and saved again');
+    } finally { await closeDoc(); }
+  }) : undefined;
+
+  await fillAndSave('FILL', 'multi-line and Western European text', 'First line — “quoted”\nSecond line ½ é\nThird line ñ ß', 'Ærø café €5');
+  // Turkish letters are outside WinAnsi, which the fields' Helvetica cannot draw: kept apart so that FILL still says what works
+  await fillAndSave('UNICODE', 'Turkish text outside WinAnsi', 'Şişli ağaç\nİkinci satır', 'Iğdır ışık');
 });

@@ -176,6 +176,8 @@ fn failure(error: Error) -> ErrorBody {
                 QUERY_FAILED,
                 "The table engine could not inspect this query.",
             ),
+            // queryDiagnostics.ts recognises this text; the code stays a refusal.
+            "syntax" => (POLICY_REFUSED, "SQL syntax error."),
             _ => (
                 POLICY_REFUSED,
                 "This query is outside the permitted read-only policy.",
@@ -388,20 +390,24 @@ impl Tables {
             if window.rows.len() != end - start {
                 return Err(ErrorBody::new(WORKER_FAILED, "The held result is incomplete."));
             }
-            return Ok(json!({"resource":{"id":handle,"source_revision":revision.to_string()},
-                "columns":window.columns,"rows":window.rows,"sql":sql,"held":true,
+            let mut answer = json!({"resource":{"id":handle,"source_revision":revision.to_string()},
+                "columns":window.columns,"rows":null,"sql":sql,"held":true,
                 "page":{"offset":offset.to_string(),"row_count":window.rows.len().to_string(),
                     "total_rows":if truncated {Value::Null} else {json!(rows.to_string())},
-                    "next_offset":if end<rows{json!(end.to_string())}else{Value::Null},"truncated":truncated}}));
+                    "next_offset":if end<rows{json!(end.to_string())}else{Value::Null},"truncated":truncated}});
+            // Rows are moved in: `json!` would copy every cell.
+            answer["rows"] = window.rows.into_iter().map(Value::Array).collect();
+            return Ok(answer);
         }
         let page = entry.query_page(offset, length)?;
-        Ok(
+        let mut answer =
             json!({"resource":{"id":handle,"source_revision":revision.to_string()},
-            "columns":page.columns,"rows":page.rows,"sql":page.sql,
+            "columns":page.columns,"rows":null,"sql":page.sql,
             "page":{"offset":offset.to_string(),"row_count":page.rows.len().to_string(),
                 "total_rows":if page.truncated {Value::Null} else {json!(page.total_rows.to_string())},
-                "next_offset":if page.end<page.total_rows{json!(page.end.to_string())}else{Value::Null},"truncated":page.truncated}}),
-        )
+                "next_offset":if page.end<page.total_rows{json!(page.end.to_string())}else{Value::Null},"truncated":page.truncated}});
+        answer["rows"] = Value::Array(page.rows);
+        Ok(answer)
     }
 }
 impl Lane for Tables {
@@ -1126,6 +1132,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(refusal.code, POLICY_REFUSED);
         assert!(!refusal.message.contains("private-secret"));
+        for (sql, syntax) in [("select * from rows where (", true), ("selec 'private-secret'", true), ("delete from rows", false)] {
+            let refusal = call(&mut tables, "runQuery", json!({"session":id,"sql":sql})).unwrap_err();
+            assert_eq!((refusal.code, refusal.message == "SQL syntax error."), (POLICY_REFUSED, syntax), "{sql}");
+        }
         assert_eq!(
             call(
                 &mut tables,

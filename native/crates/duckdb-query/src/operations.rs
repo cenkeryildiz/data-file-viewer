@@ -47,6 +47,7 @@ pub fn build_combined_query(
     main_columns: &[&str],
     sibling_columns: &[&str],
     limit: Option<u64>,
+    main_is_hot: bool,
 ) -> Result<CombinedQuery, Error> {
     if [table, main_catalog, sibling_catalog]
         .iter()
@@ -71,8 +72,9 @@ pub fn build_combined_query(
         .find(|name| main_columns.contains(name) && sibling_columns.contains(name));
     let reference = |catalog: &str| format!("{}.main.{}", quote_ident(catalog), quote_ident(table));
     let union = format!(
-        "select *, false as is_hot from {}\n  union all by name\n  select *, true as is_hot from {}",
+        "select *, {main_is_hot} as is_hot from {}\n  union all by name\n  select *, {} as is_hot from {}",
         reference(main_catalog),
+        !main_is_hot,
         reference(sibling_catalog)
     );
     let sql = match time_column {

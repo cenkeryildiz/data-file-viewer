@@ -889,7 +889,11 @@ impl XlsxOps {
         let manual = &opts.corrections.manual_tables;
         let (row_count, col_count) = sheet.extent();
         validate_manual(manual, row_count as usize, col_count as usize)?;
-        let declared = self.package.declared_tables(&reference)?;
+        let declared = if sheet.has_table_parts {
+            self.package.declared_tables(&reference)?
+        } else {
+            vec![]
+        };
         let mut candidates: Vec<(SheetTable, Option<String>, &'static str, &'static str)> = manual
             .iter()
             .map(|m| {
@@ -998,9 +1002,11 @@ impl XlsxOps {
                 "Declared and manual tables exceed the selected-sheet cell budget.",
             ));
         }
-        let mut uncovered = grid[..used_rows].to_vec();
+        // Copied only when there is something to blank out.
+        let mut uncovered = std::borrow::Cow::Borrowed(&grid[..used_rows]);
         for (table, _, _, _) in &candidates {
             for row in uncovered
+                .to_mut()
                 .iter_mut()
                 .take(table.region.bottom)
                 .skip(table.region.top)

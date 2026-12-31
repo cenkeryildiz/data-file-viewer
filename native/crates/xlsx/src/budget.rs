@@ -111,11 +111,12 @@ impl EntityScanner {
             return false;
         }
         let mut text = std::mem::take(&mut self.tail);
-        text.extend(data.iter().copied().filter(|b| *b != 0));
-        let hit = text.windows(2).enumerate().any(|(i, w)| {
-            if w != b"<!" {
-                return false;
-            }
+        if data.contains(&0) {
+            text.extend(data.iter().copied().filter(|b| *b != 0));
+        } else {
+            text.extend_from_slice(data);
+        }
+        let hit = memchr::memmem::find_iter(&text, b"<!").any(|i| {
             let rest = &text[i + 2..];
             let rest = &rest[rest.iter().take_while(|b| b.is_ascii_whitespace()).count()..];
             let word = |w: &[u8]| {

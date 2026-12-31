@@ -24,13 +24,22 @@ function checkEdit(before, after, wanted, what) {
 }
 
 await packagedSmoke(['ROTATE', 'CLIP'], 'fixtures/make_geometry_fixtures.py', 'pdf_reflow_read.py', async h => {
-  const { $, group, run, until, openDoc, closeDoc, pageReady, read, openAt, typeIn, commit, tryEdit, assertEdited, rev, exportTo, edited, isOriginal } = h;
+  const { $, group, run, until, openDoc, closeDoc, pageReady, read, openAt, typeIn, commit, tryEdit, assertEdited, rev, exportTo, edited, isOriginal, tab, copied } = h;
+  /** The page's box once two readings agree: a fit-page refit (toolbar or panel change) can resize it between measuring and clicking. */
+  const settledBox = () => {
+    let last;
+    return until('page size settles', async () => {
+      const box = await $('#page-0').boundingBox(), size = `${box.width} ${box.height}`;
+      if (size === last) return box;
+      last = size;
+    });
+  };
   /** Click the page at the point where `word` is displayed (rotation and crop applied), not a chosen overlay element. */
   const clickWord = (state, word) => async () => {
     await pageReady();
     const at = state.shown[word];
     assert.ok(at, `${word} is not on the page`);
-    const box = await $('#page-0').boundingBox();
+    const box = await settledBox();
     await $('#page-0').click({ position: { x: at[0] * box.width, y: at[1] * box.height }, timeout: 10000 });
   };
   const replace = async (state, word, next) => assertEdited(await tryEdit(clickWord(state, word), t => t.replace(word, next)), `${word} to ${next}`);
@@ -51,6 +60,67 @@ await packagedSmoke(['ROTATE', 'CLIP'], 'fixtures/make_geometry_fixtures.py', 'p
         await replace(once, 'grew', 'rose');
         const [twice] = read(await exportTo(`${file}-second.pdf`));
         checkEdit(before, twice, 'Quarterly margins rose', 'second edit');
+      } finally { await closeDoc(); }
+    });
+  }
+
+  // ---- DR-26: selection, edit box and overlay sit on the displayed text, at two zoom levels and after reopening ----
+  /** `got` and `want` are [x0, y0, x1, y1] in CSS pixels: the ends agree along the reading direction, the middles across it. */
+  const covers = (got, want, tol, what) => {
+    const x = want[2] - want[0] > want[3] - want[1] ? 0 : 1, y = 1 - x, note = `${what}: ${got.map(Math.round)} against ${want.map(Math.round)}`;
+    near(got[x], want[x], tol, `${note} start`);
+    near(got[x + 2], want[x + 2], tol, `${note} end`);
+    near((got[y] + got[y + 2]) / 2, (want[y] + want[y + 2]) / 2, tol, `${note} centre line`);
+  };
+  /** Union of the elements' rectangles, relative to page 1. */
+  const union = selector => h.frame.evaluate(s => {
+    const page = document.getElementById('page-0').getBoundingClientRect();
+    const rects = [...document.querySelectorAll(s)].map(e => e.getBoundingClientRect());
+    return rects.length ? [Math.min(...rects.map(r => r.left)) - page.left, Math.min(...rects.map(r => r.top)) - page.top,
+      Math.max(...rects.map(r => r.right)) - page.left, Math.max(...rects.map(r => r.bottom)) - page.top] : null;
+  }, selector);
+  const aligned = async (state, word, percent, what) => {
+    await $('#zoomlbl').fill(String(percent)); await $('#zoomlbl').press('Enter');
+    await until(`zoom ${percent}%`, () => h.frame.evaluate(z => Math.abs(S.zoom - z) < 1e-4, percent / 100));
+    await tab('annotate'); await pageReady();
+    let box = await settledBox();
+    const px = (b) => [b[0] * box.width, b[1] * box.height, b[2] * box.width, b[3] * box.height];
+    const tol = () => 4 * box.width / state.size[0]; // 4 pt
+    const at = state.shown[word];
+    await $('#page-0').dblclick({ position: { x: at[0] * box.width, y: at[1] * box.height }, timeout: 10000 });
+    await until(`${what}: selection`, () => h.frame.evaluate(() => !!SEL.range));
+    assert.equal(await copied(), word, `${what}: the double click selected another word`);
+    covers(await union('.selband'), px(state.shown_box[word]), tol(), `${what}: selection bands`);
+    await tab('edit'); await pageReady();
+    await until('run boxes', () => $('.tspan[title^="Quarterly"]').count());
+    box = await settledBox();
+    covers(await union('.tspan[title^="Quarterly"]'), px(state.row_box[0]), tol(), `${what}: run overlay`);
+    const opened = await openAt(clickWord(state, word));
+    assert.ok(!opened.refused, `${what}: the editor did not open: ${JSON.stringify(opened.refused)}`);
+    if (opened === 'inplace') { // the line panel is not laid over the page
+      box = await settledBox();
+      const editor = await union('#editor'), [x0, y0, x1, y1] = px(state.shown_box[word]), [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2];
+      assert.ok(editor[0] <= cx && cx <= editor[2] && editor[1] <= cy && cy <= editor[3], `${what}: the edit box ${editor.map(Math.round)} is not over the word at ${Math.round(cx)}, ${Math.round(cy)}`);
+    }
+    await $('#ipcancel, #eclose').first().click();
+    await until(`${what}: editor closed`, async () => !(await $('#editor').count()));
+    assert.equal(await rev(), state.revision, `${what}: looking changed the document`);
+  };
+  for (const file of ['rot90', 'rot180', 'rot270', 'crop']) {
+    if (!group('ROTATE')) break;
+    await run(`ROTATE ${file}: selection and overlays at 75% and 200%, also after an edit and reopening`, async () => {
+      const fixture = await openDoc(`${file}.pdf`, `${file}-align.pdf`), [before] = read(fixture.dst);
+      let out;
+      try {
+        for (const percent of [75, 200]) await aligned({ ...before, revision: 0 }, 'revenue', percent, `${file} ${percent}%`);
+        await replace(before, 'revenue', 'margins'); // at 200%
+        out = await exportTo(`${file}-align-edited.pdf`);
+      } finally { await closeDoc(); }
+      const [once] = read(out);
+      checkEdit(before, once, 'Quarterly margins grew', 'edit at 200%');
+      await openDoc(out, `${file}-align-reopened.pdf`);
+      try {
+        for (const percent of [200, 75]) await aligned({ ...once, revision: 0 }, 'margins', percent, `${file} reopened ${percent}%`);
       } finally { await closeDoc(); }
     });
   }

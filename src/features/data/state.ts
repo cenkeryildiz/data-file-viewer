@@ -123,6 +123,7 @@ export type ExtensionMessage =
       failureCount: number;
       lastError?: string;
       lastSuccessMs?: number;
+      hasSource?: boolean;
     }
   | {
       command: 'columnStatsResult';
@@ -453,6 +454,7 @@ export function reduce(state: WebviewState, message: ExtensionMessage): Reduced 
     case 'liveStatus':
       next.liveStale = message.stale;
       next.liveLastError = message.lastError;
+      if (message.hasSource !== undefined) next.liveHasSource = message.hasSource;
       effects.push({ kind: 'updateLiveStatusText' });
       break;
 

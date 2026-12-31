@@ -10,6 +10,9 @@
 // (b) a double-clicked word, then Note; (c) a highlight in a non-default colour; (d) the comments list shows every one with its text;
 // (e) one note edited and another deleted in the list; (f) Export, then the exported copy is read back with PyMuPDF (annotations,
 // positions near the clicks, page content unchanged) and opened in the viewer (list + screenshot).
+// DR-29: a rectangle is drawn with (a)-(c); after the reopen one note is edited again and the rectangle moved, the copy is saved
+// with Cmd+S and reopened: same annotations (no duplicate), positions, contents and appearance.
+// With no private PDFs at hand: DFV_COMMENT_PDFS="$PWD/test/vsix_smoke/fixtures/base.pdf".
 // Private page text is never printed: only counts, coordinates and viewer messages. Screenshots go to --shots (default /tmp/dfvp-shots/comments).
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -31,6 +34,7 @@ const python = process.env.DFV_REF_PYTHON || '/Users/macc/miniforge3/envs/myproj
 const shotsDir = path.resolve(opt('--shots') ?? '/tmp/dfvp-shots/comments');
 const TEXTS = ['Şğüİ çöı — ünï ✓ 日本', 'Ünïcode ıİ ß “quoted” — 2', 'Ælfred Ørsted ñ ½', 'Пример ✓ ünï', 'Last one ğ'];
 const EDITED = 'Düzenlendi ✓ ş — edited';
+const AGAIN = 'İkinci kayıt ğ — saved twice';
 
 // ---- PyMuPDF helper: one script, JSON in/out. Prints no page text except inside the JSON this process reads. ----
 const PY = `
@@ -50,7 +54,9 @@ elif cmd == 'annots':
         for a in p.annots() or []:
             out.append({'page': p.number, 'type': a.type[1], 'rect': list(a.rect), 'contents': a.info.get('content', ''),
                         'stroke': a.colors.get('stroke'), 'fill': a.colors.get('fill'), 'flags': a.flags,
-                        'verts': [list(v) for v in (a.vertices or [])][:8]})
+                        'verts': [list(v) for v in (a.vertices or [])][:8],
+                        'look': __import__('hashlib').sha256(p.get_pixmap(clip=a.rect, dpi=72).samples).hexdigest(),
+                        'visible': p.get_pixmap(clip=a.rect, dpi=72).samples != p.get_pixmap(clip=a.rect, dpi=72, annots=False).samples})
     text = ''.join(p.get_text() for p in d)
     print(json.dumps({'annots': out, 'pages': len(d), 'textlen': len(text), 'rects': [list(p.rect) for p in d]}))
 elif cmd == 'diff':  # other path = export; page pixels without annotations must match, with annotations only differ near them
@@ -84,7 +90,7 @@ async function runOne(idx, src, label, shared) {
   const root = await fs.mkdtemp('/tmp/dfvp-c-');
   const user = path.join(root, 'user'), ws = path.join(root, 'ws');
   await fs.mkdir(path.join(user, 'User'), { recursive: true }); await fs.mkdir(ws);
-  const copy = path.join(ws, `doc${idx}.pdf`), out = path.join(ws, `doc${idx}_exported.pdf`);
+  const copy = path.join(ws, `doc${idx}.pdf`), out = path.join(ws, `doc${idx}_exported.pdf`), out2 = path.join(ws, `doc${idx}_saved_again.pdf`);
   await fs.copyFile(src, copy);
   await fs.writeFile(path.join(user, 'User', 'settings.json'), JSON.stringify({
     'workbench.startupEditor': 'none', 'security.workspace.trust.enabled': false, 'extensions.autoUpdate': false,
@@ -239,6 +245,24 @@ async function runOne(idx, src, label, shared) {
       placed.push({ kind: 'highlight', page: 0, word: wordC });
     }); else steps.push({ name: 'c: highlight', ok: true, note: 'no text, skipped' });
 
+    // ---- (c2) a drawing ----
+    const comments = list => list.filter(a => !['Link', 'Popup', 'Widget'].includes(a.type));
+    const [W1, H1] = info.sizes[0], drawn = [0.55, 0.62, 0.8, 0.72].map((v, i) => v * (i % 2 ? H1 : W1));
+    const closeNotes = async () => { if (!await F.evaluate(() => document.getElementById('notes').classList.contains('hidden'))) await $('#notes-toggle').click(); };
+    const dragOnPage = async (from, to) => {
+      const a = await onScreen(0, ...from), m = page().mouse;
+      await m.move(a.sx, a.sy); await m.down(); await m.move(a.sx + (to[0] - from[0]) * a.scale, a.sy + (to[1] - from[1]) * a.scale, { steps: 6 }); await m.up();
+    };
+    await step('c2: draw a rectangle, page 1', async () => {
+      await closeNotes(); await tabAnnotate();
+      const before = await editCount();
+      if (!await $('#shape-menu-toggle').isVisible()) await $('#tools-more').click();
+      await $('#shape-menu-toggle').click();
+      await $('#shape-pop').getByRole('menuitemradio', { name: 'Rectangle', exact: true }).click();
+      await dragOnPage(drawn.slice(0, 2), drawn.slice(2));
+      await until('rectangle counted', async () => (await editCount()) === before + 1, 20000);
+      placed.push({ kind: 'drawing', page: 0 });
+    });
     // ---- (d) the comments list ----
     const openNotes = async () => {
       if (await F.evaluate(() => document.getElementById('notes').classList.contains('hidden'))) await $('#notes-toggle').click();
@@ -283,7 +307,7 @@ async function runOne(idx, src, label, shared) {
     await shot('before-export');
 
     // ---- (f) export, read back ----
-    let exported = false;
+    let exported = false, first = null;
     await step('f1: Export writes a copy', async () => {
       await $('#export').click();
       const box = page().locator('.quick-input-widget input.input').first();
@@ -302,6 +326,12 @@ async function runOne(idx, src, label, shared) {
         const dist = (r, x, y) => Math.hypot(Math.max(r[0] - x, 0, x - r[2]), Math.max(r[1] - y, 0, y - r[3]));
         const moves = [];
         for (const p of placed) {
+          if (p.kind === 'drawing') {
+            const squares = notes.filter(a => a.type === 'Square' && a.page === 0);
+            assert.equal(squares.length, 1, 'exactly one rectangle');
+            squares[0].rect.forEach((v, i) => assert.ok(Math.abs(v - drawn[i]) <= 4, `rectangle ${squares[0].rect.map(Math.round)}, drawn at ${drawn.map(Math.round)}`));
+            continue;
+          }
           const cands = notes.filter(a => a.page === p.page);
           if (p.kind === 'highlight') {
             const w = p.word, a = cands.find(a => a.type === 'Highlight' && dist(a.rect, (w[0] + w[2]) / 2, (w[1] + w[3]) / 2) < 3);
@@ -315,6 +345,8 @@ async function runOne(idx, src, label, shared) {
           }
         }
         assert.ok(!notes.some(a => deleted && a.contents === deleted.text), 'deleted note is gone');
+        assert.ok(notes.every(a => a.visible), `an annotation does not render: ${notes.filter(a => !a.visible).map(a => a.type).join(',')}`);
+        first = notes;
         return `${notes.length} annotations, distances to the click ${JSON.stringify(moves)}`;
       });
       await step('f3: page content unchanged', async () => {
@@ -329,6 +361,65 @@ async function runOne(idx, src, label, shared) {
         const rows = await rowTexts();
         for (const p of placed.filter(p => p.text)) assert.ok(rows.some(r => r.body === p.text), `reopened list lacks the text of the ${p.kind} note`);
         await shot('reopened');
+        return `${rows.length} rows`;
+      });
+
+      // ---- (g) edit the reopened copy, save again, reopen again ----
+      const moved = [30, 20];
+      let old = null;
+      await step('g1: edit a note again and move the rectangle', async () => {
+        await openNotes();
+        old = placed.find(p => p.text)?.text;
+        if (old) {
+          const row = $('#notes .note').filter({ hasText: old }).first();
+          await row.hover(); await row.locator('[data-act="edit"]').click();
+          const area = row.locator('.nedit textarea'); await area.focus();
+          await area.fill(''); await page().keyboard.insertText(AGAIN);
+          await row.locator('[data-act="save"]').click();
+          await until('edited text listed', async () => (await rowTexts()).some(r => r.body === AGAIN), 15000);
+          placed.find(p => p.text === old).text = AGAIN;
+        }
+        await closeNotes();
+        const before = await editCount(), [x0, y0, x1, y1] = drawn;
+        const edge = await onScreen(0, x0, (y0 + y1) / 2); // only the outline of a rectangle selects it
+        await page().mouse.click(edge.sx, edge.sy);
+        await until('rectangle selected', async () => (await $('.shape-sel').count()) === 1, 10000);
+        const centreAt = [(x0 + x1) / 2, (y0 + y1) / 2];
+        await dragOnPage(centreAt, [centreAt[0] + moved[0], centreAt[1] + moved[1]]);
+        await until('move counted', async () => (await editCount()) === before + 1, 20000);
+      });
+      await step('g2: Cmd+S writes the second copy', async () => {
+        await $('#pages').click({ position: { x: 5, y: 5 }, force: true });
+        await page().keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s');
+        const box = page().locator('.quick-input-widget input.input').first();
+        await until('save dialog', async () => (await box.count()) && await box.isVisible(), 15000);
+        await box.fill(out2); await page().keyboard.press('Enter');
+        await until('saved file', async () => (await fs.stat(out2).catch(() => null))?.size > 0, 60000);
+        await sleep(1500);
+      });
+      await step('g3: second copy: same annotations, no duplicate, positions, contents and appearance', async () => {
+        const back = py('annots', out2), notes = comments(back.annots);
+        assert.equal(back.pages, info.pages, 'page count');
+        assert.equal(notes.length, first.length, `${notes.length} annotations, ${first.length} after the first save: ${notes.map(a => a.type).join(',')}`);
+        const left = [...notes];
+        for (const a of first) {
+          const d = a.type === 'Square' ? moved : [0, 0], contents = a.contents === old ? AGAIN : a.contents;
+          const at = left.findIndex(b => b.page === a.page && b.type === a.type && b.contents === contents && b.rect.every((v, i) => Math.abs(v - a.rect[i] - d[i % 2]) <= (a.type === 'Square' ? 3 : 0.5)));
+          assert.ok(at >= 0, `${a.type} on page ${a.page + 1} is not where and what it was`);
+          const b = left.splice(at, 1)[0];
+          assert.ok(b.visible, `${b.type} does not render`);
+          assert.deepEqual([b.stroke, b.fill], [a.stroke, a.fill], `${b.type} colours`);
+          if (a.type !== 'Square') assert.equal(b.look, a.look, `${b.type} looks different`);
+        }
+        assert.deepEqual(py('diff', copy, out2).filter(r => r[2] > 0.002), [], 'page content changed');
+      });
+      await step('g4: second copy reopens with every comment once', async () => {
+        F = await openPdf(out2);
+        await tabAnnotate(); await openNotes();
+        await until('rows', async () => (await $('#notes .note').count()) === placed.length, 20000).catch(async () => { throw new Error(`list shows ${await $('#notes .note').count()} rows, expected ${placed.length}`); });
+        const rows = await rowTexts();
+        for (const p of placed.filter(p => p.text)) assert.equal(rows.filter(r => r.body === p.text).length, placed.filter(q => q.text === p.text).length, `rows with the text of the ${p.kind} note`);
+        await shot('reopened-again');
         return `${rows.length} rows`;
       });
     }

@@ -22,8 +22,20 @@ pub fn default_null_text() -> Vec<String> {
 
 /// `_is_excel_error_string`: trimmed, upper-cased, matched.
 pub fn is_excel_error(value: &str, tokens: &[String]) -> bool {
-    let s = js_trim(value).to_uppercase();
-    !s.is_empty() && tokens.iter().any(|t| js_trim(t).to_uppercase() == s)
+    let s = js_trim(value);
+    if s.is_empty() {
+        return false;
+    }
+    // Runs on every cell: plain ASCII is compared in place, the rest by its Unicode upper case.
+    let upper = (!s.is_ascii()).then(|| s.to_uppercase());
+    tokens.iter().any(|t| {
+        let t = js_trim(t);
+        match &upper {
+            None if t.is_ascii() => s.eq_ignore_ascii_case(t),
+            None => t.to_uppercase() == s.to_ascii_uppercase(),
+            Some(upper) => t.to_uppercase() == *upper,
+        }
+    })
 }
 
 /// What a promoted column is read as: the narrowest type that keeps every value.
@@ -69,11 +81,14 @@ pub enum TextColumnVerdict {
 
 /// Is this text column a numeric column with markers in it? Runs on a sample: it picks the locale and
 /// discards the plainly textual columns; the whole-column probes are the safety check.
-pub fn classify_text_column(values: &[Option<String>], tokens: &[String]) -> TextColumnVerdict {
+pub fn classify_text_column<S: AsRef<str>>(
+    values: &[Option<S>],
+    tokens: &[String],
+) -> TextColumnVerdict {
     let clean: Vec<&str> = values
         .iter()
         .flatten()
-        .map(|v| js_trim(v))
+        .map(|v| js_trim(v.as_ref()))
         .filter(|v| !v.is_empty())
         .collect();
     let text = |reason, residue| TextColumnVerdict::Text { reason, residue };
@@ -539,6 +554,16 @@ mod tests {
     }
 
     #[test]
+    fn excel_error_markers_match_by_unicode_upper_case() {
+        let t = |v: &str, tokens: &[&str]| {
+            is_excel_error(v, &tokens.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>())
+        };
+        assert!(t(" #n/a ", &["#N/A"]) && t("na", &[" Na "]) && t("yok\u{feff}", &["YOK"]));
+        assert!(t("de\u{11f}er", &["DE\u{11e}ER"]) && t("strasse", &["stra\u{df}e"]));
+        assert!(!t("", &[""]) && !t("  ", &[""]) && !t("nan", &["NA"]) && !t("1", &["#N/A"]));
+    }
+
+    #[test]
     fn markers_match_trimmed_and_case_insensitively() {
         let t = tokens();
         assert!(
@@ -586,7 +611,7 @@ mod tests {
             TextColumnVerdict::MarkersOnly { markers: 2 }
         );
         assert!(matches!(
-            classify_text_column(&[None, Some("  ".into())], &tokens()),
+            classify_text_column(&[None, Some("  ")], &tokens()),
             TextColumnVerdict::Text {
                 reason: TextReason::Empty,
                 ..

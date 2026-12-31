@@ -2,6 +2,7 @@
 
 Usage:  python -I make_forms_bulk_fixtures.py <outdir>
 forms.pdf (400x300): text fields first, second, net, tax, total and a two-button radio group "size" (Small, Large).
+notes.pdf: fields memo (multi-line), line, and keep (already filled).
 Every widget carries its appearance streams. Only dictionary keys that form.duplicate accepts are used. Standard library only.
 """
 import sys
@@ -57,12 +58,28 @@ objects[2] = (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4
               "/Resources << /Font << /F1 6 0 R >> >> >>")
 objects[4] = f"<< /Fields [{refs(fields)}] /DR << /Font << /Helv 6 0 R >> >> /DA (/Helv 11 Tf 0 g) >>"
 
-out, offsets = b"%PDF-1.7\n", []
-for n, body in enumerate(objects, 1):
-    offsets.append(len(out))
-    out += f"{n} 0 obj\n{body}\nendobj\n".encode("latin-1")
-xref = len(out)
-out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
-out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
-out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
-(OUT / "forms.pdf").write_bytes(out)
+def write(name: str, objects: list) -> None:
+    out, offsets = b"%PDF-1.7\n", []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n{body}\nendobj\n".encode("latin-1")
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    (OUT / name).write_bytes(out)
+
+
+write("forms.pdf", objects)
+
+# notes.pdf: a multi-line field, a single-line field and one that already holds a value and must keep it
+NOTES = {"memo": (40, 40, 240, 120, "/Ff 4096"), "line": (40, 140, 240, 158, ""), "keep": (40, 180, 240, 198, "/V (Kept value)")}
+font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+drawn = "/Tx BMC BT /Helv 11 Tf 2 5 Td (Kept value) Tj ET EMC"
+entries = f"/Type /XObject /Subtype /Form /BBox [0 0 200 18] /Resources << /Font << /Helv 5 0 R >> >>"
+widgets = [f"<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /P 3 0 R {rect(x0, top, x1, bottom)} /F 4 {extra} "
+           f"/DA (/Helv 11 Tf 0 g){f' /AP << /N 9 0 R >>' if extra.startswith('/V') else ''} >>" for name, (x0, top, x1, bottom, extra) in NOTES.items()]
+write("notes.pdf", ["<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R] /DR << /Font << /Helv 5 0 R >> >> /DA (/Helv 11 Tf 0 g) >> >>",
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Annots [6 0 R 7 0 R 8 0 R] /Resources << /Font << /F1 5 0 R >> >> >>",
+                    stream("", "BT /F1 10 Tf 20 20 Td (Synthetic notes) Tj ET\n"), font, *widgets, stream(entries, drawn)])

@@ -13,7 +13,7 @@ interface Harness {
   statuses: LiveStatus[];
 }
 
-function harness(onTick: (generation: number) => Promise<void>, intervalMs = INTERVAL): Harness {
+function harness(onTick: (generation: number) => Promise<void | false>, intervalMs = INTERVAL): Harness {
   const clock = new FakeClock();
   let ticks = 0;
   let timeouts = 0;
@@ -60,6 +60,30 @@ test('a tick that never settles is abandoned at its deadline, and scheduling con
 
   await h.clock.advance(60_000);
   assert.ok(h.ticks() > 1, `scheduling continued (saw ${h.ticks()} ticks)`);
+  h.controller.dispose();
+});
+
+test('the interval spaces refreshes, not looks that found nothing new', async () => {
+  let changed = true;
+  const h = harness(async () => (changed ? undefined : false));
+  h.controller.start([]);
+  await h.clock.advance(0);
+  assert.equal(h.ticks(), 1);
+  // Just refreshed: a busy writer waits for the interval.
+  h.controller.notifyExternalChange();
+  await h.clock.advance(INTERVAL - 100);
+  assert.equal(h.ticks(), 1, 'spaced from the last refresh');
+  // Then quiet: looks that find nothing do not hold back the next change.
+  changed = false;
+  await h.clock.advance(INTERVAL * 3 + 200);
+  const before = h.ticks();
+  changed = true;
+  h.controller.notifyExternalChange();
+  await h.clock.advance(100);
+  assert.equal(h.ticks(), before + 1, 'the change shows within the debounce');
+  h.controller.notifyExternalChange();
+  await h.clock.advance(INTERVAL - 200);
+  assert.equal(h.ticks(), before + 1, 'and is spaced again afterwards');
   h.controller.dispose();
 });
 
@@ -203,4 +227,45 @@ test('dispose stops scheduling entirely', async () => {
   h.controller.dispose();
   await h.clock.advance(120_000);
   assert.equal(h.ticks(), seen, 'no ticks after dispose');
+});
+
+test('repeated off and on: a tick in flight at dispose can neither post nor reschedule, and only the newest scheduler runs', async () => {
+  const releases: (() => void)[] = [];
+  const clock = new FakeClock();
+  const ticks: number[] = [];
+  const generations: number[] = [];
+  const start = (index: number) => {
+    ticks[index] = 0;
+    const controller = new LiveRefreshController(
+      INTERVAL,
+      {
+        onTick: (generation) => {
+          ticks[index]++;
+          generations[index] = generation;
+          return new Promise<void>((resolve) => releases.push(resolve));
+        },
+        onTimeout: () => {},
+        onStatus: () => {},
+        onLog: () => {},
+      },
+      clock.timers
+    );
+    controller.start([]);
+    return controller;
+  };
+
+  for (let i = 0; i < 5; i++) {
+    const controller = start(i);
+    await clock.advance(0);
+    assert.equal(controller.isCurrentGeneration(generations[i]), true);
+    controller.notifyExternalChange();
+    controller.dispose();
+    assert.equal(controller.isCurrentGeneration(generations[i]), false, 'the in-flight tick may no longer post');
+  }
+  const last = start(5);
+  await clock.advance(0);
+  for (const release of releases.splice(0)) release();
+  await clock.advance(INTERVAL);
+  assert.deepEqual(ticks, [1, 1, 1, 1, 1, 2], 'disposed schedulers never tick again');
+  last.dispose();
 });

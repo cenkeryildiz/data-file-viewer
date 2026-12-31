@@ -32,6 +32,7 @@ pub const QUERY_LIMITS: Limits = Limits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     SqlSize,
+    Syntax,
     NotSingleSelect,
     ExternalReader,
     FunctionUnavailable,
@@ -47,6 +48,7 @@ impl Refusal {
     pub fn code(self) -> &'static str {
         match self {
             Self::SqlSize => "sql_size",
+            Self::Syntax => "syntax",
             Self::NotSingleSelect => "not_single_select",
             Self::ExternalReader => "external_reader",
             Self::FunctionUnavailable => "function_unavailable",
@@ -539,6 +541,10 @@ impl<'a, E: QueryEngine> ReadSqlPolicy<'a, E> {
             ));
         }
         let ast = self.engine.serialize_sql(&inspection_sql(text))?;
+        // DuckDB names a text it cannot parse "parser" or "syntax", a parsed non-SELECT "not implemented".
+        if js_truthy(ast.get("error")) && matches!(ast.get("error_type").and_then(Value::as_str), Some("parser" | "syntax")) {
+            return Err(PolicyError::new(Refusal::Syntax, "SQL syntax error. Check the query."));
+        }
         let statements = ast.get("statements").and_then(Value::as_array);
         if js_truthy(ast.get("error")) || statements.is_none_or(|s| s.len() != 1) {
             return Err(PolicyError::new(

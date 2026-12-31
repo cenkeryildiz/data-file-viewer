@@ -128,7 +128,11 @@ pub(super) fn open(
         }
         if kind != Kind::Xls {
             preflight_bytes(&bytes, &WORKBOOK_LIMITS)
-                .map_err(|_| Error::TooLarge("The workbook package failed its bounded preflight.".into()))?;
+                .map_err(|refusal| if refusal.code == "archive_incomplete" {
+                    Error::Invalid("The workbook could not be read.".into())
+                } else {
+                    Error::TooLarge("The workbook package failed its bounded preflight.".into())
+                })?;
         }
         let (book, report) = match kind {
             Kind::Xlsb => gridcraft_xlsx::read_xlsb(&bytes),

@@ -177,7 +177,7 @@ impl Typer<'_> {
         (table.region.left..table.region.right)
             .map(|col| {
                 let (mut num, mut date, mut boolean, mut text) = (false, false, false, false);
-                let mut texts: Vec<Option<String>> = vec![];
+                let mut texts: Vec<Option<&str>> = vec![];
                 for span in &table.data_rows {
                     for row in span.start..span.end {
                         match self.classify(self.cell(row, col)) {
@@ -191,7 +191,7 @@ impl Typer<'_> {
                                     ..
                                 }) = self.cell(row, col)
                                 {
-                                    texts.push(Some(s.clone()));
+                                    texts.push(Some(s.as_str()));
                                 }
                             }
                             Seen::Blank(Some(_)) => {}

@@ -66,6 +66,7 @@ fn combined_window_is_the_newest_tail_in_chronological_order() {
         &["Date", "value"],
         &["Date", "value", "extra"],
         Some(2),
+        false,
     )
     .unwrap();
     assert_eq!(plan.time_column, Some("Date"));
@@ -94,6 +95,7 @@ fn combined_uses_shared_time_priority_and_exact_identifier_quoting() {
         &["Date", "Datetime", "scraped_at"],
         &["Datetime", "Date", "scraped_at"],
         None,
+        false,
     )
     .unwrap();
     assert_eq!(plan.time_column, Some("Datetime"));
@@ -102,12 +104,12 @@ fn combined_uses_shared_time_priority_and_exact_identifier_quoting() {
             .contains("\"cold\"\"db\".main.\"p\"\";drop table x;--\"")
     );
     assert!(plan.sql.contains("limit 500"));
-    assert!(build_combined_query("p", "cold", "cold", &[], &[], None).is_err());
-    assert!(build_combined_query("p", "cold", "hot", &[], &[], Some(u64::MAX)).is_err());
-    let no_time = build_combined_query("p", "cold", "hot", &["Date"], &["date"], Some(2)).unwrap();
+    assert!(build_combined_query("p", "cold", "cold", &[], &[], None, false).is_err());
+    assert!(build_combined_query("p", "cold", "hot", &[], &[], Some(u64::MAX), false).is_err());
+    let no_time = build_combined_query("p", "cold", "hot", &["Date"], &["date"], Some(2), false).unwrap();
     assert_eq!(no_time.time_column, None);
     assert!(!no_time.sql.contains("limit"));
-    assert!(build_combined_query("p\0", "cold", "hot", &[], &[], None).is_err());
+    assert!(build_combined_query("p\0", "cold", "hot", &[], &[], None, false).is_err());
 }
 
 #[test]
@@ -176,7 +178,7 @@ fn combined_without_time_keeps_both_sides_and_union_by_name() {
     let name = quote_ident(table);
     c.execute_batch(&format!("attach ':memory:' as cold; attach ':memory:' as hot; create table cold.main.{name}(v integer); insert into cold.main.{name} values(1),(1); create table hot.main.{name}(other varchar, v integer); insert into hot.main.{name} values('x',2)")).unwrap();
     let plan =
-        build_combined_query(table, "cold", "hot", &["v"], &["other", "v"], Some(1)).unwrap();
+        build_combined_query(table, "cold", "hot", &["v"], &["other", "v"], Some(1), false).unwrap();
     let rows = c
         .prepare(&plan.sql)
         .unwrap()

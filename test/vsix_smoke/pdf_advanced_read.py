@@ -24,10 +24,15 @@ def inherited(x, key):
         x = int(parent.split()[0])
 
 
+# what each widget renders: its appearance drawn into a copy of the page, then read as page text
+baked = pymupdf.open(sys.argv[1])
+if p.first_widget:
+    baked.bake(annots=False, widgets=True)
+
 widgets = []  # in /Annots order, which is the tab order when the page has no /Tabs
 for w in p.widgets() or []:
     widgets.append({"name": w.field_name, "type": w.field_type_string, "value": str(w.field_value), "rect": r2(w.rect), "tip": w.field_label,
-                    "flags": w.field_flags, "choices": list(w.choice_values or []),
+                    "flags": w.field_flags, "drawn": baked[0].get_text(clip=w.rect).strip(), "choices": list(w.choice_values or []),
                     "as": d.xref_get_key(w.xref, "AS")[1].lstrip("/"), "v": inherited(w.xref, "V"), "opt": inherited(w.xref, "Opt")})
 tags = []  # structure elements: role, /T, children by /T, in file order
 for x in range(1, d.xref_length()):

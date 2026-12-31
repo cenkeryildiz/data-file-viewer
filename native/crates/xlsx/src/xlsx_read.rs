@@ -301,8 +301,8 @@ pub(crate) fn ref_text(r: &quick_xml::events::BytesRef<'_>) -> String {
     }
 }
 
-fn local(e: &BytesStart<'_>) -> Vec<u8> {
-    e.local_name().as_ref().to_vec()
+fn local<'a>(e: &'a BytesStart<'_>) -> &'a [u8] {
+    e.local_name().into_inner()
 }
 
 /* ----------------------------------------------------------------------- package */
@@ -675,7 +675,7 @@ impl Package {
         let mut seen = false;
         loop {
             match reader.read_event_into(&mut buf) {
-                Ok(Event::Start(e) | Event::Empty(e)) => match local(&e).as_slice() {
+                Ok(Event::Start(e) | Event::Empty(e)) => match local(&e) {
                     // The declaration sits in the head of the part; the TypeScript only looks in
                     // the first 256 KiB, after which it measures instead.
                     b"dimension" if reader.buffer_position() <= 256 * 1024 + 512 => {
@@ -727,7 +727,7 @@ impl Package {
         let mut cur = String::new();
         loop {
             match reader.read_event_into(&mut buf) {
-                Ok(Event::Start(e)) => match local(&e).as_slice() {
+                Ok(Event::Start(e)) => match local(&e) {
                     b"si" => {
                         in_si = true;
                         cur.clear();
@@ -803,7 +803,7 @@ impl Package {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Start(e)) if local(&e) == b"cellXfs" => in_cell_xfs = true,
                 Ok(Event::End(e)) if e.local_name().as_ref() == b"cellXfs" => in_cell_xfs = false,
-                Ok(Event::Start(e) | Event::Empty(e)) => match local(&e).as_slice() {
+                Ok(Event::Start(e) | Event::Empty(e)) => match local(&e) {
                     b"numFmt" => {
                         if let (Some(id), Some(code)) = (
                             attr(&e, "numFmtId").and_then(|v| v.parse().ok()),
@@ -869,6 +869,7 @@ impl Package {
             cells: BTreeMap::new(),
             merges: Vec::new(),
             declared: None,
+            has_table_parts: false,
         };
         // Current cell state.
         struct Pending {
@@ -898,7 +899,7 @@ impl Package {
                     let (Event::Start(e) | Event::Empty(e)) = ev else {
                         unreachable!()
                     };
-                    match local(&e).as_slice() {
+                    match local(&e) {
                         b"dimension" => {
                             out.declared = attr(&e, "ref").and_then(|r| parse_dimension(&r));
                         }
@@ -950,6 +951,7 @@ impl Package {
                         b"is" if cur.is_some() && !empty => in_is = true,
                         b"rPh" if !empty => in_ph = true,
                         b"t" if in_is && !in_ph && !empty => into = In::T,
+                        b"tablePart" => out.has_table_parts = true,
                         b"mergeCell" => {
                             if let Some(r) = attr(&e, "ref").and_then(|r| parse_range(&r)) {
                                 out.merges.push(r);
@@ -1120,6 +1122,8 @@ pub struct Sheet {
     pub merges: Vec<CellRange>,
     /// The `<dimension>` as declared (an upper bound), if any.
     pub declared: Option<SheetDimension>,
+    /// The part names declared tables, so `declared_tables` is worth its second read.
+    pub has_table_parts: bool,
 }
 
 impl Sheet {

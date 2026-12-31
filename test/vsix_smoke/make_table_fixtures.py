@@ -1,7 +1,9 @@
 import sys, sqlite3, os
 import pandas as pd, pyarrow as pa, pyarrow.ipc as ipc, pyarrow.parquet as pq, duckdb
 d = sys.argv[1]; os.makedirs(d, exist_ok=True)
-df = pd.DataFrame({'id': [1, 2, 3], 'name': ['alpha', 'beta', 'gamma'], 'score': [10.5, 20.25, 30.0]})
+n = int(os.environ.get('DFV_FIXTURE_ROWS', 3))  # tables.mjs asks for enough rows to have a last page
+df = pd.DataFrame({'id': range(1, n + 1), 'name': ['alpha', 'beta', 'gamma', *[f'row {i}' for i in range(4, n)], *['omega'] * (n > 3)],
+                   'score': [10.5, 20.25, 30.0, *[i + 0.25 for i in range(4, n + 1)]]})
 t = pa.Table.from_pandas(df)
 pq.write_table(t, f'{d}/sample.parquet')
 df.to_excel(f'{d}/sample.xlsx', index=False)
@@ -129,3 +131,30 @@ if len(sys.argv) > 2:  # phase1.mjs: sys.argv[2] is the synthetic password of lo
     pq.write_table(ct, f'{d}/calc.parquet'); ft.write_feather(ct, f'{d}/calc.feather', compression='uncompressed')
     for n, new in (('calc.arrow', ipc.new_file), ('calc.arrows', ipc.new_stream)):
         with new(f'{d}/{n}', ct.schema) as w: w.write_table(ct)
+    # DR-14: values that a rewrite can silently coerce; row 2 is the one edited.
+    from decimal import Decimal as D
+    nan, inf = float('nan'), float('inf')
+    typed = pa.table({'id': pa.array([1, 2, 3], pa.int64()), 'name': ['alpha', 'beta', 'gamma'],
+        'whole': pa.array([-0.0, 2.0, 3.0], pa.float64()), 'special': pa.array([inf, nan, -inf], pa.float64()),
+        'single': pa.array([1.5, 2.0, None], pa.float32()),
+        'dec': pa.array([D('-0.000001'), D('99999999999999999999999999999999.123456'), None], pa.decimal128(38, 6)),
+        'big': pa.array([-2**63, 2**53 + 1, 2**63 - 1], pa.int64()), 'ubig': pa.array([0, 2**64 - 1, None], pa.uint64()),
+        'empty': pa.array([1, None, 3], pa.int32()), 'day': pa.array([0, None, 20000], pa.date32())})
+    pq.write_table(typed, f'{d}/typed.parquet'); ft.write_feather(typed, f'{d}/typed.feather', compression='uncompressed')
+    for n, new in (('typed.arrow', ipc.new_file), ('typed.arrows', ipc.new_stream)):
+        with new(f'{d}/{n}', typed.schema) as w: w.write_table(typed)
+    # DR-15: dates, a formula, a validation rule and a hidden sheet.
+    from datetime import date
+    wb = xlsxwriter.Workbook(f'{d}/dated.xlsx'); ws = wb.add_worksheet('Data'); day = wb.add_format({'num_format': 'yyyy-mm-dd'})
+    ws.add_table('A1:C4', {'name': 'DatesTbl', 'columns': [{'header': h} for h in ('id', 'name', 'when')]})
+    for r, (n, when) in enumerate((('alpha', date(2026, 1, 15)), ('beta', date(2026, 2, 28)), ('gamma', date(2026, 3, 31))), 1):
+        ws.write_number(r, 0, r); ws.write_string(r, 1, n); ws.write_datetime(r, 2, when, day)
+    ws.write_formula('E2', '=SUM(A2:A4)+Hidden!A1', None, 106)
+    ws.data_validation('A2:A4', {'validate': 'decimal', 'criteria': 'between', 'minimum': 0, 'maximum': 50})
+    hidden = wb.add_worksheet('Hidden'); hidden.write('A1', 100); hidden.write_formula('B1', '=A1*2', None, 200); hidden.hide(); wb.close()
+    # DR-16: the reference values are repeated in r_readback.R.
+    ref = pa.table({'id': pa.array([1, 2, 3], pa.int32()), 'name': ['alpha', 'beta', 'gamma'],
+        'day': pa.array([date(2026, 1, 15), None, date(2026, 3, 31)], pa.date32()), 'score': pa.array([10.5, 20.25, None], pa.float64())})
+    pq.write_table(ref, f'{d}/r.parquet')
+    c = duckdb.connect(); c.register('ref', ref); c.execute(f"attach '{d}/r.duckdb' as o (storage_version 'v1.4.0')")
+    c.execute('create table o.items as select * from ref'); c.close()

@@ -57,6 +57,12 @@ def inspect(page):
     words = page.get_text("words", sort=True)
     shown = {w[4]: [c.x / page.rect.width, c.y / page.rect.height]
              for w in words for c in [(pymupdf.Rect(w[:4]) * page.rotation_matrix).tl * 0.5 + (pymupdf.Rect(w[:4]) * page.rotation_matrix).br * 0.5]}
+    def on_screen(rect):  # normalised to the displayed page
+        r = pymupdf.Rect(rect) * page.rotation_matrix
+        return [r.x0 / page.rect.width, r.y0 / page.rect.height, r.x1 / page.rect.width, r.y1 / page.rect.height]
+    shown_box = {w[4]: on_screen(w[:4]) for w in words}
+    row_box = [on_screen(line["bbox"]) for block in page.get_text("dict")["blocks"] for line in block.get("lines", [])
+               if "".join(s["text"] for s in line["spans"]).startswith("Quarterly")]
     rows = [[*(round(v, 2) for v in (*line["spans"][0]["origin"], *line["dir"])), "".join(s["text"] for s in line["spans"]).strip()]
             for block in page.get_text("dict")["blocks"] for line in block.get("lines", [])]
     rest = pymupdf.Pixmap(pixels, 0)
@@ -74,7 +80,7 @@ def inspect(page):
                    "".join(s["text"] for s in line["spans"]).strip()]
                   for block in page.get_text("dict")["blocks"] for line in block.get("lines", []))
     links = [[[round(v, 2) for v in link["from"]], link.get("uri")] for link in page.get_links()]
-    return dict(ends=ends, links=links, actual=actual_texts(page.read_contents()), tag_boxes=tag_boxes(page.parent), shown=shown, rows=sorted(rows, key=lambda row: row[1]), rest=digest(rest.samples), clips=clips, boxes=boxes,
+    return dict(ends=ends, links=links, actual=actual_texts(page.read_contents()), tag_boxes=tag_boxes(page.parent), shown=shown, shown_box=shown_box, row_box=row_box, size=[page.rect.width, page.rect.height], rows=sorted(rows, key=lambda row: row[1]), rest=digest(rest.samples), clips=clips, boxes=boxes,
                 lines=sorted(lines), glyphs=glyphs, words=words,
                 graphics=graphics, images=images, raster=digest(pixels.samples), outside=digest(outside.samples),
                 fonts=[[f[3], bool(f[0] and page.parent.extract_font(f[0])[3])] for f in page.get_fonts(full=True)])

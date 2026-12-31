@@ -128,6 +128,22 @@ fn csv_no_match_and_ambiguous_rows_never_publish() {
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 #[test]
+fn a_read_only_file_is_refused_and_keeps_its_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rows.csv");
+    let original = b"id,name\n1,alpha\n";
+    std::fs::write(&path, original).unwrap();
+    let mut t = Tables::default();
+    let s = open(&mut t, &path);
+    call(&mut t, "setSafeMode", json!({"session":s,"enabled":false,"expected_revision":"1"})).unwrap();
+    // the mode is read at save time, so a file protected after opening is refused too
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let error = call(&mut t, "updateCell", edit(&s, &id(), "1")).unwrap_err();
+    assert_eq!((error.code, error.mutation_outcome), (READ_ONLY, Some("not-published")));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+#[test]
 fn sqlite_backup_contains_committed_wal_rows_without_changing_source() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rows.sqlite");

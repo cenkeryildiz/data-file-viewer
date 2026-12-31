@@ -130,6 +130,12 @@ with pymupdf.open(sys.argv[1]) as doc:
         if any(f.lower() in (o.encode("latin-1", "replace") + data).lower() for f in FORMS):
             held.append(o[:80])
     raw = open(sys.argv[1], "rb").read()
+    # the rendered page and the first picture's own samples, for the fixtures that have a picture
+    picture = {}
+    if page.get_images():
+        image = pymupdf.Pixmap(doc, page.get_images()[0][0])
+        render = page.get_pixmap()
+        picture = dict(render=render.samples.hex(), image=image.samples.hex(), image_size=[image.width, image.height, image.n])
     print(json.dumps([dict(text=page.get_text(), tags=sorted(tags), owned=elements, consistent=consistent, lines=lines, held=held, raw=any(f in raw for f in FORMS),
                            notes=[a.type[1] for a in page.annots()], links=len(page.get_links()),
-                           structure=doc.xref_get_key(doc.pdf_catalog(), "StructTreeRoot")[0] == "xref")]))
+                           structure=doc.xref_get_key(doc.pdf_catalog(), "StructTreeRoot")[0] == "xref", **picture)]))

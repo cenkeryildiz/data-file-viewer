@@ -116,7 +116,10 @@ pub fn success(id: &str, result: Value) -> Value {
     success_for(id, result, PROTOCOL)
 }
 pub fn success_for(id: &str, result: Value, protocol: &str) -> Value {
-    json!({"protocol": protocol, "version": VERSION, "kind": "response", "id": id, "ok": true, "result": result})
+    // `json!` would copy the whole result; move it in instead.
+    let mut frame = json!({"protocol": protocol, "version": VERSION, "kind": "response", "id": id, "ok": true, "result": null});
+    frame["result"] = result;
+    frame
 }
 
 pub fn failure(id: &str, error: &ErrorBody) -> Value {

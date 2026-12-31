@@ -310,6 +310,13 @@ unicode = cmap("Rtl", "1 begincodespacerange <00> <FF> endcodespacerange",
                "7 beginbfchar <61> <0061> <62> <0062> <63> <0063> <20> <0020> <78> <05D0> <79> <05D1> <7A> <05D2> endbfchar")
 document("rtl.pdf", [text(20, 250, "abc zyx")], font=FONT[:-2] + "/ToUnicode 5 0 R >>", more=[stream("", unicode)])
 
+# ---------------------------------------------------------------- DR-28: words over a picture, one pixel per point
+# the picture covers x 20 to 180, y 80 to 120 from the top; no pixel of it is near black
+scan = bytes(v for y in range(40) for x in range(160) for v in (90 + x, 200, 120 + y))
+document("scan.pdf", [text(20, 250, "above stays") + "q 160 0 0 40 20 180 cm /Im1 Do Q\n" + text(20, 196, "Zebrafish kept") + text(20, 140, "below stays")],
+         resources="/XObject << /Im1 5 0 R >>",
+         more=[stream("/Type /XObject /Subtype /Image /Width 160 /Height 40 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", zlib.compress(scan))])
+
 # ---------------------------------------------------------------- P13-3, P14-1: a tagged page with an untagged line, a tagged link,
 # and a word that also stands in the tags, a tagged note, an editor's record and a drawing program's private data
 SECRET = "Zebrafish"

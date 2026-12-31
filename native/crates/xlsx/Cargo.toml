@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 zip = { version = "=3.0.0", default-features = false, features = ["deflate"] }
 quick-xml = "=0.41.0"
+memchr = "=2.8.4"
 sha2 = "=0.11.3"
 
 [dev-dependencies]

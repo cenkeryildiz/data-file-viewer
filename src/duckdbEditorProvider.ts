@@ -19,6 +19,7 @@ import type { ResultWindow } from './resultWindow';
 import { referenceBackend, referenceBackendFor } from './backend/reference';
 import { DatasetSession } from './backend/session';
 import { QUERY_LIMITS, QueryPolicyError, queryLimitsFrom } from './queryPolicy';
+import { NativeError } from './backend/nativeWorker';
 import { queryDiagnostic } from './queryDiagnostics';
 import { validateQueryMessage } from './queryMessages';
 import type { QueryTarget } from './queryCatalog';
@@ -433,10 +434,11 @@ async function acquireFileLock(path: string): Promise<() => void> {
     }
 
     if (!stale) {
-      throw new Error(
+      // Fixed text, so it may reach the user as written.
+      throw new QueryPolicyError(
         `${basename(
           path
-        )} is already open in another VS Code window — this file type has no native lock, so a second window could silently overwrite edits from the first. Close the other window first.`
+        )} is already open in another tab or VS Code window — this file type has no native lock, so a second one could silently overwrite edits from the first. Close the other one first.`
       );
     }
     releaseFileLockSync(lockPath);
@@ -533,6 +535,10 @@ export class DuckDBDocument implements vscode.CustomDocument {
 
   // Live-refresh state.
   liveRefreshEnabled = false;
+  /** Bumped by every Live on/off request; a start that is no longer the newest must not install its scheduler. */
+  liveRequest = 0;
+  /** Whether the table list last sent to the view was built with the sibling attached. */
+  listedWithSibling: boolean | undefined;
   liveRefreshIntervalMs = 2000;
   liveRefreshController: LiveRefreshController | undefined;
   lastFileStats: Map<string, FileStat> | undefined;
@@ -540,13 +546,15 @@ export class DuckDBDocument implements vscode.CustomDocument {
   lastResultHash: string | undefined;
   /** Source stats taken just before Live last opened the reader. */
   liveReaderStats: Map<string, FileStat> | undefined;
+  lastLiveCombinedTable: string | undefined;
 
   /**
    * The query Live refreshes from now on. The screen no longer shows the last
    * tick's rows, so the next tick must not call identical rows "unchanged".
    */
-  setLiveQuery(sql: string, sheetPreview: string | undefined, sheetPreviewSeq: number | undefined): void {
+  setLiveQuery(sql: string | undefined, sheetPreview: string | undefined, sheetPreviewSeq: number | undefined, combinedTable?: string): void {
     this.lastSql = sql;
+    this.lastLiveCombinedTable = combinedTable;
     this.lastSheetPreview = sheetPreview;
     this.lastSheetPreviewSeq = sheetPreview !== undefined ? sheetPreviewSeq : undefined;
     this.lastResultRowCount = undefined;
@@ -640,7 +648,8 @@ export class DuckDBDocument implements vscode.CustomDocument {
     // convention to pair them off by.
     if (this.forceKind === 'kdb') return undefined;
     const now = Date.now();
-    if (now - this.siblingPathCheckedAt >= DuckDBDocument.SIBLING_RECHECK_MS) {
+    // An absent or deleted sibling is looked for every time: that costs one existsSync per candidate.
+    if (!this.siblingPathCache || !existsSync(this.siblingPathCache) || now - this.siblingPathCheckedAt >= DuckDBDocument.SIBLING_RECHECK_MS) {
       this.siblingPathCache = resolveSiblingPath(this.uri.fsPath);
       this.siblingPathCheckedAt = now;
     }
@@ -705,6 +714,7 @@ export class DuckDBDocument implements vscode.CustomDocument {
       }
     }
 
+    this.listedWithSibling = this.file.hasSibling();
     this.tablesCache = [...ownTables, ...combinedNames];
     return this.tablesCache;
   }
@@ -750,7 +760,25 @@ async function reconnectDocument(document: DuckDBDocument, forceReadOnly: boolea
   }
 }
 
-async function runLiveTick(document: DuckDBDocument, webview: vscode.Webview, generation: number): Promise<void> {
+async function refreshLiveReaderIfChanged(document: DuckDBDocument): Promise<void> {
+  const stats = await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()));
+  if (!statsChanged(document.liveReaderStats, stats)) return;
+  await reconnectDocument(document, true);
+  document.liveReaderStats = stats;
+}
+
+async function postTables(document: DuckDBDocument, webview: vscode.Webview, isCurrent: () => boolean): Promise<void> {
+  const tables = await document.getTables();
+  if (!isCurrent()) return;
+  webview.postMessage({
+    command: 'tables',
+    tables,
+    combinedTableNames: [...document.combinedQueryMap.values()].map((table) => `${table}_combined`),
+    previewFirst: false,
+  });
+}
+
+async function runLiveTick(document: DuckDBDocument, webview: vscode.Webview, generation: number): Promise<void | false> {
   const label = basename(document.uri.fsPath);
   const queryOwner = document.activeQueryRequest;
   // A tick abandoned at its deadline can still settle later. Nothing it
@@ -767,31 +795,33 @@ async function runLiveTick(document: DuckDBDocument, webview: vscode.Webview, ge
     if (isCurrent()) {
       webview.postMessage({ command: 'liveTick', lastUpdatedMs: Date.now(), unchanged: true });
     }
-    return;
+    return false;
   }
 
   const outcome = await document.tryRunExclusive(async () => {
+    const combinedTable = document.lastLiveCombinedTable
+      ?? (document.lastSql === undefined ? undefined : document.combinedQueryMap.get(document.lastSql));
     await reconnectDocument(document, true);
     document.liveReaderStats = stats;
     // A replaced source can drop the selected sheet. Tell the view before
     // anything else, so it never keeps that sheet selected or editable.
-    if (!document.disposed && document.clearVanishedWorksheet()) {
-      const tables = await document.getTables();
-      if (isCurrent()) {
-        webview.postMessage({
-          command: 'tables',
-          tables,
-          combinedTableNames: [...document.combinedQueryMap.values()].map((table) => `${table}_combined`),
-          previewFirst: false,
-        });
-      }
+    // A sibling that appeared or went away changes the combined views.
+    if (!document.disposed && (document.clearVanishedWorksheet() || document.listedWithSibling !== document.file.hasSibling())) {
+      await postTables(document, webview, isCurrent);
     }
     // dispose() can fire while the reconnect is in flight, in which case
     // reconnectDocument deliberately declines to install the new connection —
     // leaving document.file as the one dispose() just closed. Querying that is
     // a use-after-close in native code, not a catchable error.
-    const sql = document.lastSql;
-    if (document.disposed || !sql) return undefined;
+    let sql = document.lastSql;
+    if (document.disposed) return undefined;
+    // The replacement reader must register the synthesized query before it can read the sibling.
+    if (combinedTable !== undefined) {
+      ({ sql } = await document.file.buildCombinedQuery(combinedTable));
+      document.combinedQueryMap.set(sql, combinedTable);
+      document.lastSql = sql;
+    }
+    if (!sql) return undefined;
     // Same cap as the manual run that produced lastSql, so a live tick can't
     // quietly return a different number of rows than the view it's refreshing.
     // What the rows describe is captured with the query, under the lock: a
@@ -899,6 +929,8 @@ async function startLiveRefresh(
   requestedIntervalMs: number | undefined
 ): Promise<void> {
   const label = basename(document.uri.fsPath);
+  const request = ++document.liveRequest;
+  const isCurrent = () => !document.disposed && request === document.liveRequest;
 
   let suggestedSeconds: number | null = null;
   if (document.lastQueriedBaseTable) {
@@ -910,6 +942,7 @@ async function startLiveRefresh(
       document.pollCadenceCacheTable = table;
     }
     suggestedSeconds = document.pollCadenceCache ?? null;
+    if (!isCurrent()) return;
   }
 
   const intervalMs = clampIntervalMs(requestedIntervalMs ?? (suggestedSeconds ? suggestedSeconds * 1000 : undefined));
@@ -927,8 +960,9 @@ async function startLiveRefresh(
     const stats = await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()));
     await reconnectDocument(document, true);
     document.liveReaderStats = stats;
+    if (isCurrent() && document.listedWithSibling !== document.file.hasSibling()) await postTables(document, webview, isCurrent);
   });
-  if (document.disposed) return;
+  if (!isCurrent()) return;
 
   document.liveRefreshController?.dispose();
   const controller = new LiveRefreshController(intervalMs, {
@@ -944,7 +978,7 @@ async function startLiveRefresh(
         // The connection may already be closed/swapped; nothing to interrupt.
       }
     },
-    onStatus: (status) => postLiveStatus(webview, status),
+    onStatus: (status) => postLiveStatus(document, webview, status),
     onLog: () => logLive('scheduler event'),
   });
   document.liveRefreshController = controller;
@@ -968,17 +1002,19 @@ async function startLiveRefresh(
   controller.start(watchPathsFor(document.uri.fsPath, document.getSiblingPath()));
 }
 
-function postLiveStatus(webview: vscode.Webview, status: LiveStatus): void {
+function postLiveStatus(document: DuckDBDocument, webview: vscode.Webview, status: LiveStatus): void {
   webview.postMessage({
     command: 'liveStatus',
     stale: status.stale,
     failureCount: status.failureCount,
     lastError: status.lastError ? queryDiagnostic(new Error(status.lastError)).message : undefined,
     lastSuccessMs: status.lastSuccessMs,
+    hasSource: document.file.hasSibling(),
   });
 }
 
 async function stopLiveRefresh(document: DuckDBDocument, webview: vscode.Webview): Promise<void> {
+  const request = ++document.liveRequest;
   document.liveRefreshEnabled = false;
   document.liveRefreshController?.dispose();
   document.liveRefreshController = undefined;
@@ -993,7 +1029,7 @@ async function stopLiveRefresh(document: DuckDBDocument, webview: vscode.Webview
     restoredWritable = false;
     logLive('reconnect failed');
   }
-  if (document.disposed) return;
+  if (document.disposed || request !== document.liveRequest) return; // Live was switched on again meanwhile
 
   webview.postMessage({
     command: 'liveRefreshStopped',
@@ -1129,7 +1165,11 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       );
     } catch (err) {
       releaseLock?.();
-      const message = queryDiagnostic(err).message;
+      // No query ran yet, so the advice to check its columns would mislead.
+      const unreadable = err instanceof NativeError && ['query_failed', 'malformed_value', 'unsupported'].includes(err.code);
+      const message = unreadable
+        ? `${basename(uri.fsPath)} could not be opened. The file may be empty or damaged, may not be in the format its extension says, or may use a feature the viewer cannot read.`
+        : queryDiagnostic(err).message;
       vscode.window.showErrorMessage(message);
       throw err;
     }
@@ -1511,7 +1551,8 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
 
       if (message.command === 'toggleLiveRefresh') {
         if (message.enabled) {
-          if (!document.lastSql || !looksReadOnly(document.lastSql)) {
+          // After a failed combined selection there is no SQL yet; the tick builds it from the table.
+          if (document.lastLiveCombinedTable === undefined && (!document.lastSql || !looksReadOnly(document.lastSql))) {
             webview.postMessage({
               command: 'liveRefreshRejected',
               reason: 'Live requires a read-only query — run a SELECT first.',
@@ -1545,12 +1586,22 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       if (message.command === 'runCombinedQuery') {
         try {
           const { sql, timeColumn, result } = await document.runExclusive(async () => {
-            const built = await document.file.buildCombinedQuery(message.table);
-            document.setLiveQuery(built.sql, undefined, undefined);
-            document.lastQueriedBaseTable = message.table;
-            document.combinedQueryMap.set(built.sql, message.table);
-            document.statsCache.clear();
-            return { ...built, result: await document.file.runQuery(built.sql, getMaxResultRows()) };
+            try {
+              if (document.liveRefreshEnabled) await refreshLiveReaderIfChanged(document);
+              const built = await document.file.buildCombinedQuery(message.table);
+              document.setLiveQuery(built.sql, undefined, undefined, message.table);
+              document.lastQueriedBaseTable = message.table;
+              document.combinedQueryMap.set(built.sql, message.table);
+              document.statsCache.clear();
+              return { ...built, result: await document.file.runQuery(built.sql, getMaxResultRows()) };
+            } catch (error) {
+              if (document.liveRefreshEnabled && !superseded()) {
+                // A concurrent checkpoint can invalidate the reader before the SQL is built.
+                document.setLiveQuery(undefined, undefined, undefined, message.table);
+                document.lastFileStats = undefined;
+              }
+              throw error;
+            }
           }, superseded);
           // Never editable — a UNION/subquery, not a plain single-table
           // SELECT, independent of Live state (checkEditableSelect's own
@@ -1676,15 +1727,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
                 ? previewSheet
                 : undefined;
             const livePreview = document.liveRefreshEnabled && previewSheet !== undefined;
-            if (livePreview) {
-              // A writer may have replaced the source since Live last opened
-              // the reader; the old reader would refuse this preview.
-              const stats = await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()));
-              if (statsChanged(document.liveReaderStats, stats)) {
-                await reconnectDocument(document, true);
-                document.liveReaderStats = stats;
-              }
-            }
+            if (livePreview) await refreshLiveReaderIfChanged(document);
             const executionSeq = ++document.executionSeq;
             const rangeStats = await statAll(watchPathsFor(document.uri.fsPath, document.getSiblingPath()));
             let queryResult: Awaited<ReturnType<typeof document.file.runQuery>> & { window?: ResultWindow };
@@ -2266,6 +2309,7 @@ export class DuckDBEditorProvider implements vscode.CustomReadonlyEditorProvider
       // The panel going away is the end of anyone being able to see a tick's
       // result, so stop scheduling them. Document disposal usually follows
       // immediately, but nothing guarantees it happens first.
+      document.liveRequest++;
       document.liveRefreshController?.dispose();
       document.liveRefreshController = undefined;
       document.liveRefreshEnabled = false;

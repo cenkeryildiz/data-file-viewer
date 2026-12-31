@@ -56,12 +56,14 @@ pub(crate) fn normalised(column: &str, locale: NumberLocale) -> String {
 fn double_fidelity(column: &str, locale: NumberLocale) -> String {
     let (col, n) = (quote_ident(column), normalised(column, locale));
     let value = format!("try_cast({n} as double)");
+    // Its own CASE branch, not `and`: DuckDB evaluates both sides of an `and` for every row.
     let nonzero = format!("regexp_matches(split_part(lower({n}), 'e', 1), '[1-9]')");
     format!(
         "count(*) filter (where case when {col} is null then false \
          when regexp_full_match({n}, '[+-]?[0-9]+') \
          then try_cast({value} as hugeint)::varchar is distinct from {n} \
-         else coalesce(not isfinite({value}), true) or ({value} = 0 and {nonzero}) end)"
+         when coalesce(not isfinite({value}), true) then true \
+         when {value} = 0 then {nonzero} else false end)"
     )
 }
 

@@ -196,6 +196,13 @@ fn workbook_routes_preserve_logical_rows_physical_targets_and_source_bytes() {
     let bad = d.path("malformed.xlsx");
     std::fs::write(&bad, b"not a workbook").unwrap();
     assert!(open(&mut tables, json!({"path":bad})).is_err());
+    // A damaged workbook is not reported as one that is too large.
+    for name in ["malformed.ods", "malformed.xlsb"] {
+        let bad = d.path(name);
+        std::fs::write(&bad, b"not a workbook").unwrap();
+        let refused = open(&mut tables, json!({"path":bad})).unwrap_err();
+        assert_ne!(refused.code, dfv_table_protocol::errors::RESOURCE_LIMIT, "{name}");
+    }
 }
 
 #[test]
@@ -655,6 +662,85 @@ fn a_sqlite_sibling_wal_change_invalidates_the_loaded_pair() {
         .code,
         STALE_SOURCE
     );
+}
+
+#[test]
+fn a_checkpointed_sqlite_main_can_open_and_identifies_the_hot_rows() {
+    let d = Dir::new();
+    let (cold, _) = duck_pair(&d);
+    let hot = d.path("rows.sqlite");
+    sqlite(&hot, "pragma journal_mode=WAL; create table t(Datetime text, v integer);
+                   insert into t values ('2024-01-03 00:00:00', 3);");
+    assert!(!d.path("rows.sqlite-wal").exists());
+
+    let mut t = Tables::default();
+    let opened = open(&mut t, json!({"path": hot, "sibling_path": cold})).unwrap();
+    assert_eq!(opened["has_sibling"], true);
+    let id = opened["session"].as_str().unwrap();
+    let built = call(&mut t, "buildCombinedQuery", json!({"session": id, "table": "t"})).unwrap();
+    let page = call(&mut t, "runQuery", json!({"session": id, "sql": built["sql"]})).unwrap();
+    let flags: Vec<_> = page["rows"].as_array().unwrap().iter()
+        .map(|row| row[2].as_bool().unwrap()).collect();
+    assert_eq!(flags, [false, false, true]);
+
+    let writer = rusqlite::Connection::open(hot).unwrap();
+    writer.execute("update t set v = 4", []).unwrap();
+    assert_eq!(call(&mut t, "runQuery", json!({"session": id, "sql": built["sql"]}))
+        .unwrap_err().code, STALE_SOURCE);
+}
+
+#[test]
+fn a_wal_sqlite_sibling_reads_commits_with_the_writer_open_and_after_its_checkpoint() {
+    let d = Dir::new();
+    let (cold, _) = duck_pair(&d);
+    let (hot, wal) = (d.path("rows.sqlite"), d.path("rows.sqlite-wal"));
+    sqlite(&hot, "pragma journal_mode=WAL; create table t(Datetime text, v integer);
+                   insert into t values ('2024-01-03 00:00:00', 3);");
+
+    // (v, is_hot) of the combined view, oldest first; v as text so the integer encoding does not matter
+    fn rows(t: &mut Tables, cold: &Path, hot: &Path) -> (String, Vec<(String, bool)>) {
+        let opened = open(t, json!({"path": cold, "sibling_path": hot})).unwrap();
+        assert_eq!(opened["has_sibling"], true);
+        let id = opened["session"].as_str().unwrap().to_owned();
+        let built = call(t, "buildCombinedQuery", json!({"session": id, "table": "t"})).unwrap();
+        let page = call(t, "runQuery", json!({"session": id, "sql": built["sql"]})).unwrap();
+        let rows = page["rows"].as_array().unwrap().iter().map(|r| {
+            let v = r[1].get("v").unwrap_or(&r[1]);
+            (v.as_str().map_or_else(|| v.to_string(), str::to_owned), r[2].as_bool().unwrap())
+        });
+        (id, rows.collect())
+    }
+    let expect = |last: &str| vec![("1".to_owned(), false), ("2".to_owned(), false), (last.to_owned(), true)];
+    let mut t = Tables::default();
+
+    // a clean WAL database on first open: no journal file, and reading leaves the source as it was
+    assert!(!wal.exists());
+    let before = std::fs::read(&hot).unwrap();
+    let (id, got) = rows(&mut t, &cold, &hot);
+    assert_eq!(got, expect("3"));
+    assert_eq!(std::fs::read(&hot).unwrap(), before);
+    assert!(std::fs::metadata(&wal).map_or(0, |m| m.len()) == 0);
+    call(&mut t, "close", json!({"session": id})).unwrap();
+
+    // the writer stays open: its commit lives only in the WAL
+    let writer = rusqlite::Connection::open(&hot).unwrap();
+    writer.execute("update t set v = 4", []).unwrap();
+    assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+    let (id, got) = rows(&mut t, &cold, &hot);
+    assert_eq!(got, expect("4"));
+
+    // closing and checkpointing stales the loaded pair; a new one reads the same commit
+    drop(writer);
+    rusqlite::Connection::open(&hot)
+        .unwrap()
+        .execute_batch("pragma wal_checkpoint(truncate)")
+        .unwrap();
+    assert_eq!(
+        call(&mut t, "listSiblingTables", json!({"session": id})).unwrap_err().code,
+        STALE_SOURCE
+    );
+    call(&mut t, "close", json!({"session": id})).unwrap();
+    assert_eq!(rows(&mut t, &cold, &hot).1, expect("4"));
 }
 
 #[test]

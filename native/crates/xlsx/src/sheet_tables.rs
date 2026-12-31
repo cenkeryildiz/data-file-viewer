@@ -204,7 +204,8 @@ pub fn locate_edit_cell(table: &SheetTable, slot: usize, column: &str) -> Option
 pub fn is_blank(v: &Cell) -> bool {
     match v {
         Cell::Null => true,
-        _ => js_trim(&js_string(v)).is_empty(),
+        Cell::Str(s) => is_blank_text(s),
+        Cell::Num(_) | Cell::Bool(_) => false,
     }
 }
 

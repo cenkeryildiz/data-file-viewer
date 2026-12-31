@@ -710,6 +710,7 @@ dependencies = [
 name = "dfv-table-xlsx"
 version = "0.0.0"
 dependencies = [
+ "memchr",
  "quick-xml",
  "serde_json",
  "sha2",

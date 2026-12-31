@@ -21,7 +21,6 @@ static VALID_EU: LazyLock<Regex> = LazyLock::new(|| {
 /// "1.234" / "1,234": one separator, exactly three digits after it. Undecidable in isolation.
 static AMBIGUOUS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[+-]?[0-9]{1,3}[,.][0-9]{3}$").unwrap());
-static PARENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)^\((.*)\)$").unwrap());
 static EN_PATTERNS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
     [
         Regex::new(r"^[+-]?[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?$").unwrap(),
@@ -75,18 +74,16 @@ fn clean(values: &[Option<&str>]) -> Vec<String> {
         .filter(|v| !v.is_empty())
         .collect()
 }
-fn unwrap_parens(value: &str) -> (String, bool) {
-    match PARENS.captures(value) {
-        Some(c) => (c[1].to_owned(), true),
-        None => (value.to_owned(), false),
-    }
-}
 fn parse(value: &str, re: &Regex, normalise: fn(&str) -> String) -> Option<f64> {
-    let (inner, wrapped) = unwrap_parens(js_trim(value));
-    if !re.is_match(&inner) {
+    let value = js_trim(value);
+    let (inner, wrapped) = match value.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
+        Some(inner) => (inner, true),
+        None => (value, false),
+    };
+    if !re.is_match(inner) {
         return None;
     }
-    let n: f64 = normalise(&inner)
+    let n: f64 = normalise(inner)
         .parse()
         .ok()
         .filter(|n: &f64| n.is_finite())?;

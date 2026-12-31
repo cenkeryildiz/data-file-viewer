@@ -153,15 +153,19 @@ pub struct Engine {
     pub deadline: Duration,
     interrupt: Arc<InterruptHandle>,
     stamp: (u64, std::time::SystemTime),
-    /// Other files whose change makes this engine stale (a SQLite `-wal`, the sibling): `None` = absent.
-    pub(crate) extra_stamps: Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>,
+    pub(crate) sibling_stamp: Option<(PathBuf, FileStamp)>,
+    pub(crate) sqlite_wal_stamps: Vec<(PathBuf, Option<FileStamp>)>,
     /// The other half of a hot/cold pair, attached read-only as its own catalog.
     pub sibling: Option<Sibling>,
     /// SQL text from `build_combined_query`: only these may read the sibling catalog (bounded, oldest out).
     pub(crate) combined: std::sync::Mutex<std::collections::VecDeque<String>>,
     /// Tables that exist for querying but are not navigation entries (detected sheet tables).
     pub derived_tables: std::sync::Mutex<HashSet<String>>,
+    functions: std::sync::Mutex<Option<KnownFunctions>>,
 }
+
+/// The function catalog as read while exactly these databases were attached.
+type KnownFunctions = (String, Vec<FunctionRow>);
 
 /// The attached other half of a hot/cold pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +203,31 @@ impl QueryEngine for Bridge<'_> {
     }
 }
 
+/// `Bridge` for an engine's own connection. Reading the function catalog is most of a small query's time,
+/// so it is kept while the attached databases stay the same: files are attached read-only, nothing here
+/// creates a function, and DuckDB numbers every attachment anew, so a re-attached file is read again.
+struct EngineBridge<'a>(&'a Engine);
+impl QueryEngine for EngineBridge<'_> {
+    fn serialize_sql(&mut self, sql: &str) -> Result<Value, PolicyError> {
+        Bridge(&self.0.conn).serialize_sql(sql)
+    }
+    fn function_catalog(&mut self) -> Result<Vec<FunctionRow>, PolicyError> {
+        let attached: String = self
+            .0
+            .conn
+            .query_row(ATTACHED_DATABASES_SQL, [], |r| r.get(0))
+            .map_err(|e| PolicyError::new(Refusal::Engine, e.to_string()))?;
+        let mut known = self.0.functions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, rows)) = known.as_ref().filter(|(at, _)| *at == attached) {
+            return Ok(rows.clone());
+        }
+        let rows = Bridge(&self.0.conn).function_catalog()?;
+        *known = Some((attached, rows.clone()));
+        Ok(rows)
+    }
+}
+const ATTACHED_DATABASES_SQL: &str = "select system.main.string_agg(database_oid::varchar || ':' || database_name, ',' order by database_oid) from system.main.duckdb_databases()";
+
 fn kind_of(path: &Path) -> Result<Kind, Error> {
     match path
         .extension()
@@ -214,13 +243,20 @@ fn kind_of(path: &Path) -> Result<Kind, Error> {
         )),
     }
 }
-pub(crate) fn stamp_of(path: &Path) -> Result<(u64, std::time::SystemTime), Error> {
+pub(crate) type FileStamp = (u64, std::time::SystemTime);
+
+pub(crate) fn stamp_of(path: &Path) -> Result<FileStamp, Error> {
     let meta = std::fs::metadata(path)
         .map_err(|e| Error::Invalid(format!("Could not read \"{}\": {e}", path.display())))?;
     Ok((
         meta.len(),
         meta.modified().map_err(|e| Error::Invalid(e.to_string()))?,
     ))
+}
+
+pub(crate) fn sqlite_wal_stamp(path: &Path) -> Option<FileStamp> {
+    // A read-only SQLite connection may create an empty WAL when none existed.
+    stamp_of(path).ok().filter(|(size, _)| *size > 0)
 }
 
 fn has_duckdb_journal(path: &Path) -> bool {
@@ -320,13 +356,15 @@ impl Engine {
             path,
             catalog: String::new(),
             trusted_views: HashSet::new(),
+            functions: std::sync::Mutex::default(),
             open_warnings: vec![],
             edit_blockers: vec![],
             number_locale: None,
             read_only: true,
             deadline: Duration::from_millis(engine_limits().deadline_ms),
             stamp,
-            extra_stamps: vec![],
+            sibling_stamp: None,
+            sqlite_wal_stamps: vec![],
             sibling: None,
             combined: Default::default(),
             derived_tables: Default::default(),
@@ -423,10 +461,10 @@ impl Engine {
     pub fn check_source(&self) -> Result<(), Error> {
         if (self.kind != Kind::Duckdb || !has_duckdb_journal(&self.path))
             && stamp_of(&self.path).is_ok_and(|stamp| stamp == self.stamp)
-            && self
-                .extra_stamps
-                .iter()
-                .all(|(path, was)| stamp_of(path).ok() == *was)
+            && self.sibling_stamp.as_ref().is_none_or(|(path, was)| {
+                stamp_of(path).is_ok_and(|stamp| stamp == *was)
+            })
+            && self.sqlite_wal_stamps.iter().all(|(path, was)| sqlite_wal_stamp(path) == *was)
         {
             Ok(())
         } else {
@@ -506,7 +544,7 @@ impl Engine {
     /// Parser-backed authorisation of user SQL against the approved relations.
     pub fn assert_read_sql(&self, sql: &str) -> Result<(), Error> {
         let relations = self.approved_relations(self.is_combined(sql))?;
-        let mut bridge = Bridge(&self.conn);
+        let mut bridge = EngineBridge(self);
         dfv_table_policy::ReadSqlPolicy::new(&mut bridge, self.catalog.clone())
             .validate(sql, &relations)?;
         Ok(())

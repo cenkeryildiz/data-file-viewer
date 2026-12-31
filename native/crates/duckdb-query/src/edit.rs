@@ -227,6 +227,25 @@ mod tests {
     }
 
     #[test]
+    fn a_newly_attached_database_that_redefines_a_function_is_noticed() {
+        let path = std::env::temp_dir().join(format!("dfv-functions-{}.duckdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        duckdb::Connection::open(&path).unwrap().execute_batch("create table t (id integer)").unwrap();
+        let e = crate::duckdb::Engine::open(&path).unwrap();
+        let ask = || e.assert_read_sql("select sum(id) from t");
+        ask().unwrap();
+        ask().unwrap();
+        e.conn.execute_batch("attach ':memory:' as other (read_write); create macro other.main.sum(x) as x").unwrap();
+        assert!(ask().is_err(), "sum is no longer only the built-in one");
+        e.conn.execute_batch("detach other").unwrap();
+        ask().unwrap();
+        e.conn.execute_batch("attach ':memory:' as other (read_write); create macro other.main.sum(x) as x").unwrap();
+        assert!(ask().is_err(), "the same name attached again is read again");
+        drop(e);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn a_plain_select_names_its_table() {
         for (sql, table) in [
             ("select * from t", "t"),

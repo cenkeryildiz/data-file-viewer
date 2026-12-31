@@ -2,7 +2,9 @@
 //! A format crate decodes the file; this module loads the decoded rows into the engine's in-memory
 //! catalog *before* the lock-down, so after it the connection can read nothing but that catalog.
 //! `D3.17`: the routes that depend only on the session catalog (tables, siblings, combined, cadence).
-use crate::duckdb::{Engine, Error, Kind, Sibling, quote_ident, quote_literal, stamp_of};
+use crate::duckdb::{
+    Engine, Error, Kind, Sibling, quote_ident, quote_literal, sqlite_wal_stamp, stamp_of,
+};
 use crate::operations::{build_combined_query, poll_cadence, series_frequency};
 use dfv_table_policy::{reader_memory, reader_threads};
 use duckdb::types::Value;
@@ -211,9 +213,9 @@ impl Engine {
             .map_err(|e| Error::Engine(format!("Could not open \"{}\": {e}", path.display())))?;
         if dfv_table_policy::engine_limits().memory_mb == 0 { conn.execute_batch("set memory_limit = '-1'")?; }
         let mut engine = Self::bare(conn, kind, path, stamp);
-        engine.extra_stamps = watch
+        engine.sqlite_wal_stamps = watch
             .iter()
-            .map(|p| (p.clone(), stamp_of(p).ok()))
+            .map(|p| (p.clone(), sqlite_wal_stamp(p)))
             .collect();
         engine.check_source()?;
         let mut loader = Loader::new(&engine.conn, cancel);
@@ -240,9 +242,10 @@ impl Engine {
                 let mut wal = path.as_os_str().to_owned();
                 wal.push("-wal");
                 let wal = PathBuf::from(wal);
-                self.extra_stamps.push((wal.clone(), stamp_of(&wal).ok()));
+                let stamp = sqlite_wal_stamp(&wal);
+                self.sqlite_wal_stamps.push((wal, stamp));
             }
-            self.extra_stamps.push((path.clone(), stamp_of(&path).ok()));
+            self.sibling_stamp = Some((path.clone(), stamp_of(&path)?));
         }
         self.sibling = parts.sibling;
         self.derive_tables(parts.derived);
@@ -349,7 +352,9 @@ impl Engine {
         );
         let main: Vec<&str> = main.iter().map(String::as_str).collect();
         let other: Vec<&str> = other.iter().map(String::as_str).collect();
-        let built = build_combined_query(table, &self.catalog, sibling, &main, &other, limit)?;
+        let built = build_combined_query(
+            table, &self.catalog, sibling, &main, &other, limit, self.kind == Kind::Sqlite,
+        )?;
         self.remember_combined(&built.sql);
         Ok((built.sql, built.time_column))
     }

@@ -150,6 +150,11 @@ html, body {
   white-space: nowrap;
 }
 
+/* Same author-rule override as #unlock-options below: Live hides the Safe Mode box. */
+.toolbar-check[hidden] {
+  display: none;
+}
+
 /* A switch, still a checkbox underneath. */
 .toolbar-check input {
   position: relative;

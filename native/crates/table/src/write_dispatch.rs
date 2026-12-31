@@ -1054,6 +1054,10 @@ fn call_inner(
             json!({"enabled":tables.writes[&id].mode.enabled(),"backup_path":tables.writes[&id].backup.as_ref().map(|b|&b.path)}),
         );
     }
+    // Publishing swaps in a new file, which a read-only mode on the old one would not stop.
+    if std::fs::metadata(&identity.path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(error(READ_ONLY, "The file is read-only; it was not changed."));
+    }
     let mid = mutation_id
         .filter(|v| support::valid_id(v))
         .ok_or_else(|| error(MALFORMED_VALUE, "A save needs a unique mutation id."))?;

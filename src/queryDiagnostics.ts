@@ -62,6 +62,7 @@ export function queryDiagnostic(error: unknown, rawWorksheet = false, dateAxis =
   if (error instanceof NativeError) {
     const typed = nativeDiagnostic(error, dateAxis);
     if (typed) return typed;
+    if (error.code === 'policy_refused' && error.message === 'SQL syntax error.') return { category: 'syntax', message: 'SQL syntax error. Check the spelling, brackets and quotes in the query.' };
     if (error.code === 'runtime_busy' || error.code === 'queue_full') return { category: 'resource', message: 'The document is busy. Wait for its current operation to finish.' };
     if (error.code === 'deadline_exceeded') return { category: 'resource', message: 'The query reached the configured timeout.' };
     if (error.category === 'cancelled') return { category: 'cancelled', message: 'Query cancelled.' };

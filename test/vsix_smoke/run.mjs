@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // VSIX smoke test: installs a VSIX into a disposable VS Code profile and checks it in the real app.
 //
-// Usage (from the repo root):   node test/vsix_smoke/run.mjs <path-to.vsix> [--pdf file.pdf] [--keep]
+// Usage (from the repo root):   node test/vsix_smoke/run.mjs <path-to.vsix> [--pdf file.pdf] [--keep] [--upgrade-from old.vsix]
 //                                    [--require-pdf] [--worker-pattern <regex>]
 // Env: DFV_VSCODE_EXECUTABLE (VS Code binary; macOS app auto-detected), DFV_CODE_CLI (default `code`),
 //      DFV_SMOKE_PDF (same as --pdf), DFV_SMOKE_TIMEOUT_MS (default 90000).
@@ -60,6 +60,7 @@ async function main() {
   const deadline = setTimeout(() => { stop(); console.error('Smoke test exceeded its deadline.'); process.exit(1); }, timeout + 60000);
   try {
     // 1 install
+    if (opt('--upgrade-from')) execFileSync(codeCli(), [...profileArgs, '--install-extension', path.resolve(opt('--upgrade-from')), '--force'], { stdio: 'pipe', timeout: 60000 });
     execFileSync(codeCli(), [...profileArgs, '--install-extension', vsix, '--force'], { stdio: 'pipe', timeout: 60000 });
     const listed = execFileSync(codeCli(), [...profileArgs, '--list-extensions', '--show-versions']).toString();
     assert.ok(listed.toLowerCase().includes(`${extId}@${manifest.version}`.toLowerCase()), `installed ${extId}@${manifest.version}, got: ${listed.trim()}`);

@@ -18,7 +18,7 @@ try {
   console.log(`Release checks for ${name} ${version} (${candidate})`);
 
   const suites = [
-    ['Table readback, large results and worker recovery', 'test/vsix_smoke/phase1.mjs', ['--only', '^(B4 |W |G1 |K |no staging)']],
+    ['Table readback, large results, live refresh and worker recovery', 'test/vsix_smoke/phase1.mjs', ['--only', '^(B4 |W |G1 |K |Live |DR-|no staging)']],
     ['PDF backup and reopen', 'test/vsix_smoke/pdf_backup_reopen.mjs', [vsix]],
     ['PDF geometry', 'test/vsix_smoke/pdf_geometry.mjs', [vsix]],
     ['PDF forms', 'test/vsix_smoke/pdf_forms_bulk.mjs', [vsix]],

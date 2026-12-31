@@ -355,6 +355,9 @@ const compactSql = StateField.define<DecorationSet>({
   provide: field => EditorView.decorations.from(field),
 });
 const sqlLayout = new Compartment();
+// macOS overlay scrollbars swallow clicks on what they cover after a sideways scroll: the whole one-line box, or the last line.
+const collapsedSql = [compactSql, EditorView.theme({ '.cm-scroller': { scrollbarWidth: 'none' } })];
+const expandedSql = EditorView.theme({ '.cm-content': { paddingBottom: '16px' } });
 class SqlLayoutMarker extends GutterMarker {
   constructor(private readonly expanded: boolean) { super(); }
   toDOM(): HTMLElement {
@@ -386,14 +389,14 @@ const sqlLayoutTheme = EditorView.theme({
 const sqlLanguage = new Compartment();
 const editor = new EditorView({
   doc: '',
-  extensions: [basicSetup, sqlLanguage.of(sql()), sqlLayout.of(compactSql), sqlLayoutGutter, sqlLayoutTheme, runKeymap, oneDark, selectionColor, draftListener],
+  extensions: [basicSetup, sqlLanguage.of(sql()), sqlLayout.of(collapsedSql), sqlLayoutGutter, sqlLayoutTheme, runKeymap, oneDark, selectionColor, draftListener],
   parent: sqlEditorEl,
 });
 
 function toggleSqlExpanded(): void {
   const expanded = editor.state.field(compactSql, false) !== undefined;
   if (!expanded) unfoldAll(editor);
-  editor.dispatch({ effects: sqlLayout.reconfigure(expanded ? [] : compactSql) });
+  editor.dispatch({ effects: sqlLayout.reconfigure(expanded ? expandedSql : collapsedSql) });
 }
 
 function setEditorText(text: string): void {

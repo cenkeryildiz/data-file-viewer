@@ -472,14 +472,23 @@ pub(crate) fn prepare_read(
             | "diffQueryAgainstBackup"
     ) {
         let (id, _) = tables.read_session(args)?;
-        prepare_source(
-            &**tables
-                .sources
-                .get(&id)
-                .ok_or_else(|| ErrorBody::new(NOT_OPEN, "No such open table."))?,
-            text(args, "sql")?,
-            control,
-        )?;
+        let source = &**tables
+            .sources
+            .get(&id)
+            .ok_or_else(|| ErrorBody::new(NOT_OPEN, "No such open table."))?;
+        let sql = text(args, "sql")?;
+        // The worksheet on screen is loaded and detected from one parse; loading it as a plain
+        // reference first would parse it again for the detection that follows.
+        if method == "runQuery"
+            && let Some(book) = source.as_any().downcast_ref::<Xlsx>()
+            && args.contains_key("prepare_sheet")
+        {
+            controlled(&book.engine, control, || {
+                book.engine.referenced_query_tables(sql)
+            })?;
+            prepare_selected(tables, &id, args, control)?;
+        }
+        prepare_source(source, sql, control)?;
     } else if method == "getQueryColumns" {
         let (id, _) = tables.read_session(args)?;
         if let Some(book) = tables

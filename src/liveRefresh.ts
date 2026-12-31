@@ -11,8 +11,11 @@ export interface LiveStatus {
 }
 
 export interface LiveRefreshCallbacks {
-  /** Does the actual reconnect+query+post work for one tick. Throwing marks the tick as failed (drives backoff). */
-  onTick: (generation: number) => Promise<void>;
+  /**
+   * Does the actual reconnect+query+post work for one tick. Throwing marks the tick as failed (drives backoff).
+   * `false` means the files had not changed, so the tick cost nothing and the next change need not wait for its spacing.
+   */
+  onTick: (generation: number) => Promise<void | false>;
   /**
    * A tick has overrun its deadline and is being abandoned. The caller's job
    * is to unblock whatever it has in flight (interrupt the query) — the
@@ -296,6 +299,7 @@ export class LiveRefreshController {
     }
     this.running = true;
     this.pendingRequest = false;
+    const previousTickAt = this.lastTickAt;
     this.lastTickAt = this.timers.now();
     const generation = ++this.generation;
 
@@ -303,7 +307,7 @@ export class LiveRefreshController {
     let timeoutHandle: unknown;
     try {
       const timeoutMs = this.tickTimeoutMs();
-      await new Promise<void>((resolve, reject) => {
+      const result = await new Promise<void | false>((resolve, reject) => {
         timeoutHandle = this.timers.setTimeout(() => {
           timedOut = true;
           // Retire this generation the instant it's abandoned, not merely when
@@ -311,7 +315,8 @@ export class LiveRefreshController {
           // settle and post during the backoff window before that happens.
           this.generation++;
           try {
-            this.callbacks.onTimeout();
+            // After dispose the reader belongs to someone else; do not interrupt it.
+            if (!this.disposed) this.callbacks.onTimeout();
           } catch {
             // Interrupting is best-effort; a failure there must not swallow
             // the timeout itself, which is what actually restores scheduling.
@@ -323,6 +328,8 @@ export class LiveRefreshController {
         Promise.resolve(this.callbacks.onTick(generation)).then(resolve, reject);
       });
 
+      // The interval spaces refreshes, not looks: after a quiet spell a commit shows within the debounce.
+      if (result === false) this.lastTickAt = previousTickAt;
       if (this.failureCount > 0) {
         this.callbacks.onLog(`recovered after ${this.failureCount} consecutive failure(s) — clearing backoff`);
       }

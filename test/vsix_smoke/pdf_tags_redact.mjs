@@ -128,5 +128,33 @@ await packagedSmoke(['TAGS', 'REDACT'], 'fixtures/make_p11_p13_fixtures.py', 'pd
       assert.deepEqual(after.held, []); assert.equal(after.raw, false);
       assert.match(after.text, /kept again/);
     });
+    await onDoc('REDACT a word over a picture leaves render, text and picture pixels; what is beside it stays', async (doc, before) => {
+      // the 400x300 page renders one pixel per point; the picture's pixel (x, y) lies at page (x + 20, y + 80)
+      const region = (hex, width, x0, x1, y0, y1) => {
+        const rows = [];
+        for (let y = y0; y < y1; y++) rows.push(hex.slice((y * width + x0) * 6, (y * width + x1) * 6));
+        return rows.join('');
+      };
+      const page = (d, ...box) => region(d.render, 400, ...box), picture = (d, ...box) => region(d.image, 160, ...box);
+      const black = (hex, what) => assert.ok(Buffer.from(hex, 'hex').every(v => v < 16), `${what} is not blacked out`);
+      assert.deepEqual(before.image_size, [160, 40, 3], 'fixture picture');
+      assert.match(before.text, /Zebrafish kept/);
+      await tab('edit'); await selectWord(30, 100);
+      await edited(() => clickTool('#redact-tool'));
+      const after = await exported();
+      assert.ok(!after.text.includes('Zebrafish'), `the word is still extracted: ${after.text}`);
+      for (const rest of ['kept', 'above stays', 'below stays']) assert.ok(after.text.includes(rest), `"${rest}" is gone: ${after.text}`);
+      assert.equal(after.raw, false, 'the word is still in the raw file');
+      // the middle band of the word (the covering box is trimmed to the letters' middle), on the page and inside the picture
+      black(page(after, 22, 72, 99, 101), 'the rendered word');
+      assert.deepEqual(after.image_size, before.image_size, 'the picture changed size');
+      black(picture(after, 2, 52, 19, 21), 'the picture under the word');
+      // to the right of the word (with "kept" on it), and the two other lines
+      for (const [box, what] of [[[78, 180, 80, 120], 'the picture beside the word'], [[0, 400, 35, 65], 'the line above'], [[0, 400, 125, 150], 'the line below']]) {
+        assert.ok(page(after, ...box) === page(before, ...box), `${what} changed in the render`);
+      }
+      assert.ok(picture(after, 58, 160, 0, 40) === picture(before, 58, 160, 0, 40), 'picture pixels beside the word changed');
+      await undoRestores(doc.original, `u${n}.pdf`);
+    }, 'scan.pdf');
   }
 });
