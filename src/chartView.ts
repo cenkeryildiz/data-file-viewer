@@ -29,7 +29,7 @@ import {
 // registers every chart type and component and took a bundle from 468 KB to
 // 1.5 MB. This registers the line chart and the components actually used
 // below, and nothing else.
-import { DETAIL_POINT_LIMIT, countVisiblePoints, zoomBounds, detailStyle, seriesColumns, type ZoomRange } from './chartDetail';
+import { DETAIL_POINT_LIMIT, countVisiblePoints, zoomBounds, wheelZoom, detailStyle, seriesColumns, type ZoomRange } from './chartDetail';
 import * as echarts from 'echarts/core';
 import { LineChart, ScatterChart } from 'echarts/charts';
 import {
@@ -51,8 +51,7 @@ echarts.use([
   GridComponent,
   TooltipComponent,
   LegendComponent,
-  // Inside only -- the slider one draws the strip along the bottom, which is
-  // the thing being removed here. Dragging across the plot replaces it.
+  // Inside only: ECharts' slider thumb shrinks to a few pixels on a deep zoom. See sliderEl.
   DataZoomInsideComponent,
   BrushComponent,
   CanvasRenderer,
@@ -120,7 +119,7 @@ type RangeMessage = Extract<ChartMessage, { command: 'chartRange' }>;
 //   * Moving-average, trend, average, zero, event and crisis overlays are R
 //     script options and are not drawn. Neither are R's optional subtitle and
 //     caption (both off by default): the viewer has no text to put in them.
-//   * A drag under MIN_DRAG_PX is a click (R uses 4px); see below.
+//   * A drag under MIN_DRAG_PX is a click (R uses the same); see below.
 const INK = '#1f1f1f';
 const AXIS_LINE = '#333333';
 const SPLIT_LINE = '#e5e5e5';
@@ -148,7 +147,7 @@ const Y_TICKS = 8;
 // zero-width drag, so without this floor the two clicks of a double-click
 // each zoom into a slice a few pixels wide before the dblclick arrives, and
 // the reset lands on a chart that has already thrown its range away.
-const MIN_DRAG_PX = 6;
+const MIN_DRAG_PX = 12;
 
 const vscode = acquireVsCodeApi();
 
@@ -191,6 +190,23 @@ plotEl.appendChild(canvasEl);
 plotEl.appendChild(readoutEl);
 root.appendChild(titleEl);
 root.appendChild(plotEl);
+// Moves a zoomed view left or right at the same zoom. Its room is always kept, so the plot
+// does not jump when it appears.
+const sliderEl = document.createElement('input');
+sliderEl.type = 'range';
+sliderEl.className = 'chart-slider';
+sliderEl.min = '0';
+sliderEl.step = 'any';
+sliderEl.setAttribute('aria-label', 'Move the zoomed view');
+sliderEl.addEventListener('input', () => {
+  const [start, end] = zoomWindow();
+  const from = Number(sliderEl.value);
+  panning = true;
+  try {
+    chart?.dispatchAction({ type: 'dataZoom', xAxisIndex: X_AXIS_INDEX, start: from, end: Math.min(100, from + end - start) });
+  } finally { panning = false; }
+});
+root.appendChild(sliderEl);
 root.appendChild(toolsEl);
 
 // Bound once, on the container, rather than through chart.on('dblclick'):
@@ -207,6 +223,25 @@ canvasEl.addEventListener('dblclick', (event) => {
 });
 
 let chart: echarts.ECharts | undefined;
+/** True while the slider moves the view, which may cross a stretch without points. */
+let panning = false;
+
+interface ChartModel {
+  getComponent(name: 'grid'): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } };
+  getComponent(name: 'dataZoom'): { getPercentRange(): [number, number] };
+}
+const chartModel = () => (chart as unknown as { getModel(): ChartModel }).getModel();
+/** The visible part of the x axis, in percent. Read from the model: getOption() copies every point. */
+const zoomWindow = (): [number, number] => (chart ? chartModel().getComponent('dataZoom').getPercentRange() : [0, 100]);
+
+function syncSlider(): void {
+  const [start, end] = zoomWindow();
+  const span = end - start;
+  sliderEl.style.visibility = span < 99.999 ? 'visible' : 'hidden';
+  sliderEl.max = String(100 - span);
+  sliderEl.value = String(start);
+  sliderEl.style.setProperty('--thumb', `${span}%`);
+}
 
 // G3: a reduced chart re-reads its zoomed range. Every zoom and every new chart takes a new sequence
 // number, so a reply to anything older is dropped rather than drawn over the current view.
@@ -276,6 +311,7 @@ function showMessage(text: string): void {
   applyRange = undefined;
   chart?.dispose();
   chart = undefined;
+  syncSlider();
   buildSeries = undefined;
   titleEl.textContent = '';
   toolsEl.hidden = true;
@@ -501,7 +537,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     titleEl.appendChild(subtitleEl);
     const hintEl = document.createElement('span');
     hintEl.className = 'chart-hint';
-    hintEl.textContent = 'drag to zoom · scroll to zoom · double-click to reset';
+    hintEl.textContent = 'drag or scroll to zoom · slider to move · double-click to reset';
     titleEl.appendChild(hintEl);
   };
   setHeading(zoomable ? message.rows.length : drawn);
@@ -704,11 +740,8 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
       ...yScale(extent, side),
       axisLine: { ...axis.axisLine, onZero: false },
     })),
-    // Wheel/pinch zoom in place. No slider: the whole series is on screen to
-    // begin with, and a strip along the bottom is a second, smaller copy of
-    // the chart that has to be aimed at. Dragging on the plot itself is the
-    // gesture that replaces it -- see the brush below.
-    dataZoom: [{ type: 'inside', xAxisIndex: X_AXIS_INDEX }],
+    // The wheel is handled below (wheelZoom); dragging on the plot is the brush's.
+    dataZoom: [{ type: 'inside', xAxisIndex: X_AXIS_INDEX, zoomOnMouseWheel: false }],
     // Drag-to-zoom is built on `brush`, not on the toolbox dataZoom feature's
     // own cursor mode: that mode is registered BY the toolbox feature, so
     // hiding its icons unregisters dragging with them, and showing them
@@ -725,6 +758,17 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
       brushStyle: { borderWidth: 0, color: 'rgba(0, 0, 128, 0.10)' },
     },
     series,
+  });
+
+  syncSlider();
+  chart.on('datazoom', syncSlider);
+  chart.getZr().on('mousewheel', (e) => {
+    const wheel = e.event as unknown as WheelEvent;
+    if (!wheel.deltaY || !chart?.containPixel({ gridIndex: 0 }, [e.offsetX, e.offsetY])) return;
+    wheel.preventDefault();
+    const grid = chartModel().getComponent('grid').coordinateSystem.getRect();
+    const [start, end] = wheelZoom(zoomWindow(), (e.offsetX - grid.x) / grid.width, wheel.deltaY, wheel.ctrlKey);
+    chart.dispatchAction({ type: 'dataZoom', xAxisIndex: X_AXIS_INDEX, start, end });
   });
 
   // Turn the dragged range into a zoom, then clear the shape so the next drag
@@ -820,8 +864,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   const pickCorner = (): Corner => {
     let grid = { x: 0, y: 0, width: chart!.getWidth(), height: chart!.getHeight() };
     try {
-      const model = (chart as unknown as { getModel(): { getComponent(n: string): { coordinateSystem: { getRect(): typeof grid } } } }).getModel();
-      grid = model.getComponent('grid').coordinateSystem.getRect();
+      grid = chartModel().getComponent('grid').coordinateSystem.getRect();
     } catch { /* keeps the whole canvas: a coarser pick, never a failure */ }
     const w = Math.min(260, grid.width * 0.5);
     const h = Math.min(22 + 15 * message.yColumns.length, grid.height * 0.5);
@@ -847,8 +890,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     return (['tl', 'bl', 'br'] as Corner[]).reduce((best, c) => (counts[c] < counts[best] ? c : best), 'tl' as Corner);
   };
   const placeReadout = (at: Corner): void => {
-    const g = (chart as unknown as { getModel(): { getComponent(n: string): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel()
-      .getComponent('grid').coordinateSystem.getRect();
+    const g = chartModel().getComponent('grid').coordinateSystem.getRect();
     const left = READOUT_PAD + g.x + 6;
     const bottom = plotEl.clientHeight - (READOUT_PAD + g.y + g.height) + 6;
     const right = plotEl.clientWidth - (READOUT_PAD + g.x + g.width) + 6;
@@ -868,13 +910,16 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   };
   chart.getZr().on('globalout', () => { readoutEl.hidden = true; });
 
+  // The x range the drawn points cover: all of it at first, then whatever a zoom re-read.
+  const overview = { data, low, high };
+  let loaded = fullRange;
   let undoing = false;
   chart.on('datazoom', (params: unknown) => {
     // A zoom onto fewer than two points is undone before it is drawn. Not when the view already had
     // fewer (series hidden, a one-row result), so there is always a way out.
     if (undoing) return; // back where it was: nothing to refit or re-read
     const next = zoomBounds(params as ZoomRange, fullRange, visibleRange, isCategory);
-    if (!readable(next) && readable(visibleRange)) {
+    if (!panning && !readable(next) && readable(visibleRange)) {
       undoing = true;
       chart?.dispatchAction({
         type: 'dataZoom', xAxisIndex: X_AXIS_INDEX,
@@ -885,6 +930,16 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     }
     visibleRange = next;
     corner = undefined;
+    if (next[0] < loaded[0] || next[1] > loaded[1]) {
+      // Moved off the re-read points: the overview's until the new range is read.
+      ({ data, low, high } = overview);
+      loaded = fullRange;
+      reducedFrom = message.reducedFrom;
+      positions = positionsOf(data);
+      chart!.setOption({ series: buildSeries!(mode) }, { replaceMerge: 'series' });
+      armBrush();
+      setHeading(message.rows.length);
+    }
     syncDetail();
     fitY();
     if (!zoomable) return;
@@ -901,6 +956,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
       return;
     }
     reducedFrom = reply.reducedFrom;
+    loaded = whole() ? fullRange : visibleRange;
     ({ data, low, high } = read(reply.columns, reply.rows, reducedFrom !== undefined));
     positions = positionsOf(data);
     corner = undefined;

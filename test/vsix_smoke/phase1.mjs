@@ -114,7 +114,8 @@ async function main() {
     const closeAll = async () => {
       for (let i = 0; i < 12 && await page().locator('.tabs-container .tab').count(); i++) {
         const d = page().locator('.monaco-dialog-box'); if (await d.count()) await page().keyboard.press('Escape');
-        await page().locator('.tabs-container .tab').first().click({ timeout: 2000 }).catch(() => {}); await page().keyboard.press('Meta+W'); await sleep(300);
+        await page().locator('.tabs-container .tab').first().click({ timeout: 2000 }).catch(() => {}); // Closing a focused chart can swallow the driver's reply to its own key press, which has no time limit.
+        await Promise.race([page().keyboard.press('Meta+W'), sleep(5000)]); await sleep(300);
         const no = page().locator('.monaco-dialog-box .monaco-button', { hasText: "Don't Save" }); if (await no.count()) await no.click();
       }
       await waitFor('table workers released', async () => !workers('dfv-table').length, 20000).catch(() => {});
@@ -320,7 +321,7 @@ print(json.dumps(dict(shape=a.shape,page=a[:,:,1].tolist() if a.ndim==3 else Non
       const title = await chart.locator('.chart-title').innerText(); assert.match(title, /1,000,000 points, reduced to 2,000 x buckets/);
       const box = await chart.locator('.chart-canvas').boundingBox(); assert.ok(await chart.locator('canvas').count());
       const y = box.y + box.height / 2; // brush a narrow range in the middle
-      await page().mouse.move(box.x + box.width * 0.5, y); await page().mouse.down(); await page().mouse.move(box.x + box.width * 0.52, y, { steps: 8 }); await page().mouse.up();
+      await page().mouse.move(box.x + box.width * 0.5, y); await page().mouse.down(); await page().mouse.move(box.x + box.width * 0.54, y, { steps: 8 }); await page().mouse.up();
       const zoomed = await waitFor('exact points after zoom', async () => { const t = await chart.locator('.chart-title').innerText(); return !t.includes('reduced') && t; });
       await chart.locator('.chart-reset').click(); await waitFor('reduced again', async () => (await chart.locator('.chart-title').innerText()).includes('1,000,000'));
       await unchanged(file, before); return `${title} -> ${zoomed}`;
@@ -516,7 +517,7 @@ print(json.dumps(duckdb.sql(f"with k as (select min(t) lo, max(t) hi from '{p}')
       assert.equal(want.length, 2000); assert.equal(want[0][0], 0); assert.equal(Math.max(...want.map(r => r[3])), 9999);
       const exact = t => (t === 654321 ? 9999 : Math.sin(t / 5000));
       // A middle range, then both ends of the axis, released in the margin short of the pane divider (VS Code takes that one).
-      for (const [from, to, first, last] of [[0.5, 0.52], [0.2, 0.015, 0], [0.88, 0.985, undefined, 999_999]]) {
+      for (const [from, to, first, last] of [[0.5, 0.54], [0.2, 0.015, 0], [0.88, 0.985, undefined, 999_999]]) {
         const r = await reply(`zoom ${from}-${to}`, () => brush(from, to), m => m.reducedFrom === undefined);
         const t = r.rows.map(row => Number(row[r.columns.indexOf('t')])), v = r.rows.map(row => Number(row[r.columns.indexOf('v')]));
         assert.ok(t.length > 2, `${t.length} points`);

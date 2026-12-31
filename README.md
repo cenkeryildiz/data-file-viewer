@@ -18,7 +18,7 @@ The table interface is based on
   (opt-in), and rotate, reorder or delete pages. Changes are saved to a new,
   verified copy; the original PDF is never modified.
 
-This is version **1.0.15**.
+This is version **1.0.16**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-1.0.15-darwin-arm64.vsix
+code --install-extension data-file-viewer-1.0.16-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -332,8 +332,9 @@ numbers and every text cell parses.
   the height gets its own axis on the right, and the names then end in (LHS) or
   (RHS), as in the companion R scripts. Each series has its own colour and dash
   pattern, so the plot also reads in black and white.
-- **Drag** across the plot or use the scroll wheel to zoom; **double-click** or
-  **⟲** resets. **∴** toggles between line and scatter, keeping the zoom and
+- **Drag** across the plot, scroll or pinch to zoom; the zoom follows how far you
+  scroll. Zoomed in, the **slider** under the plot (or the arrow keys on it) moves
+  the view left or right at the same zoom. **Double-click** or **⟲** resets. **∴** toggles between line and scatter, keeping the zoom and
   hidden series.
 - At 3,000 visible points or fewer, markers and hover values appear;
   above that a crosshair remains for reading positions against the axes. Hover
@@ -672,7 +673,7 @@ cargo test --manifest-path native/Cargo.toml --offline --locked --release --work
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.15-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.16-darwin-arm64.vsix
 ```
 
 For source changes, run the focused unit, browser, or native tests for the

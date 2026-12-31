@@ -295,7 +295,7 @@ const assert = require('node:assert/strict');
       chart.getZr().on('rendered', () => { const r = chart.getModel().getComponent('grid').coordinateSystem.getRect(); dual.push(`${r.x.toFixed(1)} ${(r.x + r.width).toFixed(1)}`); });
     });
     await page.mouse.move(canvasBox.x + canvasBox.width * 0.4, canvasBox.y + canvasBox.height / 2);
-    for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -60); await page.waitForTimeout(16); }
+    for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -100); await page.waitForTimeout(16); }
     await page.waitForTimeout(100);
     const zoomedTwo = await axes();
     assert.ok(zoomedTwo.y[1][1] - zoomedTwo.y[1][0] < 100000, JSON.stringify(zoomedTwo));

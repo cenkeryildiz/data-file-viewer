@@ -3,7 +3,7 @@
   "displayName": "Data File Viewer",
   "description": "Browse and query DuckDB, Parquet, CSV, Arrow, SQLite, Excel (including .xlsb, .ods, .xls and password-protected workbooks, read-only), Stata and kdb+ data in VS Code. Scroll large results, inspect workbook formulas, plot and reduce large series, add calculated columns with SQL and save them into CSV, Parquet and Arrow files, copy results as LaTeX tables, and edit supported cells with Safe Mode backups. Includes a read-only MATLAB Level-5 and v7.3 browser and a PDF editor for text, pictures and form fields that saves to a verified copy. macOS Apple silicon.",
   "publisher": "cenker-local",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -259,7 +259,7 @@
     "watch": "node esbuild.js --watch",
     "typecheck": "tsc --noEmit",
     "test": "tsc -p tsconfig.test.json && node --test \"out-test/test/*.test.js\"",
-    "test:browser": "tsc -p tsconfig.test.json && node test/browser/sqlWorkflow.cjs && node test/browser/chartDetail.cjs && node test/browser/plotAxis.cjs && node test/browser/ex02Selection.cjs && node test/browser/ex07Narrow.cjs && node test/browser/ex07States.cjs && node test/browser/safeX1Preparation.cjs",
+    "test:browser": "tsc -p tsconfig.test.json && node test/browser/sqlWorkflow.cjs && node test/browser/chartDetail.cjs && node test/browser/chartSlider.cjs && node test/browser/plotAxis.cjs && node test/browser/ex02Selection.cjs && node test/browser/ex07Narrow.cjs && node test/browser/ex07States.cjs && node test/browser/safeX1Preparation.cjs",
     "test:browser:native": "tsc -p tsconfig.test.json && node test/browser/nativePlot.cjs && node test/browser/queryRange.cjs && node test/browser/plotAxis.cjs && node test/browser/ex07Narrow.cjs && node test/browser/ex07States.cjs",
     "test:host": "tsc -p tsconfig.test.json && node test/host/sqlWorkflow.cjs && node test/host/ex02Selection.cjs",
     "test:host:native": "tsc -p tsconfig.test.json && node test/host/nativeHostRefusals.cjs && node test/host/nativeHostRange.cjs && node test/host/nativeHostPlot.cjs && node test/host/nativeHostLifecycle.cjs && node test/host/ex07Host.cjs && node test/host/pdfUiHost.cjs",

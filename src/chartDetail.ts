@@ -35,6 +35,19 @@ export function zoomBounds(
   return [Math.min(a, b), Math.max(a, b)];
 }
 
+/**
+ * The zoom window (percent of the whole axis) after one wheel or pinch event, holding the point `at`
+ * (0..1 across the plot) still. In proportion to the distance scrolled: ECharts' own step is at least
+ * 10% per event whatever its size, and a trackpad sends dozens of events per swipe.
+ */
+export function wheelZoom([start, end]: [number, number], at: number, deltaY: number, pinch: boolean): [number, number] {
+  const scale = Math.exp(Math.max(-0.2, Math.min(0.2, deltaY * (pinch ? 0.01 : 0.001))));
+  const span = (end - start) * scale;
+  if (span >= 100) return [0, 100];
+  const from = Math.max(0, Math.min(100 - span, start + at * (end - start - span)));
+  return [from, from + span];
+}
+
 /** Sorted x positions let wheel events count points without scanning the dataset. */
 export function countVisiblePoints(xs: readonly number[], [lo, hi]: [number, number]): number {
   const bound = (value: number, inclusive: boolean) => {
