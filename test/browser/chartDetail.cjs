@@ -171,7 +171,7 @@ const assert = require('node:assert/strict');
       const wantTicks = viewerTest.evenBreaks(ext.lo, ext.hi, 8);
       const xwant = viewerTest.padTimeRange(viewerTest.finiteExtent(rows.map(r => Date.parse(r[0]))));
       const detail = {
-        series: t.series.map(s => ({ colour: s.lineStyle.color, width: s.lineStyle.width, symbol: s.showSymbol, connect: s.connectNulls })),
+        series: t.series.map(s => ({ colour: s.lineStyle.color, width: s.lineStyle.width, symbol: s.showSymbol, connect: s.connectNulls, dash: s.lineStyle.type })),
         y: { min: t.yAxis[0].min, max: t.yAxis[0].max, ticks: t.yAxis[0].axisLabel.customValues, want, wantTicks },
         x: { min: t.xAxis[0].min, max: t.xAxis[0].max, want: xwant },
         chrome: {
@@ -198,6 +198,7 @@ const assert = require('node:assert/strict');
       return detail;
     });
     assert.deepEqual(r.series.map(s => s.colour), ['#07076c', '#9b2226']);
+    assert.deepEqual(r.series.map(s => s.dash), ['solid', [2.8, 2.8]]);
     assert.deepEqual(r.series.map(s => [s.width, s.symbol, s.connect]), [[1.4, true, true], [1.4, true, true]]);
     assert.equal(r.y.min, r.y.want.min); assert.equal(r.y.max, r.y.want.max);
     assert.deepEqual(r.y.ticks, r.y.wantTicks);
@@ -368,6 +369,31 @@ const assert = require('node:assert/strict');
     // Styled page: the corner readout must never take the pointer from the chart.
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.chart-readout')).pointerEvents), 'none');
     assert.deepEqual(errors, []);
+    // The legend: one sample per name with the series' own dash, and never over the x labels, also after a resize.
+    const legendRows = () => page.evaluate(async () => {
+      await new Promise(resolve => setTimeout(resolve, 80));
+      const chart = viewerTest.testChart();
+      const list = chart.getZr().storage.getDisplayList(true).map(el => {
+        const box = el.getBoundingRect().clone(); box.applyTransform(el.getComputedTransform?.() ?? el.transform);
+        return { type: el.type, text: el.style.text, dash: el.style.lineDash, opacity: el.style.opacity, top: box.y, bottom: box.y + box.height, left: box.x, right: box.x + box.width };
+      });
+      const names = list.filter(el => el.type === 'tspan' && String(el.text).startsWith('Series '));
+      const years = list.filter(el => el.type === 'tspan' && /^20\d\d$/.test(String(el.text)));
+      return { names: names.length, rows: new Set(names.map(n => Math.round(n.top))).size, top: Math.min(...names.map(n => n.top)), right: Math.max(...names.map(n => n.right)), years: years.length, labels: Math.max(...years.map(y => y.bottom)), width: chart.getWidth() };
+    });
+    await page.evaluate(() => {
+      const names = Array.from({ length: 9 }, (_, i) => `Series ${i + 1}, a fairly long column name`);
+      window.postMessage({ command: 'chart', xColumn: 'd', yColumns: names, columns: ['d', ...names], rows: Array.from({ length: 40 }, (_, i) => [`20${String(i % 25 + 1).padStart(2, '0')}-01-01`, ...names.map((_, k) => i + k)]), xAxisMode: 'time', frequency: 'annual', truncated: false, maxPoints: 1000 }, '*');
+    });
+    const wideLegend = await legendRows();
+    await page.addStyleTag({ content: '.chart-canvas{width:480px !important}' });
+    await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+    const narrowLegend = await legendRows();
+    for (const l of [wideLegend, narrowLegend]) {
+      assert.equal(l.names, 9);
+      assert.ok(l.years > 0 && l.rows > 1 && l.top >= l.labels && l.right <= l.width, JSON.stringify(l));
+    }
+    assert.ok(narrowLegend.rows > wideLegend.rows, 'a narrower chart needs more legend rows');
     console.log('Chrome chart checks passed: 200,000 points, exact tooltip, markers, threshold, wheel/brush/reset, scatter, categories, gaps and legend.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

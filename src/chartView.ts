@@ -21,6 +21,7 @@ import {
   pointDateLabel,
   seriesShape,
   seriesPalette,
+  seriesLineType,
   type ChartMode,
   type SeriesFrequency,
 } from './chartSpec';
@@ -107,7 +108,7 @@ type RangeMessage = Extract<ChartMessage, { command: 'chartRange' }>;
 //   * The title is the HTML bar above the canvas (it carries the point count and
 //     the interaction hint), so the grid has no 40px title band at the top, and
 //     there is no 65px bottom band because there is no x-axis name; the legend
-//     only reserves room when there are two or more series, as in R.
+//     only reserves room when there are two or more series, as in R, one row or as many as it needs.
 //   * x ticks are ECharts' own (zoom-adaptive), not R's six pinned dates; the
 //     frequency wording is R's. y ticks ARE R's (evenBreaks).
 //   * The hover popup is short (label plus up to six values at four significant
@@ -125,7 +126,16 @@ const AXIS_LINE = '#333333';
 const SPLIT_LINE = '#e5e5e5';
 const CHART_FONT = 'serif';
 const AXIS_FONT_SIZE = 11;
-const LEGEND_KEY = { line: 'path://M0,0H24V2H0Z', scatter: 'circle' };
+/** The legend sample of each mark: ECharts' own line sample, which shows the dash, without its dot; or the dot. */
+const LEGEND_KEY = {
+  line: { icon: 'inherit', itemHeight: 7, itemStyle: { opacity: 0 } },
+  scatter: { icon: 'circle', itemHeight: 7, itemStyle: { opacity: 1 } },
+};
+const LEGEND_FONT_SIZE = 12;
+const LEGEND_ITEM_WIDTH = 24;
+const LEGEND_GAP = 22;
+/** From one legend row to the next: the text's height plus the gap, which ECharts uses in both directions. */
+const LEGEND_ROW = 34;
 
 /** The x axis these charts always have exactly one of. */
 const X_AXIS_INDEX = 0;
@@ -203,6 +213,8 @@ let chart: echarts.ECharts | undefined;
 let zoomSeq = 0;
 let zoomTimer: ReturnType<typeof setTimeout> | undefined;
 let applyRange: ((reply: RangeMessage) => void) | undefined;
+/** Makes room for the legend rows of the chart on screen, again after a resize. */
+let fitLegend: (() => void) | undefined;
 const ZOOM_SETTLE_MS = 250;
 
 /**
@@ -244,7 +256,7 @@ function setMode(next: ChartMode): void {
   // toggle keeps the range you had zoomed into and any series you had hidden,
   // where re-running render() would reset both.
   // A lone series has no legend, and merging one in would create it.
-  const legend = (chart.getOption().legend as unknown[] | undefined)?.[0] && { icon: LEGEND_KEY[mode], itemHeight: mode === 'line' ? 2 : 7 };
+  const legend = (chart.getOption().legend as unknown[] | undefined)?.[0] && LEGEND_KEY[mode];
   chart.setOption({ series: buildSeries(mode), ...(legend ? { legend } : {}) }, { replaceMerge: 'series' });
   // Re-armed rather than assumed: the brush cursor is a mode held outside the
   // option tree, and a chart you could no longer drag-zoom on after one click
@@ -439,6 +451,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
   const names = message.yColumns.map((name, i) => (dual ? `${name} (${sides[i] ? 'RHS' : 'LHS'})` : name));
   const palette = seriesPalette(message.yColumns.length);
   const band = (id: string, name: string, points: unknown[], forMode: ChartMode, colour: string) => {
+    // The band stays solid: it is a shade behind the line, not a line of its own.
     const shape = seriesShape(forMode, colour) as { lineStyle?: object; itemStyle?: object };
     return {
       id, name, yAxisIndex: sides[names.indexOf(name)], data: points, ...shape, ...detailStyle(forMode, false), silent: true,
@@ -452,7 +465,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
         name,
         yAxisIndex: sides[i],
         data: data[i],
-        ...seriesShape(forMode, palette[i]),
+        ...seriesShape(forMode, palette[i], seriesLineType(i)),
         // Dense scatter views use canvas batching; detail uses individual
         // symbols for hover. Keep every observation without sampling.
         ...detailStyle(forMode, detailShown),
@@ -547,6 +560,20 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     axisTick: { show: true, length: 4, lineStyle: { color: AXIS_LINE } },
     splitLine: { show: true, lineStyle: { color: SPLIT_LINE, width: 0.5 } },
   };
+  // One legend row takes 34px, and long names need more rows, so the legend never covers the x labels.
+  const nameWidths = names.map((name) => echarts.format.getTextRect(name, `${LEGEND_FONT_SIZE}px ${CHART_FONT}`).width);
+  const bottomRoom = () => {
+    if (names.length < 2) return 10;
+    const room = chart!.getWidth() - 10; // the legend's own 5px padding either side
+    let rows = 1, x = 0;
+    for (const text of nameWidths) {
+      const width = LEGEND_ITEM_WIDTH + 5 + text;
+      if (x > 0 && x + width > room) { rows += 1; x = 0; }
+      x += width + LEGEND_GAP;
+    }
+    return 34 + (rows - 1) * LEGEND_ROW;
+  };
+  fitLegend = () => chart?.setOption({ grid: { bottom: bottomRoom() } });
   chart.setOption({
     animation: false,
     // Painted, not left transparent: the canvas is what a screenshot or an
@@ -563,7 +590,7 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
       left: 10,
       right: 10,
       top: 10,
-      bottom: message.yColumns.length > 1 ? 34 : 10,
+      bottom: bottomRoom(),
       containLabel: true,
     },
     // A single series has nothing to be told apart from, so its legend would
@@ -571,8 +598,8 @@ function render(message: Extract<ChartMessage, { command: 'chart' }>): void {
     legend:
       message.yColumns.length > 1
         ? {
-            bottom: 0, icon: LEGEND_KEY.line, itemWidth: 24, itemHeight: 2, itemGap: 22, itemStyle: { opacity: 1 },
-            textStyle: { color: INK, fontFamily: CHART_FONT, fontSize: 12 },
+            bottom: 0, ...LEGEND_KEY.line, itemWidth: LEGEND_ITEM_WIDTH, itemGap: LEGEND_GAP,
+            textStyle: { color: INK, fontFamily: CHART_FONT, fontSize: LEGEND_FONT_SIZE },
           }
         : undefined,
     axisPointer: { triggerEmphasis: detailShown },
@@ -903,7 +930,7 @@ window.addEventListener('message', (event: MessageEvent<ChartMessage>) => {
 
 // ECharts sizes itself once at init and does not watch its container, so a
 // split-pane drag or a window resize leaves the canvas at its old size.
-window.addEventListener('resize', () => chart?.resize());
+window.addEventListener('resize', () => { chart?.resize(); fitLegend?.(); });
 
 showMessage('Loading…');
 // The host holds the first chart until this arrives: a webview created a

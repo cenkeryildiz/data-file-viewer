@@ -342,7 +342,7 @@ test('a line is drawn at 1.4 with no symbols on its points', () => {
     type: 'line',
     showSymbol: false,
     connectNulls: true,
-    lineStyle: { color: '#000080', width: 1.4, join: 'round' },
+    lineStyle: { color: '#000080', width: 1.4, join: 'round', type: 'solid' },
     // Dots appear once zoomed in: fainter than the line, except the one under the pointer.
     itemStyle: { color: '#000080', opacity: 0.6 },
     emphasis: { scale: 2, itemStyle: { opacity: 1 } },

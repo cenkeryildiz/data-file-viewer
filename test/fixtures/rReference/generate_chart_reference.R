@@ -15,6 +15,8 @@ hash <- function(f) {
 
 palette <- lapply(1:60, function(n) I(unname(build_hue_color_map(as.character(seq_len(n))))))
 
+linetypes <- unname(build_linetype_map(as.character(1:30)))
+
 y_cases <- list(
   c(-0.5, 0.25, 1.75),
   c(0, 0),
@@ -52,7 +54,7 @@ ref <- list(
   farver_version = as.character(packageVersion("farver")),
   helpers_core_sha256 = hash("helpers/helpers_core.R"),
   helpers_echarts_sha256 = hash("helpers/helpers_echarts.R"),
-  palette = palette, y_range = y_range, y_breaks = y_breaks,
+  palette = palette, linetypes = linetypes, y_range = y_range, y_breaks = y_breaks,
   x_range = x_range, labels = labels,
   # helpers_echarts.R base_echarts_layout()/ec_* values the viewer mirrors.
   style = list(

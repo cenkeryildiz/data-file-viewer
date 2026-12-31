@@ -18,7 +18,7 @@ The table interface is based on
   (opt-in), and rotate, reorder or delete pages. Changes are saved to a new,
   verified copy; the original PDF is never modified.
 
-This is version **1.0.14**.
+This is version **1.0.15**.
 
 ## Platforms and installation
 
@@ -32,7 +32,7 @@ Download the VSIX for your platform from the
 then run **Extensions: Install from VSIX…** in VS Code, or:
 
 ```sh
-code --install-extension data-file-viewer-1.0.14-darwin-arm64.vsix
+code --install-extension data-file-viewer-1.0.15-darwin-arm64.vsix
 ```
 
 Data files and existing `dataFileViewer` settings are kept across upgrades.
@@ -330,7 +330,8 @@ numbers and every text cell parses.
   the open plot, and again to take it out. Series of similar size share the y
   axis. One that would leave itself or the first series less than a quarter of
   the height gets its own axis on the right, and the names then end in (LHS) or
-  (RHS), as in the companion R scripts.
+  (RHS), as in the companion R scripts. Each series has its own colour and dash
+  pattern, so the plot also reads in black and white.
 - **Drag** across the plot or use the scroll wheel to zoom; **double-click** or
   **⟲** resets. **∴** toggles between line and scatter, keeping the zoom and
   hidden series.
@@ -671,7 +672,7 @@ cargo test --manifest-path native/Cargo.toml --offline --locked --release --work
 DFV_VSIX=<vsix> node test/vsix_smoke/phase1.mjs   # data workflows in a disposable VS Code profile
 scripts/stage-vsix.sh build-workers
 scripts/stage-vsix.sh build-pdf          # rebuild the pinned PDF engine and compare it with the manifest
-scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.14-darwin-arm64.vsix
+scripts/stage-vsix.sh package /absolute/path/data-file-viewer-1.0.15-darwin-arm64.vsix
 ```
 
 For source changes, run the focused unit, browser, or native tests for the

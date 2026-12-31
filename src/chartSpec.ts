@@ -222,6 +222,23 @@ const LINE_WIDTH = 1.4;
  */
 const SCATTER_SYMBOL_SIZE = 3.5;
 
+/**
+ * helpers_core.R's PLOT_LINETYPES: the n-th series always gets the n-th dash pattern, so a chart also
+ * reads in black and white. Each hex digit is a dash or a gap, in line widths.
+ */
+const PLOT_LINETYPES = [
+  'solid', '22', '42', '13', '1343', '73', '2262', '12223242', 'F282', 'F4448444', '224282F2', 'F1',
+];
+
+/** A dash pattern as ECharts takes it: `solid`, or on/off lengths in pixels. */
+export type LineType = 'solid' | number[];
+
+/** The dash pattern of the series at `index`, as build_linetype_map and echarts_dash give it. */
+export function seriesLineType(index: number): LineType {
+  const type = PLOT_LINETYPES[index % PLOT_LINETYPES.length];
+  return type === 'solid' ? type : [...type].map((digit) => parseInt(digit, 16) * LINE_WIDTH);
+}
+
 /** The per-series style fields that differ between the two marks. */
 export interface SeriesShape {
   type: ChartMode;
@@ -230,7 +247,7 @@ export interface SeriesShape {
   showSymbol?: boolean;
   connectNulls?: boolean;
   symbolSize?: number;
-  lineStyle?: { color: string; width: number; join: 'round' };
+  lineStyle?: { color: string; width: number; join: 'round'; type: LineType };
 }
 
 /**
@@ -250,7 +267,7 @@ export interface SeriesShape {
  * Both marks take the same colour, so toggling changes the mark and nothing
  * else about how the series reads.
  */
-export function seriesShape(mode: ChartMode, colour: string): SeriesShape {
+export function seriesShape(mode: ChartMode, colour: string, lineType: LineType = 'solid'): SeriesShape {
   if (mode === 'scatter') {
     return { type: 'scatter', symbolSize: SCATTER_SYMBOL_SIZE, itemStyle: { color: colour, opacity: 0.6 }, emphasis: { scale: 2, itemStyle: { opacity: 1 } } };
   }
@@ -277,7 +294,7 @@ export function seriesShape(mode: ChartMode, colour: string): SeriesShape {
     // communicates "no data" far more strongly than a joined line
     // misrepresents the gaps.
     connectNulls: true,
-    lineStyle: { color: colour, width: LINE_WIDTH, join: 'round' },
+    lineStyle: { color: colour, width: LINE_WIDTH, join: 'round', type: lineType },
     // The dots of a zoomed-in line stay fainter than the line; the one under the pointer stands out.
     itemStyle: { color: colour, opacity: 0.6 },
     emphasis: { scale: 2, itemStyle: { opacity: 1 } },

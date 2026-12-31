@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   seriesPalette,
+  seriesLineType,
   padValueRange,
   padTimeRange,
   evenBreaks,
@@ -31,6 +32,13 @@ const near = (actual: number, expected: number, what: string) =>
 test('series colours equal build_hue_color_map for 1 to 60 series', () => {
   assert.equal(reference.palette.length, 60);
   for (let n = 1; n <= 60; n += 1) assert.deepEqual(seriesPalette(n), reference.palette[n - 1], `n = ${n}`);
+});
+
+test('dash patterns equal build_linetype_map, in pixels at the line width', () => {
+  assert.equal(reference.linetypes.length, 30);
+  reference.linetypes.forEach((type: string, i: number) =>
+    assert.deepEqual(seriesLineType(i), type === 'solid' ? type
+      : [...type].map((digit) => parseInt(digit, 16) * reference.style.line_width), `series ${i + 1}`));
 });
 
 test('a series keeps its colour as others are added, up to 12', () => {
